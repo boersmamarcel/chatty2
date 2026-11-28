@@ -1201,6 +1201,12 @@ mod tests {
             "coming",
             "once, always",
             "Never more than two checks",
+            "benefit-first",
+            "'avoid on screen' list",
+            "In Hive you run on the host",
+            "`hive-video-project`, never from `npm install`",
+            "video/out/frames/",
+            "Finish first",
         ] {
             assert!(preamble.contains(must), "{must}: {preamble}");
         }
@@ -1253,6 +1259,41 @@ mod tests {
         assert!(allows("video-checker", "view_image"), "it looks at frames");
         assert!(!allows("video-checker", "write_file"), "it writes nothing");
         assert_eq!(member("video-checker").agent.think, Some(false));
+        // Lessons from the first real runs: a camera slow enough to read the
+        // clue, an audible and mastered mix, frames the checker can open.
+        for (name, musts) in [
+            (
+                "motion-designer",
+                &[
+                    "at least 1.2 s",
+                    "at least 1.5 s",
+                    "one camera move per 3 s",
+                    "2-3x",
+                    "kinetic typography",
+                ][..],
+            ),
+            (
+                "video-editor",
+                &[
+                    "-16 LUFS",
+                    "true peak -1.5 dB",
+                    "44 px",
+                    "38 characters",
+                    "video/out/frames/",
+                    "video/out/build.sh",
+                    "never into a parent repo root",
+                ][..],
+            ),
+            (
+                "video-checker",
+                &["video/out/frames/", "frames not seen", "measured_only"][..],
+            ),
+        ] {
+            let preamble = member(name).agent.preamble.as_deref().unwrap_or_default();
+            for must in musts {
+                assert!(preamble.contains(must), "{name}, {must}: {preamble}");
+            }
+        }
         for name in VIDEO_MEMBERS {
             let spec = member(name);
             assert!(
@@ -1268,7 +1309,9 @@ mod tests {
     }
 
     /// The video checker's verdict schema: a licence note alone is a PASS,
-    /// a problem needs its time, shot and kind, and an unknown kind fails.
+    /// a problem needs its time, shot and kind (wording and sound included),
+    /// checks seen only as numbers go in `measured_only`, and an unknown kind
+    /// fails.
     #[test]
     fn video_check_schema_takes_licence_notes_and_typed_problems() {
         use crate::services::handoff::{HandoffOutcome, check};
@@ -1280,6 +1323,17 @@ mod tests {
                "licence_notes":["stock/office.mp4: unknown, to buy"]}"#,
         );
         assert!(matches!(check(contract, &pass), HandoffOutcome::Valid(_)));
+        let wording = answer(
+            r#"{"verdict":"FAIL","length_seconds":51.1,"frames_checked":62,
+               "problems":[{"at":"0:14","shot":"s05","kind":"wording","detail":"token on screen"},
+                           {"at":"0:00","shot":"all","kind":"sound","detail":"music -30 dB"}],
+               "measured_only":["loudness: -14.1 LUFS from ebur128"],
+               "licence_notes":[]}"#,
+        );
+        assert!(matches!(
+            check(contract, &wording),
+            HandoffOutcome::Valid(_)
+        ));
         let bad_kind = answer(
             r#"{"verdict":"FAIL","length_seconds":212.4,"frames_checked":110,
                "problems":[{"at":"1:02","shot":"s04","kind":"vibes","detail":"x"}],

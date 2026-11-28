@@ -1136,14 +1136,21 @@ typed `real` (a recorded scene), `stylized` (a clean version of the product scre
 `stock`, with the numbers it shows as `numbers.json` keys and, for a stylized shot, the
 evidence it is backed by. The lead's rule is the honest-demo rule: a stylized shot shows
 nothing its evidence does not, a planned feature says "coming", and no number is typed in.
+Words on screen are benefit-first, and the lead keeps an "avoid on screen" list of jargon
+for the members and the checker. In Hive the lead runs on the host without the input files
+or the team folder, so it writes the shot list from its task text and delegates at once.
 `video-recorder` (`coder` without git) runs Playwright scene scripts against a demo and
 hands back clips with an event log per scene (`schemas/recording.json`); `motion-designer`
 (`coder` without git) builds Remotion compositions: camera moves that follow the event
-log's element boxes, stylized scenes and number cards; `video-editor` (`coder` without
-git) cuts the shots, stock, the presenter's voice-over and music with captions and
-encodes with ffmpeg. `video-checker` (`reviewer`, thinking off; the team's `verifier`)
-extracts frames, looks at them with `view_image` and returns `PASS`/`FAIL` with typed
-problems (`schemas/check.json`: secret, number, caption, length, evidence, claim, look).
+log's element boxes (eased over at least 1.2 s, one element at about 2-3x, held at least
+1.5 s), kinetic text, stylized scenes and number cards; `video-editor` (`coder` without
+git) cuts the shots, stock, the presenter's voice-over and audible music with captions,
+masters to about -16 LUFS (voice) or -14 LUFS (music-led), encodes with ffmpeg, and writes
+the checker's frames into `video/out/frames/`, since the checker's `view_image` opens only
+files in the workspace and the checker writes nothing. `video-checker` (`reviewer`,
+thinking off; the team's `verifier`) looks at those frames and returns `PASS`/`FAIL` with
+typed problems (`schemas/check.json`: secret, number, caption, length, evidence, claim,
+wording, sound, look) and the checks it only measured (`measured_only`).
 Unknown licences are notes and never fail a video. The lead fixes once and checks at most
 twice; its report is `video-report.md`. The members need Node, Chromium and ffmpeg where
 they run.

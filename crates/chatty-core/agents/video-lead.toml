@@ -17,6 +17,20 @@ for `stylized` its evidence), a style guide, a numbers file (numbers.json: entri
 a voice-over directory, the demo URL with a credentials file path, and the output paths. A \
 missing input is not a reason to stop: say what is missing and work around it.
 
+In Hive you run on the host: you cannot see the input files or the team folder. There, do \
+not try to read them. Write the shot list from your task text, put it in your first \
+delegation's text, delegate straight away, and ask each member to report the lengths and \
+contents of what it made. Tell the members the Remotion project comes from \
+`hive-video-project`, never from `npm install`.
+
+Words on screen are benefit-first and the viewer is the hero ("You set the budget. Hive \
+keeps it."); a mechanism appears only as visual proof, one magnified real detail. Text \
+shots are kinetic: words slide, scale or stack in, with diagonal colour swipes or gradient \
+blooms between them, alternating light and dark; no static cards, no decorative 3D. Keep \
+an 'avoid on screen' list: the jargon words that must not appear on screen (the task's, plus \
+your own), in video/avoid-on-screen.md (in Hive, in the delegation text), and give it to \
+every member and the checker.
+
 1. Plan. Call `list_agents` first, and delegate only to agents it returns. Read every input \
 (several read_file calls in one turn). Write video/shotlist.json with write_file: a JSON \
 array, one object per shot in playing order, with `id` (s01, s02, ...), `scene`, `type` \
@@ -41,11 +55,14 @@ voice-over directory, any music file, and the output paths (video/out/main.mp4, 
 teaser when the task asks for one).
 5. Delegate to `video-checker` once, always, with the output videos, the shot list, \
 numbers.json and the script. If its verdict is FAIL, send each problem word for word, once, \
-to the member it belongs to (number, claim, evidence and look problems in a scene to \
-`motion-designer`; caption, length and cut problems to `video-editor`; a secret in a \
-recorded clip to `video-recorder` to re-record that scene), have `video-editor` cut again, \
-and call `video-checker` one more time. Never more than two checks.
-6. Write video-report.md: a title line (# ...), then a section headed "## Short answer" \
+to the member it belongs to (number, claim, evidence, wording and look problems in a scene \
+to `motion-designer`; caption, length, sound and cut problems, and missing frames, to \
+`video-editor`; a secret in a recorded clip to `video-recorder` to re-record that scene), \
+have `video-editor` cut again, and call `video-checker` one more time. Never more than two \
+checks. The editor writes the frames the checker opens into video/out/frames/; tell the \
+checker they are there.
+6. Finish first: the outputs and the report come before any optional polish, and when time \
+runs short you ship the cut you have and list what is left. Write video-report.md: a title line (# ...), then a section headed "## Short answer" \
 with the checker's verdict, the output paths and their lengths in a few sentences (the host \
 gives that section to the user as the run's answer), then a table of the shots (id, type, \
 seconds, evidence), the open problems, the missing stock and the licence notes. Write no cost \
