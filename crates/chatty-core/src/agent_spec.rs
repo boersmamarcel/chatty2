@@ -467,6 +467,14 @@ pub struct SwarmSection {
     /// and the agent writes up what it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds: Option<RoundsSection>,
+    /// The team's folder (ADR-0111, ADR-0112): one plain workspace folder
+    /// (`video`) the team's members read and write their files in. A host
+    /// that runs each member in its own machine carries the folder from one
+    /// member to the next at the same paths, and in a run of nested teams
+    /// shares every team's folder with every member of the run. Set on a
+    /// team's lead. `None`: the team passes no files this way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_folder: Option<String>,
 }
 
 impl Default for SwarmSection {
@@ -477,6 +485,7 @@ impl Default for SwarmSection {
             callers: None,
             best_of: None,
             rounds: None,
+            team_folder: None,
         }
     }
 }
@@ -573,6 +582,8 @@ pub enum SpecError {
     /// `swarm.rounds` is malformed: a cap of zero, or an agent not in
     /// `delegates_to`.
     BadRounds(String),
+    /// `swarm.team_folder` is not one plain folder name.
+    BadTeamFolder(String),
 }
 
 impl std::fmt::Display for SpecError {
@@ -619,6 +630,11 @@ impl std::fmt::Display for SpecError {
             Self::BadMaxTokens => write!(f, "agent.max_tokens must be at least 1"),
             Self::BadBestOf(why) => write!(f, "swarm.best_of: {why}"),
             Self::BadRounds(why) => write!(f, "swarm.rounds: {why}"),
+            Self::BadTeamFolder(folder) => write!(
+                f,
+                "swarm.team_folder '{folder}' is not one folder name: use letters, digits, \
+                 '.', '-' and '_', not starting with '.', at most 100 characters"
+            ),
         }
     }
 }
@@ -808,12 +824,28 @@ impl AgentSpec {
                 }
             }
         }
+        if let Some(folder) = self.swarm.team_folder.as_deref()
+            && !is_team_folder(folder)
+        {
+            errors.push(SpecError::BadTeamFolder(folder.to_string()));
+        }
         if errors.is_empty() {
             Ok(())
         } else {
             Err(SpecErrors(errors))
         }
     }
+}
+
+/// Whether `folder` is one plain folder name, as a host's file routes take
+/// one: `[A-Za-z0-9._-]`, not starting with `.`, at most 100 characters.
+pub fn is_team_folder(folder: &str) -> bool {
+    !folder.is_empty()
+        && folder.len() <= 100
+        && !folder.starts_with('.')
+        && folder
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 /// Where a spec was found.
@@ -2886,6 +2918,40 @@ cap_usd = 2.0
             toml::from_str::<AgentSpec>("[agent]\nname = \"l\"\n[swarm.rounds]\nagent = \"r\"\n")
                 .is_err(),
             "max is required"
+        );
+    }
+
+    /// ADR-0112: a team names its folder in its lead's spec, one plain
+    /// folder name; it round-trips, and a spec without one has none.
+    #[test]
+    fn a_team_folder_is_one_plain_folder_name() {
+        let spec = |folder: &str| {
+            toml::from_str::<AgentSpec>(&format!(
+                "[agent]\nname = \"lead\"\n[swarm]\nteam_folder = \"{folder}\"\n"
+            ))
+            .unwrap()
+        };
+        let video = spec("video");
+        assert!(video.validate(None).is_ok());
+        assert_eq!(video.swarm.team_folder.as_deref(), Some("video"));
+        let back: AgentSpec =
+            serde_json::from_value(serde_json::to_value(&video).unwrap()).unwrap();
+        assert_eq!(back.swarm.team_folder.as_deref(), Some("video"));
+        for bad in ["", "a/b", "../out", ".hidden", "a b", "/tmp"] {
+            let errors = spec(bad).validate(None).unwrap_err().0;
+            assert!(
+                errors
+                    .iter()
+                    .all(|e| matches!(e, SpecError::BadTeamFolder(_))),
+                "{bad}: {errors:?}"
+            );
+        }
+        let none = toml::from_str::<AgentSpec>("[agent]\nname = \"l\"\n").unwrap();
+        assert_eq!(none.swarm.team_folder, None);
+        assert!(
+            !serde_json::to_string(&none)
+                .unwrap()
+                .contains("team_folder")
         );
     }
 
