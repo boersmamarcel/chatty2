@@ -1,0 +1,18 @@
+{
+  "name": "Deck",
+  "experimental": true,
+  "leader": "deck-lead",
+  "agents": [
+    "deck-writer",
+    "deck-checker"
+  ],
+  "max_agent_turns": 24,
+  "report": "deck-report.md",
+  "handoffs": {
+    "deck-checker": "schemas/check.json"
+  },
+  "verifier": {
+    "role": "deck-checker",
+    "verdicts": ["PASS"]
+  }
+}

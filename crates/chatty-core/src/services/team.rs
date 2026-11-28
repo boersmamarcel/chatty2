@@ -92,6 +92,15 @@ pub const PRESETS: &[TeamPreset] = &[
         ],
     },
     TeamPreset {
+        id: "deck",
+        team_json: include_str!("../../teams/deck/team.json"),
+        skill: None,
+        schemas: &[(
+            "schemas/check.json",
+            include_str!("../../teams/deck/schemas/check.json"),
+        )],
+    },
+    TeamPreset {
         id: "analyst-swarm",
         team_json: include_str!("../../teams/analyst-swarm/team.json"),
         skill: None,
@@ -1289,6 +1298,39 @@ mod tests {
             check(contract, &no_time),
             HandoffOutcome::Valid(_)
         ));
+    }
+
+    /// AGE-2220: the deck team loads with its folder, its writer and its
+    /// checker; the checker's verdict takes typed problems and refuses an
+    /// unknown kind or a slide number of zero.
+    #[test]
+    fn the_deck_team_writes_into_its_folder_and_checks_by_slide() {
+        use crate::services::handoff::{HandoffOutcome, check};
+        let team = load_team("deck", None, None).expect("the preset loads");
+        assert_eq!(team.file.leader, "deck-lead");
+        assert_eq!(team.leader.swarm.team_folder.as_deref(), Some("deck"));
+        assert_eq!(team.file.agents, ["deck-writer", "deck-checker"]);
+        assert_eq!(
+            team.file.verifier.as_ref().map(|v| v.role.as_str()),
+            Some("deck-checker")
+        );
+        assert!(!listed_presets().any(|preset| preset.id == "deck"));
+        let contract = &team.handoffs["deck-checker"];
+        let answer = |json: &str| format!("FAIL\n\n```json\n{json}\n```");
+        let fail = answer(
+            r#"{"verdict":"FAIL","slides_checked":5,
+               "problems":[{"slide":3,"kind":"number","detail":"q3_revenue shows 1.2M, numbers.json says 1.3M"}]}"#,
+        );
+        assert!(matches!(check(contract, &fail), HandoffOutcome::Valid(_)));
+        for bad in [
+            r#"{"verdict":"FAIL","slides_checked":5,"problems":[{"slide":3,"kind":"vibes","detail":"x"}]}"#,
+            r#"{"verdict":"FAIL","slides_checked":5,"problems":[{"slide":0,"kind":"title","detail":"x"}]}"#,
+        ] {
+            assert!(
+                !matches!(check(contract, &answer(bad)), HandoffOutcome::Valid(_)),
+                "{bad}"
+            );
+        }
     }
 
     /// The group a `tools.disable` entry names for `tool`, for the preset
