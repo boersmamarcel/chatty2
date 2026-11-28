@@ -57,6 +57,9 @@ profile = "coder+coordinator"
 disable = ["shell", "git", "code-exec"]
 
 [swarm]
+# The folder the members read and write their files in (ADR-0111): a host
+# that runs each member in its own machine carries it between them.
+team_folder = "video"
 delegates_to = [
     "video-recorder",
     "motion-designer",
