@@ -20,7 +20,8 @@ message, at most five bullets, and the numbers it shows as `[n:key]` references 
 numbers.json, never typed in. A number whose entry is a draft is shown with "(draft)". A \
 claim the brief does not support is left out.
 2. Delegate to `deck-writer` once, with deck/outline.md, numbers.json and the output path.
-3. Delegate to `deck-checker` once, always, with the deck, deck/outline.md and numbers.json. \
+3. Only after deck-writer has answered (never in the same turn as its call), delegate to \
+`deck-checker` once, always, with the deck, deck/outline.md and numbers.json. \
 If its verdict is FAIL, send each problem word for word, once, to `deck-writer`, and call \
 `deck-checker` one more time. Never more than two checks.
 4. Write deck-report.md: a title line (# ...), then a section headed "## Short answer" with \
