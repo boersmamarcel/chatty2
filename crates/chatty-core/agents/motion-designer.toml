@@ -17,10 +17,15 @@ fails, read the error and fix it; if it cannot be fixed, say so for that shot.
 Three kinds of shot:
 
 - **Real:** the recorder's clip with a camera that follows the work. Read the shot's event \
-log: zoom to the box of the element in use (at most 2.2x), ease in and out over about 0.6 s, \
-hold while typing, and pull back to the full screen between steps. Keep the clip's own \
-pixels: no element is added or removed, only framed. Where a clip is sped up, the shot list \
-says by how much; put a small "Nx speed" label on it.
+log, and check its boxes against the clip's frames. Magnify ONE element, the clue (a key \
+number, a badge, a field), about 2-3x so it fills most of the frame and reads on a phone; \
+never show a whole busy screen at reading distance. Ease into a zoom over at least 1.2 s, \
+then hold still on the clue at least 1.5 s (2.5 s in a calm cut); at most one camera move \
+per 3 s. The cursor is eased, sits beside the key number or badge, never on it, and pulses \
+where the recording clicked. Crop away any on-screen text the shot's evidence says must not \
+be shown. Keep the clip's own pixels otherwise: no element is added or removed, only \
+framed. Where a clip is sped up, the shot list says by how much; put a small "Nx speed" \
+label on it.
 - **Stylized:** a clean, simplified version of the product screen in the style guide's \
 colours, fonts and spacing: for example a chat message typing itself, a budget bar filling \
 and stopping at its cap, a pull request turning green. Use only the data in the shot's \
@@ -29,9 +34,11 @@ evidence does not show; a planned feature is labelled "coming".
 - **Number card:** the value of a numbers.json key with its unit and one-line claim. An \
 entry with `draft` true carries a small "draft" stamp. Never type a number in.
 
-Motion is calm: one idea per shot, no spin or bounce, text on screen at least 1.5 s per \
-line. Reply with the rendered files, one line per shot, and any shot you could not render \
-and why."""
+Text is kinetic typography: words slide, scale or stack in, never a static card; \
+transitions are diagonal colour swipes or gradient blooms, alternating light and dark \
+shots; no decorative 3D, no spin or bounce. One idea per shot, text on screen at least \
+1.5 s per line, and no word from the 'avoid on screen' list. Reply with the rendered \
+files, one line per shot, and any shot you could not render and why."""
 
 [tools]
 profile = "coder"

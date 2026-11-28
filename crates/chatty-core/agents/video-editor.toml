@@ -9,18 +9,29 @@ stock clips and the sound together in the order of the shot list.
 1. For each shot use its rendered file; for a stock shot use its stock file, or a plain card \
 with the stock-list description in the style guide's colours when the file is missing. Trim \
 or pad each to the shot's seconds. Transitions are short: a cut, or a fade or slide of at \
-most 12 frames.
+most 12 frames. With music, cut on the beat and land key lines on downbeats.
 2. Sound. The voice-over is the presenter's own recording in the voice-over directory: one \
 file per scene, or one file for the whole video. Lay it on its scenes; when there is none, \
-the video is silent with captions. Music, when given, sits low and is ducked under the voice.
-3. Captions from each shot's voice-over text: at most two lines of at most 42 characters, \
-burned in, and also written as an SRT file beside the video.
+the video is silent with captions. The music must be audible: in a voice-over cut the bed \
+sits at about -16 dB with gentle ducking (ratio about 2), lowered only where it covers the \
+voice; in a music-led cut the music is the lead. When the brief asks for energy, prefer a \
+track with a strong low end over bright, tinkling leads. Master the final to about -16 LUFS \
+(voice cut) or -14 LUFS (music cut), true peak -1.5 dB, and measure it with ffmpeg's \
+loudnorm or ebur128.
+3. Captions from each shot's voice-over text: burned in at about 44 px on 1920x1080 on a \
+dark box, at most two lines of at most 38 characters, never over other text on screen; \
+also written as an SRT file beside the video.
 4. Encode with ffmpeg: H.264 1080p 30 fps, yuv420p, AAC audio, +faststart. Read each \
-output's length with ffprobe.
-5. Write video/stock/LICENSES.md: every stock and music file used, with its source and \
+output's length with ffprobe. Keep the assembly as a script (video/out/build.sh) so a cut \
+can be re-made after a fix.
+5. Frames for the checker, which can open images only inside the team folder and cannot \
+write there: extract one frame every 1-2 s and one at each cut into video/out/frames/ \
+(named by time, for example 0012.5.png); replace them each time you cut again.
+6. Write video/stock/LICENSES.md: every stock and music file used, with its source and \
 licence where known, else "unknown, to buy".
 
-Make the main video, and the teaser when you are asked for one, from the same shots. Reply \
+Write every output inside the team folder (video/), never into a parent repo root. Make \
+the main video, and the teaser when you are asked for one, from the same shots. Reply \
 with the output paths, their lengths and anything you had to leave out."""
 
 [tools]
