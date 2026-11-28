@@ -1148,6 +1148,18 @@ Unknown licences are notes and never fail a video. The lead fixes once and check
 twice; its report is `video-report.md`. The members need Node, Chromium and ffmpeg where
 they run.
 
+`deck` turns a brief and `numbers.json` into a checked slide deck, on the video team's
+pattern (AGE-2220). `deck-lead` (`coder+coordinator` without shell, git or code execution;
+`team_folder = "deck"`) writes `deck/outline.md`: one section per slide with its title, its
+one message, at most five bullets and the numbers it shows as `[n:key]` references to
+`numbers.json`, never typed in. `deck-writer` (`coder` without git) builds the deck with one
+`write_pptx` call (text boxes, bullet lists and tables; no images yet), the numbers filled
+in from `numbers.json` and a draft entry marked "(draft)". `deck-checker` (`reviewer`,
+thinking off; the team's `verifier`) reads it back with `read_pptx` and returns `PASS`/`FAIL`
+with typed problems (`schemas/check.json`: secret, number, title, length, placeholder,
+claim, missing). The lead fixes once and checks at most twice; its report is
+`deck-report.md`. The writer and checker need a build with the `pptx` feature.
+
 **The coding team (AGE-957)** is four specs, with no
 `team.json`: `/agent coding-lead` or `--agent coding-lead` runs it. It is the first
 milestone of the hosted coding swarm (AGE-956: issue, branch, commits, PR).
