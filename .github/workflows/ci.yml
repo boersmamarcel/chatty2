@@ -396,7 +396,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Same image as release.yml build-linux (glibc floor).
+          - os: ubuntu-24.04
             build: cargo build --release
           - os: macos-latest
             build: cargo build --release
