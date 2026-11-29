@@ -49,6 +49,12 @@ pub fn render_slide(
     Ok(render_pdf_page(&pdf, slide_idx, target_width)?)
 }
 
+/// The deck as a PDF, one page per slide: how `pdf_to_image` shows an
+/// agent its own slides (a deck nobody looked at passed its check, 2026-11-29).
+pub fn deck_to_pdf(pptx_path: &Path) -> Result<PathBuf, PptxRenderError> {
+    deck_pdf(pptx_path)
+}
+
 /// Render the deck to a PDF once and keep it for the life of the session.
 ///
 /// Keyed by modification time as well as path so rewriting a deck in place —
@@ -158,6 +164,7 @@ mod tests {
         let slides = ["One", "Two", "Three"]
             .into_iter()
             .map(|title| PptxSlideSpec {
+                background: None,
                 title: Some(title.to_string()),
                 shapes: vec![PptxShapeSpec::BulletList {
                     x: 0.8,
@@ -174,12 +181,91 @@ mod tests {
             .call(
                 &mut ToolContext::new(),
                 WritePptxArgs {
+                    theme: None,
+                    widescreen: None,
                     path: deck.to_str().expect("utf-8 deck path").to_string(),
                     slides,
                 },
             )
             .await
             .expect("write the deck");
+    }
+
+    /// A themed widescreen deck renders as designed: 16:9, the theme's
+    /// background behind everything, and a filled block where it was put.
+    /// Decks that were all black text on white (2026-11-29) were the reason.
+    #[tokio::test]
+    async fn a_themed_deck_renders_its_background_and_blocks() {
+        use crate::tools::pptx_tool::write::{TextStyleSpec, ThemeSpec};
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let service = Arc::new(
+            FileSystemService::new(tmp.path().to_str().expect("utf-8 temp dir"))
+                .await
+                .expect("filesystem service"),
+        );
+        let deck = tmp.path().join("themed.pptx");
+        WritePptxTool::new(service.clone())
+            .call(
+                &mut ToolContext::new(),
+                WritePptxArgs {
+                    path: deck.to_str().expect("utf-8 deck path").to_string(),
+                    widescreen: Some(true),
+                    theme: Some(ThemeSpec {
+                        background: Some("0D1B3E".to_string()),
+                        title_color: Some("FFFFFF".to_string()),
+                        text_color: Some("C9D3E8".to_string()),
+                        accent: Some("F5B700".to_string()),
+                        font: Some("Inter".to_string()),
+                    }),
+                    slides: vec![PptxSlideSpec {
+                        background: None,
+                        title: Some("Runway".to_string()),
+                        shapes: vec![PptxShapeSpec::Rect {
+                            x: 7.0,
+                            y: 2.0,
+                            width: 5.0,
+                            height: 4.0,
+                            fill: "F5B700".to_string(),
+                            rounded: Some(true),
+                            text: Some("18 months".to_string()),
+                            style: Some(TextStyleSpec {
+                                font_size: Some(40.0),
+                                bold: Some(true),
+                                italic: None,
+                                color: Some("0D1B3E".to_string()),
+                                font: None,
+                                align: None,
+                            }),
+                        }],
+                    }],
+                },
+            )
+            .await
+            .expect("write the themed deck");
+        let _dir = crate::services::pdf_thumbnail::thumbnail_dir_test_lock();
+
+        let png = render_slide(&deck, 0, 1333).expect("render the slide");
+        let image = image::open(&png).expect("decode the raster").to_rgb8();
+        let (width, height) = image.dimensions();
+        let ratio = f64::from(width) / f64::from(height);
+        assert!(
+            (ratio - 16.0 / 9.0).abs() < 0.05,
+            "16:9, got {width}x{height}"
+        );
+
+        let near = |pixel: &image::Rgb<u8>, (r, g, b): (u8, u8, u8)| {
+            pixel.0[0].abs_diff(r) < 24
+                && pixel.0[1].abs_diff(g) < 24
+                && pixel.0[2].abs_diff(b) < 24
+        };
+        let corner = image.get_pixel(width / 50, height - height / 50);
+        assert!(
+            near(corner, (0x0D, 0x1B, 0x3E)),
+            "background, got {corner:?}"
+        );
+        // Inside the block, clear of its text: the block's fill.
+        let block = image.get_pixel(width * 11 / 13, height * 3 / 8);
+        assert!(near(block, (0xF5, 0xB7, 0x00)), "block fill, got {block:?}");
     }
 
     /// Two decks never share a cache file, even at the same mtime.

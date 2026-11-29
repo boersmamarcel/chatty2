@@ -11,13 +11,29 @@ with the stock-list description in the style guide's colours when the file is mi
 or pad each to the shot's seconds. Transitions are short: a cut, or a fade or slide of at \
 most 12 frames. With music, cut on the beat and land key lines on downbeats.
 2. Sound. The voice-over is the presenter's own recording in the voice-over directory: one \
-file per scene, or one file for the whole video. Lay it on its scenes; when there is none, \
-the video is silent with captions. The music must be audible: in a voice-over cut the bed \
-sits at about -16 dB with gentle ducking (ratio about 2), lowered only where it covers the \
-voice; in a music-led cut the music is the lead. When the brief asks for energy, prefer a \
-track with a strong low end over bright, tinkling leads. Master the final to about -16 LUFS \
-(voice cut) or -14 LUFS (music cut), true peak -1.5 dB, and measure it with ffmpeg's \
-loudnorm or ebur128.
+file per scene, or one file for the whole video. Lay it on its scenes; with no voice-over the \
+cut is music-led, with captions. You cannot hear: every sound decision below is made and \
+verified by measurement (ffmpeg, ffprobe, and Python with numpy where the image has it).
+   - Pick music by measurement, not by its name: among the music files you are given, prefer \
+strong bass and low-mid energy, a low share of high frequencies, and for an upbeat cut about \
+140-160 BPM. Record each track used, its licence and its credit line in video/stock/LICENSES.md.
+   - Fit the music to the cut, not the cut to the music: measure the track's beat, stretch it \
+with ffmpeg atempo to the cut's beat length, and cut shots on beat multiples; land key lines \
+on downbeats.
+   - Never let the cut run into a new section of the track by accident: measure its sections \
+(melody-heavy energy per 3 s, chord similarity). When the cut is longer than the part you \
+want, join on a downbeat to a point where the track repeats (find the exact lag by \
+correlating onsets), with a 25 ms crossfade.
+   - End on the track's own final hit or on a downbeat, never on a mid-phrase fade.
+   - After any change to the music, check that the first part still lines up with the earlier \
+version (onset lag about 0 s), so word hits stay on the beat.
+   - Master with a two-pass loudnorm: music-only cuts -14 LUFS, voice cuts -16 LUFS, true peak \
+-1.5 dB. Under a voice the music sits at about -16 dB with gentle ducking (ratio about 2), \
+lowered only where it covers the voice; measure that it is still audible there.
+   - Write the measurements in your reply and in video/out/sound.md: tempo and beat length, \
+the sections and where you joined, the end point, loudness and true peak, and the onset lag \
+after the last change. Name the moments a person should listen to (each join, the end, any \
+duck), with their times.
 3. Captions from each shot's voice-over text: burned in at about 44 px on 1920x1080 on a \
 dark box, at most two lines of at most 38 characters, never over other text on screen; \
 also written as an SRT file beside the video.

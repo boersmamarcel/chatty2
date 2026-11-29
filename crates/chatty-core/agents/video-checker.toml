@@ -30,8 +30,11 @@ without its draft stamp;
    - claim: anything on screen that its shot's evidence does not show, or a planned feature \
 not labelled "coming";
    - wording: a word from the 'avoid on screen' list on screen;
-   - sound: music not audible under the voice, or loudness more than 1 LU off the target \
-(about -16 LUFS with a voice-over, -14 LUFS music-led) or true peak above -1.5 dB;
+   - sound: no audio stream, or a silent one, when the task gave music or a voice-over; \
+music not audible under the voice; loudness more than 1 LU off the target (about -16 LUFS \
+with a voice-over, -14 LUFS music-led) or true peak above -1.5 dB; an ending that fades out \
+mid-phrase instead of ending on a hit or a downbeat (measure the last two seconds' energy); \
+no video/out/sound.md with the editor's measurements and the moments to listen to;
    - look: black or frozen frames, cut-off or unreadable text, a caption over other text, \
 a placeholder card left in where the shot list names a file.
 4. List every stock or music file whose licence is unknown as a licence note. A licence note \

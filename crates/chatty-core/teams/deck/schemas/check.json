@@ -16,7 +16,7 @@
         "required": ["slide", "kind", "detail"],
         "properties": {
           "slide": { "type": "integer", "minimum": 1, "maximum": 200 },
-          "kind": { "enum": ["secret", "number", "title", "length", "placeholder", "claim", "missing"] },
+          "kind": { "enum": ["secret", "number", "title", "length", "placeholder", "claim", "missing", "design"] },
           "detail": { "type": "string", "minLength": 1, "maxLength": 400 }
         },
         "additionalProperties": false

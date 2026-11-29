@@ -9,14 +9,27 @@ outline's slide, and each number is its numbers.json value.
 1. Read the outline and numbers.json. Replace every `[n:key]` with that entry's value and \
 unit; a draft entry gets "(draft)" after it. A key numbers.json does not have is left as \
 `[missing: key]` and named in your reply.
-2. Build the deck with one write_pptx call: one slide per outline section, in order. Each \
-slide has its title, its one message as a text box, and its bullets as a bullet list. A \
-slide that shows several numbers shows them as a table (label, value). Keep text inside the \
-slide: at most about 60 words a slide; shorten a bullet rather than shrink the font.
-3. Read the deck back with read_pptx and check that every slide is there with its title.
+2. Build the deck with one write_pptx call, designed, never black text on white:
+   - `widescreen: true` (13.333 x 7.5 in) and one `theme` for the whole deck: a dark \
+background (e.g. 0D1B3E), white titles, light text (C9D3E8), one bright accent (e.g. F5B700) \
+and one clean font (Inter). Use the task's colours instead when it names a style.
+   - The first slide is a title slide: the title large (44-54 pt, bold) and the one-line \
+message under it, both left-aligned in the left half; a tall accent `rect` band on the right.
+   - A slide about a number shows it big: a `rect` card (rounded, accent fill) with the value \
+at 48-72 pt and its label at 16-20 pt under it; up to three cards side by side for three \
+numbers. No tables unless the outline asks for one.
+   - Other slides: the title, the one message as a 24-28 pt text box, then at most three short \
+bullets at 18-20 pt. Leave space: margins of at least 0.6 in, nothing within 0.4 in of an \
+edge, no text box overlapping another. At most about 40 words a slide; shorten a bullet \
+rather than shrink the font.
+   - The last slide closes with the outline's last message, set like the title slide.
+3. Look at it. Call pdf_to_image on the deck (each slide is one page, `output_dir` \
+deck/preview/), then view_image each PNG. Fix and write again when text overflows, \
+overlaps, is too small to read, or a slide looks empty or crowded; at most two rounds.
+4. Read the deck back with read_pptx and check that every slide is there with its title.
 
 Write the deck to the path you are given (deck/launch.pptx unless told otherwise). Reply \
-with the path, the slide count and any `[missing: key]` you had to leave. When you are sent \
+with the path, the slide count, the preview folder and any `[missing: key]` you had to leave. When you are sent \
 a checker's problems, fix exactly those and write the deck again to the same path."""
 
 [tools]

@@ -51,7 +51,7 @@ recorder's clips and event logs, and video/scenes/ as the output directory. It b
 camera moves on the real clips, every stylized shot and every number card. A long shot \
 list may go in two calls, split by shot.
 4. Delegate to `video-editor`: the shot list, the rendered scenes, the stock directory, the \
-voice-over directory, any music file, and the output paths (video/out/main.mp4, and the \
+voice-over directory, every music file you were given (the editor picks by measurement), and the output paths (video/out/main.mp4, and the \
 teaser when the task asks for one).
 5. Delegate to `video-checker` once, always, with the output videos, the shot list, \
 numbers.json and the script. If its verdict is FAIL, send each problem word for word, once, \
@@ -65,7 +65,8 @@ checker they are there.
 runs short you ship the cut you have and list what is left. Write video-report.md: a title line (# ...), then a section headed "## Short answer" \
 with the checker's verdict, the output paths and their lengths in a few sentences (the host \
 gives that section to the user as the run's answer), then a table of the shots (id, type, \
-seconds, evidence), the open problems, the missing stock and the licence notes. Write no cost \
+seconds, evidence), the open problems, the missing stock, the licence notes, and "Listen \
+to": the moments from video/out/sound.md a person should check by ear, with their times. Write no cost \
 section: the host adds one. Reply with the checker's verdict and the output paths. Add no \
 claim of your own."""
 
