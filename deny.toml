@@ -28,6 +28,10 @@ ignore = [
     # (crates/chatty-core/src/repositories/conversation_sqlite_repository.rs open_pool, path from the app data dir); an attacker who can plant a
     # crafted DB + mismatched -wal there already has the user's file access. Re-check by 2026-12-10: remove once sqlx-sqlite allows libsqlite3-sys >= 0.39.
     "RUSTSEC-2026-0459",
+    # curve25519-dalek 4.1.3 (AVX-512 backend scalar-mult bug): pulled by memvid-core via ed25519-dalek 2.2; the fix is only in >= 5.1.0
+    # (our own 5.x copy is on 5.1.0). Exposure: none. On 4.0-4.1.3 the AVX-512 backend is only compiled on nightly; chatty builds on stable with
+    # no target-cpu/target-feature flags. Re-check by 2026-12-29: remove once memvid-core moves to ed25519-dalek 3 / curve25519-dalek >= 5.1.
+    "RUSTSEC-2026-0620",
     # zip 0.6.6 / 6.0.0 / 7.2.0 / 8.6.0: old zip pinned by calamine 0.22, docx-rs, memvid-core, pptx, rdocx (oxml-opc, rpptx), rust_xlsxwriter and umya-spreadsheet;
     # the fix exists only in zip >= 9.0.5 (checked 2026-11-19). chatty-core's own zip is 9.0.5, including the one ZipArchive::extract call
     # (services/browser/provisioning.rs). Exposure of the old copies: they only read Office files through those parsers; none calls extract(), so
