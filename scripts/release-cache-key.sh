@@ -32,4 +32,10 @@ hash="$(
     ' Cargo.lock
   } | sha256sum | cut -c1-16
 )"
-echo "cargo-release-${RUNNER_OS:-$(uname -s)}-${hash}"
+os="${RUNNER_OS:-$(uname -s)}"
+# Linux artifacts (build scripts, proc macros) link against the image's glibc:
+# key them by distro release so a newer image's cache never lands on an older one.
+if [ "$os" = Linux ] && [ -r /etc/os-release ]; then
+  os="$os-$(. /etc/os-release && echo "${ID}${VERSION_ID}")"
+fi
+echo "cargo-release-${os}-${hash}"

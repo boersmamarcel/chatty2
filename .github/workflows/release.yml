@@ -149,7 +149,10 @@ jobs:
 
   build-linux:
     needs: validate-version
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: the binary needs the glibc of the build
+    # image, and ubuntu-latest moved to 26.04 (glibc 2.43), so v0.9.11 would
+    # not start on Ubuntu 24.04. Keep in step with ci.yml warm-release-cache.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -178,7 +181,7 @@ jobs:
             target
           key: ${{ steps.cache_key.outputs.key }}
           restore-keys: |
-            cargo-release-${{ runner.os }}-
+            cargo-release-${{ runner.os }}-ubuntu24.04-
 
       - name: Restore pdfium library
         uses: actions/cache/restore@v6
@@ -212,6 +215,18 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release
+
+      - name: Check the binaries run on Ubuntu 24.04 (glibc 2.39)
+        run: |
+          for bin in target/release/chatty target/release/chatty-tui; do
+            [ -f "$bin" ] || continue
+            need=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+            echo "$bin needs glibc $need"
+            if [ "$(printf '%s\n2.39\n' "$need" | sort -V | tail -1)" != "2.39" ]; then
+              echo "::error::$bin needs glibc $need; Ubuntu 24.04 has 2.39"
+              exit 1
+            fi
+          done
 
       - name: Package Linux AppImage
         run: ./scripts/package-linux-appimage.sh
