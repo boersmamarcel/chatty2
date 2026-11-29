@@ -40,8 +40,11 @@ mod tests {
             .call(
                 &mut ToolContext::new(),
                 WritePptxArgs {
+                    theme: None,
+                    widescreen: None,
                     path: path.clone(),
                     slides: vec![PptxSlideSpec {
+                        background: None,
                         title: Some("Quarterly Review".to_string()),
                         shapes: vec![
                             PptxShapeSpec::BulletList {
@@ -54,6 +57,8 @@ mod tests {
                                     "Enterprise led expansion".into(),
                                 ],
                                 style: Some(TextStyleSpec {
+                                    font: None,
+                                    align: None,
                                     font_size: Some(20.0),
                                     bold: None,
                                     italic: None,
@@ -107,6 +112,7 @@ mod tests {
     /// bullet list.
     fn bulleted_slide(title: &str, items: &[&str]) -> PptxSlideSpec {
         PptxSlideSpec {
+            background: None,
             title: Some(title.to_string()),
             shapes: vec![PptxShapeSpec::BulletList {
                 x: 0.8,
@@ -135,10 +141,13 @@ mod tests {
             .call(
                 &mut ToolContext::new(),
                 WritePptxArgs {
+                    theme: None,
+                    widescreen: None,
                     path: path.to_str().unwrap().to_string(),
                     slides: vec![
                         bulleted_slide("Opening", &["First point", "Second point"]),
                         PptxSlideSpec {
+                            background: None,
                             title: Some("Numbers".to_string()),
                             shapes: vec![PptxShapeSpec::Table {
                                 x: 0.8,
@@ -216,10 +225,13 @@ Second point
             .call(
                 &mut ToolContext::new(),
                 WritePptxArgs {
+                    theme: None,
+                    widescreen: None,
                     path: path.to_str().unwrap().to_string(),
                     slides: vec![
                         bulleted_slide("Opening", &["First point", "Second point"]),
                         PptxSlideSpec {
+                            background: None,
                             title: Some("Numbers".to_string()),
                             shapes: vec![PptxShapeSpec::Table {
                                 x: 0.8,
@@ -312,6 +324,7 @@ Second point
         std::fs::write(&config, "[core]").unwrap();
         let slides = || {
             vec![PptxSlideSpec {
+                background: None,
                 title: Some("Hello".to_string()),
                 shapes: vec![],
             }]
@@ -322,6 +335,8 @@ Second point
             .call(
                 &mut ToolContext::new(),
                 WritePptxArgs {
+                    theme: None,
+                    widescreen: None,
                     path: config.to_str().unwrap().to_string(),
                     slides: slides(),
                 },
@@ -335,6 +350,8 @@ Second point
         tool.call(
             &mut ToolContext::new(),
             WritePptxArgs {
+                theme: None,
+                widescreen: None,
                 path: upper.to_str().unwrap().to_string(),
                 slides: slides(),
             },
@@ -375,8 +392,11 @@ Second point
                 tool.call(
                     &mut ToolContext::new(),
                     WritePptxArgs {
+                        theme: None,
+                        widescreen: None,
                         path,
                         slides: vec![PptxSlideSpec {
+                            background: None,
                             title: Some("Title".to_string()),
                             shapes: vec![],
                         }],
@@ -402,8 +422,11 @@ Second point
                 tool.call(
                     &mut ToolContext::new(),
                     WritePptxArgs {
+                        theme: None,
+                        widescreen: None,
                         path,
                         slides: vec![PptxSlideSpec {
+                            background: None,
                             title: Some("Title".to_string()),
                             shapes: vec![],
                         }],
@@ -454,6 +477,8 @@ Second point
                 .call(
                     &mut ToolContext::new(),
                     WritePptxArgs {
+                        theme: None,
+                        widescreen: None,
                         path: target.to_str().unwrap().to_string(),
                         slides: one_slide(),
                     },
@@ -477,6 +502,8 @@ Second point
             tool.call(
                 &mut ToolContext::new(),
                 WritePptxArgs {
+                    theme: None,
+                    widescreen: None,
                     path,
                     slides: one_slide(),
                 },
@@ -500,6 +527,7 @@ Second point
 
     fn one_slide() -> Vec<PptxSlideSpec> {
         vec![PptxSlideSpec {
+            background: None,
             title: Some("Hi".to_string()),
             shapes: vec![],
         }]
@@ -519,6 +547,8 @@ Second point
             .call(
                 &mut ToolContext::new(),
                 WritePptxArgs {
+                    theme: None,
+                    widescreen: None,
                     path: target.to_str().unwrap().to_string(),
                     slides: one_slide(),
                 },
@@ -527,5 +557,80 @@ Second point
             .unwrap();
         assert_ne!(std::fs::read(&target).unwrap(), b"old");
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    /// A rect's text is part of the deck like any other text, and a style
+    /// with an alignment the tool does not know is refused, not ignored.
+    #[tokio::test]
+    async fn a_block_carries_its_text_and_a_bad_alignment_is_refused() {
+        use super::write::{TextStyleSpec, ThemeSpec};
+        let tmp = tempfile::tempdir().unwrap();
+        let service = Arc::new(
+            FileSystemService::new(tmp.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let path = tmp.path().join("blocks.pptx").to_str().unwrap().to_string();
+        let slide = |align: &str| PptxSlideSpec {
+            background: Some("FFFFFF".to_string()),
+            title: Some("Three teams".to_string()),
+            shapes: vec![PptxShapeSpec::Rect {
+                x: 1.0,
+                y: 2.0,
+                width: 3.0,
+                height: 2.0,
+                fill: "#1F6FEB".to_string(),
+                rounded: Some(true),
+                text: Some("research · deck · video".to_string()),
+                style: Some(TextStyleSpec {
+                    font_size: Some(24.0),
+                    bold: None,
+                    italic: None,
+                    color: Some("FFFFFF".to_string()),
+                    font: Some("Inter".to_string()),
+                    align: Some(align.to_string()),
+                }),
+            }],
+        };
+        let write = |align: &str| WritePptxArgs {
+            path: path.clone(),
+            widescreen: Some(true),
+            theme: Some(ThemeSpec {
+                accent: Some("F5B700".to_string()),
+                ..ThemeSpec::default()
+            }),
+            slides: vec![slide(align)],
+        };
+        let tool = WritePptxTool::new(service.clone());
+        let written = tool
+            .call(&mut ToolContext::new(), write("left"))
+            .await
+            .expect("a themed deck with a block writes");
+        assert_eq!(written.slide_count, 1);
+        let read = ReadPptxTool::new(service)
+            .call(
+                &mut ToolContext::new(),
+                ReadPptxArgs {
+                    path: path.clone(),
+                    include_notes: None,
+                    max_chars: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            read.text.contains("research · deck · video"),
+            "{}",
+            read.text
+        );
+
+        let refused = tool
+            .call(&mut ToolContext::new(), write("middle"))
+            .await
+            .expect_err("an unknown alignment is refused");
+        assert!(
+            refused.to_string().contains("left, center or right"),
+            "{refused}"
+        );
     }
 }

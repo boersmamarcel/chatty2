@@ -1282,14 +1282,36 @@ mod tests {
                     "video/out/frames/",
                     "video/out/build.sh",
                     "never into a parent repo root",
+                    // Music by measurement (2026-11-29): picked, fitted and
+                    // joined by numbers, and the moments to listen to named.
+                    "not by its name",
+                    "140-160 BPM",
+                    "atempo",
+                    "25 ms crossfade",
+                    "never on a mid-phrase fade",
+                    "onset lag",
+                    "two-pass loudnorm",
+                    "video/out/sound.md",
                 ][..],
             ),
             (
                 "video-checker",
-                &["video/out/frames/", "frames not seen", "measured_only"][..],
+                &[
+                    "video/out/frames/",
+                    "frames not seen",
+                    "measured_only",
+                    "a silent one, when the task gave music",
+                    "video/out/sound.md",
+                ][..],
             ),
+            ("video-lead", &["Listen", "every music file"][..]),
         ] {
-            let preamble = member(name).agent.preamble.as_deref().unwrap_or_default();
+            let spec = if name == team.leader.agent.name {
+                &team.leader
+            } else {
+                member(name)
+            };
+            let preamble = spec.agent.preamble.as_deref().unwrap_or_default();
             for must in musts {
                 assert!(preamble.contains(must), "{name}, {must}: {preamble}");
             }
@@ -1376,6 +1398,39 @@ mod tests {
                "problems":[{"slide":3,"kind":"number","detail":"q3_revenue shows 1.2M, numbers.json says 1.3M"}]}"#,
         );
         assert!(matches!(check(contract, &fail), HandoffOutcome::Valid(_)));
+        // The checker looks at the rendered slides (2026-11-29): a design
+        // problem is one of its kinds.
+        let design = answer(
+            r#"{"verdict":"FAIL","slides_checked":3,
+               "problems":[{"slide":2,"kind":"design","detail":"the title runs past the right edge"}]}"#,
+        );
+        assert!(matches!(check(contract, &design), HandoffOutcome::Valid(_)));
+        for (name, musts) in [
+            (
+                "deck-writer",
+                &[
+                    "widescreen: true",
+                    "theme",
+                    "rect",
+                    "pdf_to_image",
+                    "view_image",
+                ][..],
+            ),
+            (
+                "deck-checker",
+                &["pdf_to_image", "view_image", "design:"][..],
+            ),
+        ] {
+            let spec = team
+                .agents
+                .iter()
+                .find(|m| m.agent.name == name)
+                .expect("a member");
+            let preamble = spec.agent.preamble.as_deref().unwrap_or_default();
+            for must in musts {
+                assert!(preamble.contains(must), "{name}, {must}: {preamble}");
+            }
+        }
         for bad in [
             r#"{"verdict":"FAIL","slides_checked":5,"problems":[{"slide":3,"kind":"vibes","detail":"x"}]}"#,
             r#"{"verdict":"FAIL","slides_checked":5,"problems":[{"slide":0,"kind":"title","detail":"x"}]}"#,

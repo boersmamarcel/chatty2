@@ -67,6 +67,8 @@ impl Tool for PdfToImageTool {
     fn description(&self) -> String {
         "Convert PDF pages to PNG images and display them inline in chat. \
                          Renders specified pages (or all pages) of a PDF file as images. \
+                         A PowerPoint deck (.pptx) works too: each slide is one page, so \
+                         you can look at the slides you wrote (then view_image a PNG to see it). \
                          Use this when you need to visually inspect PDF content, show PDF pages \
                          to the user, or when the model doesn't support native PDF input.\n\
                          \n\
@@ -85,7 +87,7 @@ impl Tool for PdfToImageTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the PDF file, relative to the workspace root or absolute within workspace"
+                    "description": "Path to the PDF file or .pptx deck, relative to the workspace root or absolute within workspace"
                 },
                 "pages": {
                     "type": "array",
@@ -123,12 +125,32 @@ impl Tool for PdfToImageTool {
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        if ext != "pdf" {
-            return Err(ToolError::OperationFailed(format!(
-                "File '{}' is not a PDF (extension: {})",
-                args.path, ext
-            )));
-        }
+        // A deck is shown slide by slide: rendered to a PDF first, one page
+        // per slide, so a deck's writer and checker can look at it.
+        let canonical = match ext.as_str() {
+            "pdf" => canonical,
+            #[cfg(feature = "pptx")]
+            "pptx" => {
+                let deck = canonical.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::services::pptx_render::deck_to_pdf(&deck)
+                })
+                .await
+                .map_err(|e| ToolError::OperationFailed(format!("Task join error: {e}")))?
+                .map_err(|e| {
+                    ToolError::OperationFailed(format!(
+                        "Could not render the deck '{}': {e}",
+                        args.path
+                    ))
+                })?
+            }
+            _ => {
+                return Err(ToolError::OperationFailed(format!(
+                    "File '{}' is not a PDF or a PowerPoint deck (extension: {})",
+                    args.path, ext
+                )));
+            }
+        };
 
         // Clamp DPI
         let dpi = args.dpi.clamp(72, MAX_DPI);
