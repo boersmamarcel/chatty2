@@ -101,6 +101,15 @@ pub const PRESETS: &[TeamPreset] = &[
         )],
     },
     TeamPreset {
+        id: "runway",
+        team_json: include_str!("../../teams/runway/team.json"),
+        skill: None,
+        schemas: &[(
+            "schemas/check.json",
+            include_str!("../../teams/runway/schemas/check.json"),
+        )],
+    },
+    TeamPreset {
         id: "analyst-swarm",
         team_json: include_str!("../../teams/analyst-swarm/team.json"),
         skill: None,
@@ -1379,6 +1388,90 @@ mod tests {
         for bad in [
             r#"{"verdict":"FAIL","slides_checked":5,"problems":[{"slide":3,"kind":"vibes","detail":"x"}]}"#,
             r#"{"verdict":"FAIL","slides_checked":5,"problems":[{"slide":0,"kind":"title","detail":"x"}]}"#,
+        ] {
+            assert!(
+                !matches!(check(contract, &answer(bad)), HandoffOutcome::Valid(_)),
+                "{bad}"
+            );
+        }
+    }
+
+    /// AGE-2232: the runway team loads with its folder, its modeler and its
+    /// checker; the lead computes nothing, the modeler and the checker run
+    /// code, the checker writes no file, and its verdict takes typed
+    /// problems and refuses an unknown kind.
+    #[test]
+    fn the_runway_team_writes_into_its_folder_and_checks_in_code() {
+        use crate::services::handoff::{HandoffOutcome, check};
+        let team = load_team("runway", None, None).expect("the preset loads");
+        assert!(team.file.experimental);
+        assert!(!listed_presets().any(|preset| preset.id == "runway"));
+        assert_eq!(team.file.leader, "runway-lead");
+        assert_eq!(team.leader.swarm.team_folder.as_deref(), Some("runway"));
+        assert_eq!(team.file.agents, ["runway-modeler", "runway-checker"]);
+        assert_eq!(team.leader.swarm.delegates_to, team.file.agents);
+        assert_eq!(team.file.report.as_deref(), Some("runway/report.md"));
+        assert_eq!(
+            team.file.verifier.as_ref().map(|v| v.role.as_str()),
+            Some("runway-checker")
+        );
+        let preamble = team.leader.agent.preamble.as_deref().unwrap_or_default();
+        assert!(!preamble.contains(TODAY_TOKEN), "today is filled in");
+        for must in [
+            "runway/inputs.json",
+            "`assumptions`",
+            "never in the same turn",
+            "Never more than two checks",
+            "## Short answer",
+            "a planning model, not financial advice",
+        ] {
+            assert!(preamble.contains(must), "{must}: {preamble}");
+        }
+
+        let member = |name: &str| {
+            team.agents
+                .iter()
+                .find(|spec| spec.agent.name == name)
+                .unwrap_or_else(|| panic!("{name} is on the roster"))
+        };
+        let allows = |spec: &AgentSpec, tool: &str| {
+            let profile = tool_profile(spec.tools.profile.as_deref().unwrap()).unwrap();
+            profile.allows(tool)
+                && !spec
+                    .tools
+                    .disable
+                    .iter()
+                    .any(|group| tool_group_of(tool) == Some(group.as_str()))
+        };
+        assert!(allows(&team.leader, "write_file"), "the lead writes inputs");
+        for tool in ["shell_execute", "execute_code", "git_commit"] {
+            assert!(!allows(&team.leader, tool), "the lead has no {tool}");
+        }
+        for name in ["runway-modeler", "runway-checker"] {
+            let spec = member(name);
+            assert!(allows(spec, "execute_code"), "{name} computes in code");
+            assert!(!allows(spec, "git_commit"), "{name} commits nothing");
+            assert!(spec.swarm.delegates_to.is_empty(), "{name} is a leaf");
+            assert_eq!(
+                spec.swarm.callers,
+                Some(vec!["runway-lead".to_string()]),
+                "{name} is the lead's alone"
+            );
+        }
+        assert!(allows(member("runway-modeler"), "write_file"));
+        assert!(!allows(member("runway-checker"), "write_file"));
+        assert_eq!(member("runway-checker").agent.think, Some(false));
+
+        let contract = &team.handoffs["runway-checker"];
+        let answer = |json: &str| format!("FAIL\n\n```json\n{json}\n```");
+        let fail = answer(
+            r#"{"verdict":"FAIL","scenarios_checked":3,
+               "problems":[{"scenario":"base","kind":"cash_out","detail":"mine 2027-09, numbers.json 2027-10"}]}"#,
+        );
+        assert!(matches!(check(contract, &fail), HandoffOutcome::Valid(_)));
+        for bad in [
+            r#"{"verdict":"FAIL","scenarios_checked":3,"problems":[{"scenario":"base","kind":"vibes","detail":"x"}]}"#,
+            r#"{"verdict":"MAYBE","scenarios_checked":3,"problems":[]}"#,
         ] {
             assert!(
                 !matches!(check(contract, &answer(bad)), HandoffOutcome::Valid(_)),

@@ -1,0 +1,32 @@
+{
+  "title": "The runway checker's verdict",
+  "type": "object",
+  "required": ["verdict", "scenarios_checked", "problems"],
+  "properties": {
+    "verdict": {
+      "enum": ["PASS", "FAIL"],
+      "description": "PASS when no problem was found."
+    },
+    "scenarios_checked": { "type": "integer", "minimum": 0, "maximum": 10 },
+    "problems": {
+      "type": "array",
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "required": ["scenario", "kind", "detail"],
+        "properties": {
+          "scenario": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "The scenario the problem is in (low, base, high), or `all`."
+          },
+          "kind": { "enum": ["cash_out", "number", "unlisted", "input", "missing", "secret"] },
+          "detail": { "type": "string", "minLength": 1, "maxLength": 400 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

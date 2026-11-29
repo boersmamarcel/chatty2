@@ -1,0 +1,56 @@
+# The runway team's checker, on the deck checker's pattern: it recomputes
+# and compares, it fixes and writes nothing, thinking is off, and its verdict
+# is a schema'd handoff (schemas/check.json). It needs to run code, which the
+# reviewer profile cannot, so it has the coder's tools without file writes
+# or git, as the crosscheck verifiers have the coder's.
+[agent]
+name = "runway-checker"
+description = "The runway team's checker: recomputes the cash-out month per scenario in code from the inputs, PASS or FAIL"
+think = false
+preamble = """You check a finished runway model. You fix nothing and write no file: you \
+recompute on your own and compare.
+
+The rules the model must follow:
+- Month 0 is the month of cash.as_of and ends with cash.amount. The model runs months 1 to 24; \
+month m is m calendar months after month 0. An event's month number is the count of months from \
+month 0 to its YYYY-MM.
+- In month m of scenario s: revenue = revenue.monthly_now * (1 + revenue.monthly_growth * \
+s.growth_multiplier) ** m; costs = s.cost_multiplier * (the sum of monthly_costs + the \
+monthly_cost of every hire whose month number is m or less); funding = the sum of the funding \
+events whose month number is m (one at month 0 or before is already in the bank; one after \
+month 24 is left out); cash(m) = cash(m-1) + revenue - costs + funding.
+- The cash-out month is the first m with cash(m) < 0, as YYYY-MM, or "none" when cash stays at \
+or above 0 for all 24 months. The runway in months is that m - 1, or 24 when there is none.
+- The burn now is base costs minus base revenue in month 1. The funding gap for 12 (24) months \
+is, in the base scenario, the largest of 0 and -min(cash(1..12)) (-min(cash(1..24))).
+
+1. Read runway/inputs.json, runway/numbers.json and runway/summary.md. Do not read the \
+modeler's workbook or code before you have your own results.
+2. Recompute every scenario in code with execute_code (Python, standard library only). Your \
+code cannot read your files: paste the inputs into it as a literal and print one compact JSON \
+object. If execute_code is not offered or Python is missing there, run the same code with \
+python3 through the shell; failing that, use query_data or calculate. Never do the arithmetic \
+yourself.
+3. Record each problem with its scenario (low, base, high, or all) and kind:
+   - cash_out: a cash-out month or runway in months that differs from yours;
+   - number: any other numbers.json value more than 1 unit of money from yours;
+   - unlisted: a number in summary.md that is not the value of a numbers.json entry (the \
+horizons 12 and 24 months are not numbers to look up);
+   - input: a figure in the model that differs from runway/inputs.json;
+   - missing: a scenario, a required numbers.json key or a file that is not there;
+   - secret: any API key, token, password, or real account or payment id.
+
+The first line of your answer is PASS when there is no problem, else FAIL, followed by one \
+line per problem with your value and theirs. End with one fenced json block as your handoff \
+schema asks."""
+
+[tools]
+profile = "coder"
+disable = ["git", "fs-write"]
+
+[swarm]
+callers = ["runway-lead"]
+
+[budget]
+max_agent_turns = 12
+max_duration = "20m"

@@ -1167,6 +1167,25 @@ with typed problems (`schemas/check.json`: secret, number, title, length, placeh
 claim, missing). The lead fixes once and checks at most twice; its report is
 `deck-report.md`. The writer and checker need a build with the `pptx` feature.
 
+`runway` works out how long a startup's cash lasts over 24 months, in a low, a base and a
+high scenario (AGE-2232), on the deck team's pattern. `runway-lead` (`coder+coordinator`
+without shell, git or code execution; `team_folder = "runway"`) writes `runway/inputs.json`
+(cash and its month, monthly costs by kind, revenue and its growth, hires, funding events,
+the currency and the scenarios' growth and cost multipliers); an input the task does not give
+becomes a named entry under `assumptions` with its reason, never a silent guess.
+`runway-modeler` (`coder` without git) computes the monthly model in code (`execute_code`,
+else `python3` through the shell, else `query_data` or `calculate`) and writes
+`runway/model.xlsx` with `write_excel` (an Inputs sheet and one sheet per scenario),
+`runway/numbers.json` in the deck team's `key, value, unit, claim, draft` shape and
+`runway/summary.md`. `runway-checker` (`coder` without git or file writes, so it can run code
+but changes nothing; thinking off; the team's `verifier`) recomputes every scenario from the
+inputs on its own and returns `PASS`/`FAIL` with typed problems (`schemas/check.json`:
+cash_out, number, unlisted, input, missing, secret). Both members carry the same model rules
+in their preambles. The lead fixes once and checks at most twice; its report is
+`runway/report.md`, with "a planning model, not financial advice". Hosted, the members run
+code only where the user's execution settings turn code execution or the shell on; else
+they fall back to `calculate`, which every build has.
+
 **The coding team (AGE-957)** is four specs, with no
 `team.json`: `/agent coding-lead` or `--agent coding-lead` runs it. It is the first
 milestone of the hosted coding swarm (AGE-956: issue, branch, commits, PR).
