@@ -23,6 +23,13 @@ const VERIFY_FROM_TODOS: usize = 3;
 /// judgement stands: a task its team has no part in still finishes.
 const MAX_DELEGATION_NUDGES: usize = 2;
 
+/// How many times one user turn may rewrite the list, and how many times
+/// it may call `verify_completion` (AGE-2324). A traced run made 221 list
+/// updates and 21 verifications in one turn without going anywhere; past
+/// these the tools answer that the turn's work continues without them.
+const MAX_WRITES_PER_TURN: usize = 12;
+const MAX_VERIFICATIONS_PER_TURN: usize = 5;
+
 /// What a coordinator that has not delegated is told (AGE-2179), by
 /// `verify_completion` and at the end of a turn.
 const DELEGATION_NUDGE: &str = "you have not delegated any of this work. You coordinate: call invoke_agent so your team does it,";
@@ -197,6 +204,11 @@ pub enum AgentTaskError {
     MissingBlockedReason(String),
     #[error("verification requires at least one evidence line")]
     MissingEvidence,
+    /// The turn's budget for list updates or verifications is spent.
+    #[error(
+        "the todo list was updated or verified {MAX_WRITES_PER_TURN} times this turn; stop updating it. Carry on with the work itself and say in the reply what is done and what is left."
+    )]
+    TooMuchPlanning,
     #[error("all todos must be done before verify_completion can succeed")]
     TodosNotDone,
     /// A coordinator that read and planned but started no worker (AGE-2179).
@@ -226,6 +238,9 @@ struct AgentTaskState {
     calls_since_write: usize,
     no_plan_reminded: bool,
     stale_plan_reminded: bool,
+    /// `write_todos` and `verify_completion` calls this user turn.
+    writes: usize,
+    verifications: usize,
     /// A todo is blocked on a decision only the user can make (AGE-2324).
     /// The turn is then waiting for a question to the user: no follow-up,
     /// no reminder.
@@ -340,6 +355,9 @@ impl AgentTaskController {
             return Err(AgentTaskError::InvalidTodoCount);
         }
 
+        if self.state.lock().writes >= MAX_WRITES_PER_TURN {
+            return Err(AgentTaskError::TooMuchPlanning);
+        }
         let mut ids = HashSet::new();
         let mut user_blocked = HashSet::new();
         let mut normalized = Vec::with_capacity(todos.len());
@@ -396,6 +414,7 @@ impl AgentTaskController {
         }
 
         let first = !state.write_todos_called;
+        state.writes += 1;
         state.goal = goal;
         state.todos = normalized;
         state.awaiting_user = !user_blocked.is_empty();
@@ -446,6 +465,10 @@ impl AgentTaskController {
         if !state.write_todos_called {
             return Err(AgentTaskError::MissingTodos);
         }
+        if state.verifications >= MAX_VERIFICATIONS_PER_TURN {
+            return Err(AgentTaskError::TooMuchPlanning);
+        }
+        state.verifications += 1;
         let evidence: Vec<String> = evidence
             .into_iter()
             .map(|line| line.trim().to_string())
@@ -965,6 +988,43 @@ mod tests {
             .write_todos(None, list(&[Done, Done, InProgress]))
             .unwrap();
         assert!(controller.stream_end_follow_up().is_some());
+    }
+
+    /// AGE-2324: one turn cannot rewrite the list or verify without end. A
+    /// traced run made 221 updates in a turn; past the cap the tool says to
+    /// carry on with the work, and a new user turn starts again.
+    #[test]
+    fn a_turn_has_a_budget_for_list_updates_and_verifications() {
+        let controller = controller();
+        for _ in 0..MAX_WRITES_PER_TURN {
+            controller
+                .write_todos(Some("Ship".into()), list(&[Pending, Pending, Pending]))
+                .unwrap();
+        }
+        let error = controller
+            .write_todos(None, list(&[Done, Done, Done]))
+            .unwrap_err();
+        assert!(matches!(error, AgentTaskError::TooMuchPlanning));
+        assert!(error.to_string().contains("Carry on with the work"));
+
+        let verifying = self::controller();
+        write(&verifying, &[Done, Done, Done]);
+        for _ in 0..MAX_VERIFICATIONS_PER_TURN {
+            verifying
+                .verify_completion(false, "r".into(), vec!["e".into()], Some("x".into()))
+                .unwrap();
+        }
+        assert!(matches!(
+            verifying.verify_completion(true, "r".into(), vec!["e".into()], None),
+            Err(AgentTaskError::TooMuchPlanning)
+        ));
+
+        controller.reset();
+        assert!(
+            controller
+                .write_todos(Some("Ship".into()), list(&[Pending]))
+                .is_ok()
+        );
     }
 
     /// A todo blocked on something else still gets the retry advice.

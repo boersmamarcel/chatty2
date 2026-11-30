@@ -47,17 +47,24 @@ pub struct ToolAvailability {
     /// `send_message`: offered to every worker with a broker-made
     /// connection, whatever its delegation rights (tree messages, TM-1).
     pub send_message: bool,
+    /// `write_todos` and `verify_completion` (AGE-2324): off for the main
+    /// agent unless the `plan` tool group is on; a leader's profile turns
+    /// it on.
+    pub plan: bool,
 }
 
 pub(super) fn active_native_tool_names(tools: &ToolAvailability) -> HashSet<String> {
     let mut names = HashSet::from([
         String::from("list_tools"),
-        String::from("write_todos"),
-        String::from("verify_completion"),
         String::from("read_skill"),
         // Pure arithmetic, in every build and every availability (AGE-942).
         String::from("calculate"),
     ]);
+
+    if tools.plan {
+        names.insert(String::from("write_todos"));
+        names.insert(String::from("verify_completion"));
+    }
 
     if tools.agents {
         names.insert(String::from("list_agents"));
@@ -243,8 +250,17 @@ mod tests {
         for tool in ["read_skill", "list_tools", "calculate"] {
             assert!(names.contains(tool), "{tool} must always be present");
         }
-        // Baseline count: 5 always-on tools (`update_todo` went in AGE-2189)
-        assert_eq!(names.len(), 5);
+        // Baseline count: 3 always-on tools. The todo tools are not among
+        // them (AGE-2324): they follow `ToolAvailability::plan`.
+        assert_eq!(names.len(), 3);
+        assert!(!names.contains("write_todos"));
+        assert!(
+            active_native_tool_names(&ToolAvailability {
+                plan: true,
+                ..Default::default()
+            })
+            .contains("write_todos")
+        );
     }
 
     #[test]
@@ -535,6 +551,7 @@ mod tests {
             terminal: true,
             terminal_run: true,
             agents: true,
+            plan: true,
             send_message: true,
         };
         let names = active_native_tool_names(&all);

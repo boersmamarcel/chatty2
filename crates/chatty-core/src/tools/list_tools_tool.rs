@@ -43,7 +43,8 @@ impl ListToolsTool {
             description: "List all available tools (both native and MCP)".to_string(),
             source: "native".to_string(),
         }];
-        native_tools.extend(vec![
+        if tools.plan {
+            native_tools.extend(vec![
             ToolInfo {
                 name: "write_todos".to_string(),
                 description: "Keep a todo list the user can follow, for a task with several distinct steps; skip it for a question or a task of a couple of tool calls.".to_string(),
@@ -54,7 +55,8 @@ impl ListToolsTool {
                 description: "Check a plan of 3 or more todos against concrete evidence before the final reply; finished todos stay done if it fails.".to_string(),
                 source: "native".to_string(),
             },
-        ]);
+            ]);
+        }
 
         if tools.list_mcp {
             native_tools.push(ToolInfo {
@@ -609,6 +611,7 @@ mod tests {
 
     fn no_tools() -> ToolAvailability {
         ToolAvailability {
+            plan: false,
             fs_read: false,
             doc_retriever: false,
             fs_write: false,
@@ -649,6 +652,7 @@ mod tests {
 
     fn all_tools() -> ToolAvailability {
         ToolAvailability {
+            plan: true,
             fs_read: true,
             doc_retriever: true,
             fs_write: true,
@@ -701,6 +705,25 @@ mod tests {
         let names = tool_names(&output);
         assert!(names.contains(&"list_tools".to_string()));
         assert!(names.contains(&"read_skill".to_string()));
+        assert!(!names.contains(&"write_todos".to_string()));
+        assert!(!names.contains(&"verify_completion".to_string()));
+    }
+
+    /// AGE-2324: the todo tools are listed only when they are offered.
+    #[tokio::test]
+    async fn plan_tools_are_listed_only_when_offered() {
+        let tool = ListToolsTool::new_with_config(
+            &ToolAvailability {
+                plan: true,
+                ..ToolAvailability::default()
+            },
+            Vec::new(),
+        );
+        let output = tool
+            .call(&mut ToolContext::new(), ListToolsArgs {})
+            .await
+            .unwrap();
+        let names = tool_names(&output);
         assert!(names.contains(&"write_todos".to_string()));
         assert!(names.contains(&"verify_completion".to_string()));
     }
@@ -713,7 +736,7 @@ mod tests {
             .await
             .unwrap();
         let names = tool_names(&output);
-        assert_eq!(names.len(), 5);
+        assert_eq!(names.len(), 3);
         assert!(names.contains(&"list_tools".to_string()));
         assert!(names.contains(&"read_skill".to_string()));
         assert!(names.contains(&"calculate".to_string()));
@@ -735,7 +758,7 @@ mod tests {
         }
         assert!(!names.contains(&"doc_retriever".to_string()));
         // 5 always-present + 4 fs_read
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 7);
     }
 
     #[tokio::test]
@@ -766,7 +789,7 @@ mod tests {
             assert!(names.contains(&expected.to_string()), "missing {expected}");
         }
         // 5 always-present + 4 shell
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 7);
     }
 
     #[tokio::test]

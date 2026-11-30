@@ -779,6 +779,11 @@ impl ChatEngine {
                 label: "Terminal Access (read tmux)".to_string(),
                 enabled: es.terminal_access,
             },
+            ToolPickerItem {
+                key: "plan".to_string(),
+                label: "Todo plan".to_string(),
+                enabled: es.plan_enabled,
+            },
         ];
 
         self.tool_picker = Some(ToolPicker { items, selected: 0 });

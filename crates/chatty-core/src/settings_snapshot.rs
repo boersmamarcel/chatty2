@@ -457,6 +457,7 @@ mod tests {
                 embedding_model: Some("text-embedding-3-small".to_string()),
                 tool_loading: Default::default(),
                 ask_user_enabled: true,
+                plan_enabled: false,
                 terminal_access: false,
                 output_root: None,
             },
