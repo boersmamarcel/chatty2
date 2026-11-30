@@ -279,7 +279,7 @@ class Film:
         e = f"clip((t-{t0:.3f})/{dur}\\,0\\,1)"; E = f"(1-(1-{e})*(1-{e})*(1-{e}))"
         for i, ch in enumerate(s):
             if ch == " ": continue
-            xf = x0 + f.getlength(s[:i]); off = (i - (n - 1) / 2) * spread
+            xf = x0 + f.getlength(s[:i + 1]) - f.getlength(ch); off = (i - (n - 1) / 2) * spread
             out.append(f"drawtext=fontfile={fq(self.F_BLACK)}:textfile={fq(self.text_file(ch))}:fontsize={size}:fontcolor={hexc(col)}:"
                        f"x='{xf:.1f}+{off:.1f}*(1-{E})':y={y + int(size * 0.74)}:y_align=baseline:alpha='{e}'")
         return out
