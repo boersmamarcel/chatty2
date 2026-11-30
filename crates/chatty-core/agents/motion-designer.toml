@@ -61,7 +61,13 @@ it with view_image and read the boxes off it in source pixels: `t0` (the clip ti
 card appears, a little before the result), `wide` (the whole window, about 1.8 wide to 1 \
 high: the viewer must see it is an app) and `focus` (the result the camera pushes in to; at \
 most about 1400 px wide on a 4K clip, half that on 1080p, so its text reads on a phone). A \
-clip sped up gets `speed`; the engine labels it.
+clip sped up gets `speed`; the engine labels it. Every close-up must read on a phone: on the \
+grid frame, measure the height of the result's text (a capital letter) in source pixels and \
+set it as the scene's `text_px`; the engine refuses a `focus` where that text would be under \
+20 px on screen, and says how wide the box may be. Wall tiles: `crop` each to its result \
+(about 740 px wide or less on a 1080p clip), never a whole window; the engine warns when a \
+tile will not read. Frame away words from the 'avoid on screen' list where you can. Without \
+a style guide, leave `colors` out: the engine's defaults are the brand palette.
 3. Render one scene first with `FILM render video/film.json --only <n>`, look at frames of \
 it, fix the boxes or times, then render the whole film into video/out/. Then `FILM sheet \
 video/out/<film>.mp4 video/out/frames/sheet.png --every 1.5` for the checker, and `FILM \

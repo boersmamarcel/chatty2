@@ -1376,6 +1376,9 @@ mod tests {
                     "one continuous stretch",
                     "FILM grid",
                     "chatty-film",
+                    // Readable close-ups (2026-11-30): measured text, cropped tiles.
+                    "text_px",
+                    "never a whole window",
                 ][..],
             ),
             (
@@ -1409,6 +1412,7 @@ mod tests {
                     "a silent one, when the task gave music",
                     "video/out/sound.md",
                     "the music jumping or repeating",
+                    "BLOCKING when the result a scene is about cannot be read",
                     "chatty-film",
                 ][..],
             ),
