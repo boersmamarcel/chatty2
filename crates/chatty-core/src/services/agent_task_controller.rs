@@ -23,6 +23,13 @@ const VERIFY_FROM_TODOS: usize = 3;
 /// judgement stands: a task its team has no part in still finishes.
 const MAX_DELEGATION_NUDGES: usize = 2;
 
+/// How many times one user turn may rewrite the list, and how many times
+/// it may call `verify_completion` (AGE-2324). A traced run made 221 list
+/// updates and 21 verifications in one turn without going anywhere; past
+/// these the tools answer that the turn's work continues without them.
+const MAX_WRITES_PER_TURN: usize = 12;
+const MAX_VERIFICATIONS_PER_TURN: usize = 5;
+
 /// What a coordinator that has not delegated is told (AGE-2179), by
 /// `verify_completion` and at the end of a turn.
 const DELEGATION_NUDGE: &str = "you have not delegated any of this work. You coordinate: call invoke_agent so your team does it,";
@@ -82,6 +89,9 @@ pub struct TodoEntry {
     pub description: String,
     pub status: AgentTodoStatus,
     pub blocked_reason: Option<String>,
+    /// Only the user can unblock this todo (AGE-2324). A turn with such a
+    /// todo ends with one question to the user; the harness stops nudging.
+    pub blocked_on_user: bool,
 }
 
 impl TodoEntry {
@@ -97,6 +107,7 @@ impl TodoEntry {
             description: description.into(),
             status: AgentTodoStatus::Pending,
             blocked_reason: None,
+            blocked_on_user: false,
         }
     }
 
@@ -181,8 +192,6 @@ pub struct AgentTaskResponse {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentTaskError {
-    #[error("goal must not be empty on the first write_todos call")]
-    EmptyGoal,
     #[error("todos must contain between 1 and {MAX_TODOS} items")]
     InvalidTodoCount,
     #[error("todo id and title must not be empty")]
@@ -195,6 +204,11 @@ pub enum AgentTaskError {
     MissingBlockedReason(String),
     #[error("verification requires at least one evidence line")]
     MissingEvidence,
+    /// The turn's budget for list updates or verifications is spent.
+    #[error(
+        "the todo list was updated or verified {MAX_WRITES_PER_TURN} times this turn; stop updating it. Carry on with the work itself and say in the reply what is done and what is left."
+    )]
+    TooMuchPlanning,
     #[error("all todos must be done before verify_completion can succeed")]
     TodosNotDone,
     /// A coordinator that read and planned but started no worker (AGE-2179).
@@ -224,6 +238,13 @@ struct AgentTaskState {
     calls_since_write: usize,
     no_plan_reminded: bool,
     stale_plan_reminded: bool,
+    /// `write_todos` and `verify_completion` calls this user turn.
+    writes: usize,
+    verifications: usize,
+    /// A todo is blocked on a decision only the user can make (AGE-2324).
+    /// The turn is then waiting for a question to the user: no follow-up,
+    /// no reminder.
+    awaiting_user: bool,
     /// Whether this turn called `invoke_agent` (AGE-2179).
     delegated: bool,
     delegation_nudges: usize,
@@ -306,7 +327,10 @@ impl AgentTaskController {
                 AgentTodoStatus::Pending | AgentTodoStatus::InProgress
             )
         });
-        if open && !state.stale_plan_reminded && state.calls_since_write >= REMIND_AFTER_TOOL_CALLS
+        if open
+            && !state.awaiting_user
+            && !state.stale_plan_reminded
+            && state.calls_since_write >= REMIND_AFTER_TOOL_CALLS
         {
             state.stale_plan_reminded = true;
             return Some(STALE_PLAN_REMINDER);
@@ -331,7 +355,11 @@ impl AgentTaskController {
             return Err(AgentTaskError::InvalidTodoCount);
         }
 
+        if self.state.lock().writes >= MAX_WRITES_PER_TURN {
+            return Err(AgentTaskError::TooMuchPlanning);
+        }
         let mut ids = HashSet::new();
+        let mut user_blocked = HashSet::new();
         let mut normalized = Vec::with_capacity(todos.len());
         for todo in todos {
             let id = todo.id.trim().to_string();
@@ -349,6 +377,9 @@ impl AgentTaskController {
             if todo.status == AgentTodoStatus::Blocked && blocked_reason.is_none() {
                 return Err(AgentTaskError::MissingBlockedReason(id));
             }
+            if todo.blocked_on_user && todo.status == AgentTodoStatus::Blocked {
+                user_blocked.insert(id.clone());
+            }
             normalized.push(AgentTodo {
                 id,
                 title,
@@ -364,13 +395,11 @@ impl AgentTaskController {
             .map(|goal| goal.trim().to_string())
             .filter(|goal| !goal.is_empty())
             .or_else(|| state.goal.clone());
-        let Some(goal) = goal else {
-            return Err(AgentTaskError::EmptyGoal);
-        };
 
         let mut should_ask_user = false;
         for todo in &normalized {
-            if todo.status != AgentTodoStatus::Blocked {
+            // A todo only the user can unblock is not retried: it is asked.
+            if todo.status != AgentTodoStatus::Blocked || user_blocked.contains(&todo.id) {
                 continue;
             }
             let was_blocked = state
@@ -385,8 +414,10 @@ impl AgentTaskController {
         }
 
         let first = !state.write_todos_called;
-        state.goal = Some(goal);
+        state.writes += 1;
+        state.goal = goal;
         state.todos = normalized;
+        state.awaiting_user = !user_blocked.is_empty();
         state.write_todos_called = true;
         state.verified = false;
         state.verification_reason = None;
@@ -399,7 +430,9 @@ impl AgentTaskController {
             .todos
             .iter()
             .all(|todo| todo.status == AgentTodoStatus::Done);
-        let message = if should_ask_user {
+        let message = if state.awaiting_user {
+            "Todo list updated. A todo is blocked on the user. Finish what you can without it, do not search again for an answer only the user has, then end the turn with one specific question about that decision."
+        } else if should_ask_user {
             "Todo list updated. A todo is blocked a second time: ask the user one targeted question before continuing."
         } else if state
             .todos
@@ -417,6 +450,7 @@ impl AgentTaskController {
             "Todo list updated."
         };
 
+        let should_ask_user = should_ask_user || state.awaiting_user;
         Ok(response(message, &state, should_ask_user))
     }
 
@@ -431,6 +465,10 @@ impl AgentTaskController {
         if !state.write_todos_called {
             return Err(AgentTaskError::MissingTodos);
         }
+        if state.verifications >= MAX_VERIFICATIONS_PER_TURN {
+            return Err(AgentTaskError::TooMuchPlanning);
+        }
+        state.verifications += 1;
         let evidence: Vec<String> = evidence
             .into_iter()
             .map(|line| line.trim().to_string())
@@ -461,12 +499,14 @@ impl AgentTaskController {
         state.verification_reason = Some(reason.trim().to_string());
         state.evidence = evidence;
 
+        // Finished work stays finished (AGE-2324): reopening every done todo
+        // sent a run back through checks it had already passed. The agent
+        // resends the list with `write_todos` if something needs redoing.
         if !goal_achieved {
             for todo in &mut state.todos {
-                if todo.status == AgentTodoStatus::Done {
-                    todo.status = AgentTodoStatus::Pending;
-                }
-                if let Some(reflection) = reflection.as_ref() {
+                if todo.status != AgentTodoStatus::Done
+                    && let Some(reflection) = reflection.as_ref()
+                {
                     todo.reflection = Some(reflection.clone());
                 }
             }
@@ -475,7 +515,7 @@ impl AgentTaskController {
         let message = if goal_achieved {
             "Verification accepted. You may now write the final reply to the user."
         } else {
-            "Verification failed. Reopened completed todos; continue from the first pending todo."
+            "Verification failed. Todos already done stay done. Fix what verification found, then send the list again with write_todos."
         };
 
         Ok(response(message, &state, false))
@@ -501,6 +541,10 @@ impl AgentTaskController {
     pub fn stream_end_follow_up(&self) -> Option<String> {
         let mut state = self.state.lock();
         if state.verified {
+            return None;
+        }
+        // The turn waits for the user's answer to a blocked todo (AGE-2324).
+        if state.awaiting_user {
             return None;
         }
         // A coordinator that started no worker is told to, plan or not: a
@@ -551,7 +595,7 @@ impl AgentTaskController {
         } else {
             tracing::warn!("Agent todo protocol violation: stream ended before verify_completion");
             Some(
-                "Before writing the final reply, call verify_completion with concrete evidence for each todo. If verification fails, continue from the reopened todo instead of responding to the user."
+                "Before writing the final reply, call verify_completion with concrete evidence for each todo. If verification fails, fix what it found and send the list again with write_todos before replying."
                     .to_string(),
             )
         }
@@ -684,12 +728,16 @@ mod tests {
         assert_eq!(response.snapshot.todos.len(), 3);
     }
 
+    /// AGE-2324: the goal is optional; a list without one is still a list.
     #[test]
-    fn the_first_call_needs_a_goal() {
-        let error = controller()
+    fn the_first_call_may_leave_the_goal_out() {
+        let controller = controller();
+        let response = controller.write_todos(None, list(&[Pending])).unwrap();
+        assert!(response.snapshot.goal.is_none());
+        let blank = controller
             .write_todos(Some("  ".into()), list(&[Pending]))
-            .unwrap_err();
-        assert!(matches!(error, AgentTaskError::EmptyGoal));
+            .unwrap();
+        assert!(blank.snapshot.goal.is_none());
     }
 
     #[test]
@@ -847,8 +895,11 @@ mod tests {
         assert!(verify_done(&controller).unwrap().snapshot.verified);
     }
 
+    /// AGE-2324: a failed verification keeps finished work finished. It
+    /// used to turn every done todo back to pending, which sent a run back
+    /// through checks it had already passed.
     #[test]
-    fn verify_false_reopens_done_todos() {
+    fn verify_false_keeps_done_todos_done() {
         let controller = controller();
         write(&controller, &[Done, Done, Done]);
 
@@ -866,9 +917,124 @@ mod tests {
                 .snapshot
                 .todos
                 .iter()
-                .all(|todo| todo.status == Pending)
+                .all(|todo| todo.status == Done)
         );
         assert!(!response.snapshot.verified);
+        assert!(response.message.contains("stay done"));
+    }
+
+    fn blocked_on_user(id: &str, question: &str) -> TodoEntry {
+        TodoEntry {
+            blocked_on_user: true,
+            ..blocked(id, question)
+        }
+    }
+
+    /// AGE-2324: a todo only the user can unblock ends the turn with one
+    /// question. The three finished todos stay finished, the harness sends
+    /// no follow-up, and the response says to ask.
+    #[test]
+    fn a_todo_blocked_on_the_user_ends_the_turn_quietly() {
+        let controller = controller();
+        let mut todos = list(&[Done, Done, Done]);
+        todos.push(blocked_on_user("t4", "Was methodology review required?"));
+
+        let response = controller.write_todos(Some("Ship".into()), todos).unwrap();
+
+        assert!(response.should_ask_user);
+        assert!(response.message.contains("blocked on the user"));
+        assert!(response.message.contains("one specific question"));
+        assert!(!response.message.contains("Retry"));
+        assert_eq!(
+            response
+                .snapshot
+                .todos
+                .iter()
+                .filter(|todo| todo.status == Done)
+                .count(),
+            3
+        );
+        assert!(controller.stream_end_follow_up().is_none());
+        assert!(controller.stream_end_follow_up().is_none());
+    }
+
+    /// The stale-plan reminder stays quiet while the turn waits for the user.
+    #[test]
+    fn no_stale_reminder_while_waiting_for_the_user() {
+        let controller = controller();
+        controller.set_offers_plan(true);
+        let todos = vec![
+            TodoEntry::pending("t1", "Open", ""),
+            blocked_on_user("t2", "Which release?"),
+        ];
+        controller.write_todos(Some("Ship".into()), todos).unwrap();
+        for _ in 0..(REMIND_AFTER_TOOL_CALLS * 2) {
+            assert!(controller.note_tool_call("read_file").is_none());
+        }
+    }
+
+    /// Blocking on the user is not counted as a retry, and a later list
+    /// that no longer holds such a todo ends the wait.
+    #[test]
+    fn the_wait_ends_when_the_todo_is_no_longer_blocked_on_the_user() {
+        let controller = controller();
+        controller
+            .write_todos(Some("Ship".into()), vec![blocked_on_user("t1", "Which?")])
+            .unwrap();
+        assert!(controller.stream_end_follow_up().is_none());
+
+        controller.write_todos(None, list(&[Done])).unwrap();
+        controller
+            .write_todos(None, list(&[Done, Done, InProgress]))
+            .unwrap();
+        assert!(controller.stream_end_follow_up().is_some());
+    }
+
+    /// AGE-2324: one turn cannot rewrite the list or verify without end. A
+    /// traced run made 221 updates in a turn; past the cap the tool says to
+    /// carry on with the work, and a new user turn starts again.
+    #[test]
+    fn a_turn_has_a_budget_for_list_updates_and_verifications() {
+        let controller = controller();
+        for _ in 0..MAX_WRITES_PER_TURN {
+            controller
+                .write_todos(Some("Ship".into()), list(&[Pending, Pending, Pending]))
+                .unwrap();
+        }
+        let error = controller
+            .write_todos(None, list(&[Done, Done, Done]))
+            .unwrap_err();
+        assert!(matches!(error, AgentTaskError::TooMuchPlanning));
+        assert!(error.to_string().contains("Carry on with the work"));
+
+        let verifying = self::controller();
+        write(&verifying, &[Done, Done, Done]);
+        for _ in 0..MAX_VERIFICATIONS_PER_TURN {
+            verifying
+                .verify_completion(false, "r".into(), vec!["e".into()], Some("x".into()))
+                .unwrap();
+        }
+        assert!(matches!(
+            verifying.verify_completion(true, "r".into(), vec!["e".into()], None),
+            Err(AgentTaskError::TooMuchPlanning)
+        ));
+
+        controller.reset();
+        assert!(
+            controller
+                .write_todos(Some("Ship".into()), list(&[Pending]))
+                .is_ok()
+        );
+    }
+
+    /// A todo blocked on something else still gets the retry advice.
+    #[test]
+    fn a_plain_blocked_todo_is_still_retried() {
+        let response = controller()
+            .write_todos(Some("Ship".into()), vec![blocked("t1", "compile error")])
+            .unwrap();
+        assert!(response.message.contains("Retry the blocked todo"));
+        assert!(!response.should_ask_user);
     }
 
     /// No plan, no protocol: a turn that only ever called ordinary tools is

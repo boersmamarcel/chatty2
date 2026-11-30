@@ -18,6 +18,8 @@ pub struct TodoInput {
     pub status: AgentTodoStatus,
     #[serde(default)]
     pub blocked_reason: Option<String>,
+    #[serde(default)]
+    pub blocked_on: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -49,16 +51,11 @@ impl Tool for WriteTodosTool {
     type Output = AgentTaskResponse;
 
     fn description(&self) -> String {
-        "Write or update the todo list for a task that needs 3 or more distinct tool calls across several files or steps. \
-         Every call sends the whole list with each todo's current status and replaces the previous list, so one call can tick off several todos, add a step or drop one. \
-         Call it when the size is clear: at the start for a task that is plainly multi-step, or partway through once a task turns out bigger than it looked. \
-         Update it when statuses change, not after every tool call. \
-         Skip this tool when the task needs fewer than 3 distinct tool calls or can be answered in one response. \
-         Never call it for: reading or listing one file, a single edit or rename, or answering a question from information already in the conversation. \
-         No plan: 'what does parse_config do?' (read one file, answer); 'fix the typo in the README' (one edit); 'rename foo to bar in two files' (two edits, nothing to track); 'summarise the report above' (already in the conversation). \
-         Plan: 'add a dark-mode setting, wire it into the settings page and run the tests' (several files plus a test run); 'fix the 9 failing tests' (one todo per failure, so none is forgotten); a search that found the same change in 8 files (one todo per file). \
-         Up to 12 todos. A blocked todo needs a blocked_reason; retry it differently before moving on. \
-         A plan of 1 or 2 todos needs no verify_completion once every todo is done."
+        "Keep a todo list the user can follow, for a task with several distinct steps you could lose track of, or when the user asks for a list or plan. \
+         Skip it for a question, a single edit or rename, or any task you can finish in a couple of tool calls. \
+         No list: 'what does parse_config do?', 'fix the typo in the README', 'rename foo to bar in two files'. List: 'fix the 9 failing tests' (one todo per failure), 'add a setting, wire it into the page and run the tests'. \
+         Every call sends the whole list with each todo's current status and replaces the previous one. Call it when statuses change, not after every tool call; you may start a list partway through a task. \
+         Up to 12 todos. A blocked todo needs a blocked_reason. If only the user can unblock it, also set blocked_on to \"user\", put the question in blocked_reason, and end the turn with that one question."
             .to_string()
     }
 
@@ -68,7 +65,7 @@ impl Tool for WriteTodosTool {
             "properties": {
                 "goal": {
                     "type": "string",
-                    "description": "One sentence describing the desired end state. Required on the first call; later calls may leave it out."
+                    "description": "Optional: one sentence describing the desired end state."
                 },
                 "todos": {
                     "type": "array",
@@ -95,7 +92,12 @@ impl Tool for WriteTodosTool {
                             },
                             "blocked_reason": {
                                 "type": "string",
-                                "description": "Required when status is blocked: what stopped it and what you will try next."
+                                "description": "Required when status is blocked: what stopped it and what you will try next, or the question for the user."
+                            },
+                            "blocked_on": {
+                                "type": "string",
+                                "enum": ["user"],
+                                "description": "Set to user when only the user can unblock this todo."
                             }
                         },
                         "required": ["id", "title"]
@@ -126,6 +128,7 @@ impl Tool for WriteTodosTool {
                 description: todo.description,
                 status: todo.status,
                 blocked_reason: todo.blocked_reason,
+                blocked_on_user: todo.blocked_on.as_deref().map(str::trim) == Some("user"),
             })
             .collect();
         self.controller
@@ -162,7 +165,8 @@ impl Tool for VerifyCompletionTool {
 
     fn description(&self) -> String {
         "Check a plan written by write_todos against evidence before writing the final reply: one concrete evidence line per todo. \
-         If goal_achieved is false, done todos are reopened: send the list again with write_todos as work continues. Only for a plan of 3 or more todos; skip it otherwise."
+         Every count or state in the evidence names where it was read: the commit SHA, artifact path or run ID, with the open and pending counts together. \
+         If goal_achieved is false, done todos stay done: fix what was found and send the list again with write_todos. Only for a plan of 3 or more todos; skip it otherwise."
             .to_string()
     }
 
@@ -218,31 +222,28 @@ impl Tool for VerifyCompletionTool {
 mod tests {
     use super::*;
 
-    /// AGE-479: the description is the gate. It names the threshold and the
-    /// cases that must not get a plan, so a model that follows descriptions
-    /// loosely still sees them next to the tool itself.
+    /// AGE-479 / AGE-2324: the description is the gate. It names the cases
+    /// that get no list, and states no numeric threshold: "3 or more" made
+    /// models write lists of exactly 3 for every request.
     #[test]
     fn write_todos_description_names_the_negative_cases() {
         let description = WriteTodosTool::new(AgentTaskController::new()).description();
-        assert!(description.contains("fewer than 3 distinct tool calls"));
-        assert!(description.contains("answered in one response"));
-        assert!(description.contains("reading or listing one file"));
-        assert!(description.contains("a single edit or rename"));
-        assert!(description.contains("information already in the conversation"));
+        assert!(description.contains("Skip it for a question, a single edit or rename"));
+        assert!(description.contains("a couple of tool calls"));
+        assert!(!description.contains("3 or more"), "{description}");
+        assert!(!description.contains("fewer than 3"), "{description}");
     }
 
-    /// AGE-2188: worked examples on both sides of the threshold, and the
-    /// choice may be made partway through a task, not only before it.
+    /// AGE-2188: worked examples on both sides of the line, and a list may
+    /// start partway through a task.
     #[test]
     fn write_todos_description_gives_examples_and_allows_a_late_plan() {
         let description = WriteTodosTool::new(AgentTaskController::new()).description();
-        assert!(description.contains("No plan: 'what does parse_config do?'"));
+        assert!(description.contains("No list: 'what does parse_config do?'"));
         assert!(description.contains("'fix the typo in the README'"));
-        assert!(description.contains("Plan: 'add a dark-mode setting"));
-        assert!(description.contains("'fix the 9 failing tests'"));
-        assert!(description.contains("partway through once a task turns out bigger"));
+        assert!(description.contains("List: 'fix the 9 failing tests'"));
+        assert!(description.contains("start a list partway through a task"));
         assert!(!description.contains("before starting the work"));
-        assert!(description.contains("A plan of 1 or 2 todos needs no verify_completion"));
     }
 
     /// AGE-2189: one tool for the whole list; nothing points at the removed
@@ -251,8 +252,29 @@ mod tests {
     fn write_todos_description_says_the_whole_list_comes_every_call() {
         let description = WriteTodosTool::new(AgentTaskController::new()).description();
         assert!(description.contains("Every call sends the whole list"));
-        assert!(description.contains("one call can tick off several todos"));
         assert!(!description.contains("update_todo"));
+    }
+
+    /// AGE-2324: a todo only the user can unblock is marked, and the
+    /// description says to end the turn with the question.
+    #[test]
+    fn write_todos_description_explains_blocked_on_the_user() {
+        let tool = WriteTodosTool::new(AgentTaskController::new());
+        assert!(tool.description().contains("blocked_on to \"user\""));
+        assert!(
+            tool.description()
+                .contains("end the turn with that one question")
+        );
+        assert!(
+            tool.parameters()["properties"]["todos"]["items"]["properties"]["blocked_on"]
+                .is_object()
+        );
+        let args: WriteTodosArgs = serde_json::from_value(serde_json::json!({
+            "todos": [{"id": "t1", "title": "Pick", "status": "blocked",
+                       "blocked_reason": "Which release?", "blocked_on": "user"}]
+        }))
+        .unwrap();
+        assert_eq!(args.todos[0].blocked_on.as_deref(), Some("user"));
     }
 
     /// The arguments a model sends: status and description may be left out.
@@ -280,5 +302,7 @@ mod tests {
         assert!(verify.contains("before writing the final reply"));
         assert!(verify.contains("Only for a plan of 3 or more todos; skip it otherwise"));
         assert!(verify.contains("send the list again"));
+        assert!(verify.contains("done todos stay done"));
+        assert!(verify.contains("commit SHA, artifact path or run ID"));
     }
 }

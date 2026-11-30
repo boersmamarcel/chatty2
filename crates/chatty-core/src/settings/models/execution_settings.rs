@@ -266,6 +266,14 @@ pub struct ExecutionSettingsModel {
     /// snapshots stay byte-for-byte what they were until a run turns it off.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub ask_user_enabled: bool,
+    /// Offer the todo-plan tools (`write_todos`, `verify_completion`) to the
+    /// unprofiled main agent (AGE-2324). Off by default: with them offered
+    /// on every request, some models wrote a list for every message and a
+    /// run could burn thousands of calls updating it. A leader keeps them
+    /// through its profile whatever this says. Skipped when off, like
+    /// `terminal_access`, so persisted settings files stay what they were.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub plan_enabled: bool,
     /// Offer `terminal_read`, a read-only view of the user's own terminals
     /// (their tmux panes), to the model (AGE-577). Off by default: a
     /// terminal can show anything, secrets included. The tool is registered
@@ -297,11 +305,12 @@ pub const TOOL_GROUPS: &[&str] = &[
     "docker-exec",
     "ask-user",
     "terminal",
+    "plan",
 ];
 
 /// [`TOOL_GROUPS`] as one line, for error messages.
 pub const VALID_TOOL_GROUPS: &str =
-    "shell, fs-read, fs-write, fetch, git, code-exec, docker-exec, ask-user, terminal";
+    "shell, fs-read, fs-write, fetch, git, code-exec, docker-exec, ask-user, terminal, plan";
 
 /// The group a tool-group name names. Callers spell groups several ways —
 /// the Harbor benchmark adapter passes `--disable ask_user` (the tool's own
@@ -344,6 +353,7 @@ pub fn set_tool_group(
         }
         "ask-user" => settings.ask_user_enabled = on,
         "terminal" => settings.terminal_access = on,
+        "plan" => settings.plan_enabled = on,
         _ => anyhow::bail!("Unknown tool group '{name}' (valid: {VALID_TOOL_GROUPS})"),
     }
     Ok(())
@@ -362,6 +372,7 @@ pub fn tool_group_enabled(settings: &ExecutionSettingsModel, name: &str) -> Opti
         "docker-exec" => settings.docker_code_execution_enabled,
         "ask-user" => settings.ask_user_enabled,
         "terminal" => settings.terminal_access,
+        "plan" => settings.plan_enabled,
         _ => return None,
     })
 }
@@ -421,8 +432,9 @@ impl Default for ExecutionSettingsModel {
             embedding_model: None,
             tool_loading: ToolLoading::All,
             ask_user_enabled: true,
+            plan_enabled: false, // Opt-in: a todo list on every message wastes calls
             terminal_access: false, // Opt-in: the terminal may show secrets
-            output_root: None,      // Outputs go where the tool call says
+            output_root: None,   // Outputs go where the tool call says
         }
     }
 }
@@ -512,6 +524,29 @@ mod ask_user_serde_tests {
             assert_eq!(got, want, "{text}");
         }
         assert!(serde_json::from_str::<ApprovalMode>("\"x\"").is_err());
+    }
+
+    /// AGE-2324: the todo-plan tools are a tool group, off by default and
+    /// absent from a settings file while off.
+    #[test]
+    fn the_plan_group_is_off_by_default_and_toggles() {
+        let mut settings = ExecutionSettingsModel::default();
+        assert_eq!(super::tool_group_enabled(&settings, "plan"), Some(false));
+        assert!(
+            serde_json::to_value(&settings)
+                .unwrap()
+                .get("plan_enabled")
+                .is_none()
+        );
+        super::set_tool_group(&mut settings, "plan", true).unwrap();
+        assert!(settings.plan_enabled);
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap()["plan_enabled"],
+            true
+        );
+        let back: ExecutionSettingsModel =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert!(back.plan_enabled);
     }
 
     /// A settings file or snapshot written before `ask_user_enabled` existed

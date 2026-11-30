@@ -101,6 +101,8 @@ pub(super) struct NativeTools {
     pub list_tools: ListToolsTool,
     pub write_todos_tool: WriteTodosTool,
     pub verify_completion_tool: VerifyCompletionTool,
+    /// Whether the todo-plan tools are registered at all (AGE-2324).
+    pub offer_plan: bool,
     pub fs_read: Option<FsReadTools>,
     pub doc_retriever: Option<DocRetrieverTool>,
     pub fs_write: Option<FsWriteTools>,
@@ -186,8 +188,10 @@ impl NativeTools {
         let profile = self.tool_profile;
         let mut b = builder;
         b = add(b, profile, self.list_tools);
-        b = add(b, profile, self.write_todos_tool);
-        b = add(b, profile, self.verify_completion_tool);
+        if self.offer_plan {
+            b = add(b, profile, self.write_todos_tool);
+            b = add(b, profile, self.verify_completion_tool);
+        }
         if let Some(t) = self.list_agents_tool {
             b = add(b, profile, t);
         }
@@ -388,6 +392,7 @@ macro_rules! native_tools {
         list_tools: $list_tools:expr,
         write_todos_tool: $write_todos_tool:expr,
         verify_completion_tool: $verify_completion_tool:expr,
+        offer_plan: $offer_plan:expr,
         fs_read: $fs_read:expr,
         doc_retriever: $doc_retriever:expr,
         fs_write: $fs_write:expr,
@@ -437,6 +442,7 @@ macro_rules! native_tools {
             list_tools: $list_tools,
             write_todos_tool: $write_todos_tool,
             verify_completion_tool: $verify_completion_tool,
+            offer_plan: $offer_plan,
             fs_read: $fs_read,
             doc_retriever: $doc_retriever,
             fs_write: $fs_write,

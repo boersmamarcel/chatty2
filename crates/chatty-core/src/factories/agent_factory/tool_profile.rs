@@ -248,6 +248,7 @@ pub(super) fn narrow_availability(
         ),
         compile_typst: keep(tools.compile_typst, &["compile_typst"]),
         agents: keep(tools.agents, AGENT_TOOLS),
+        plan: keep(tools.plan, TODO_PLAN),
         execute_code: keep(tools.execute_code, CODE_EXEC),
         memory: keep(tools.memory, &["remember", "save_skill", "search_memory"]),
         search_web: keep(tools.search_web, &["search_web"]),
@@ -414,6 +415,7 @@ mod tests {
 
     fn everything() -> ToolAvailability {
         ToolAvailability {
+            plan: true,
             fs_read: true,
             doc_retriever: true,
             fs_write: true,

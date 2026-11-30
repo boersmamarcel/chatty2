@@ -2044,8 +2044,11 @@ mod runner {
 
         let mut dynamic_tools = tool_names(&dynamic);
         dynamic_tools.sort();
+        // The todo tools are in the core, but the main agent is offered them
+        // only when the `plan` tool group is on (AGE-2324).
         let mut core: Vec<String> = chatty_core::factories::agent_factory::CORE_TOOLS
             .iter()
+            .filter(|name| !matches!(**name, "write_todos" | "verify_completion"))
             .map(|name| name.to_string())
             .collect();
         core.sort();

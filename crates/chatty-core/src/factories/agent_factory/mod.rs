@@ -1389,6 +1389,7 @@ impl AgentClient {
             terminal_run: terminal_run_tool.is_some(),
             agents: role.delegates,
             send_message: send_message_tool.is_some(),
+            plan: false, // set below once the profile and settings are known
         };
 
         // The profile decides what the prompt describes as well as what is
@@ -1424,6 +1425,16 @@ impl AgentClient {
             );
         let write_todos_tool = WriteTodosTool::new(agent_task_controller.clone());
         let verify_completion_tool = VerifyCompletionTool::new(agent_task_controller.clone());
+        // The todo-plan tools (AGE-2324): a profile that names them (a
+        // leader) keeps them; the unprofiled main agent has them only when
+        // the `plan` tool group is on. Off, a run cannot spend its calls on
+        // a list nobody asked for.
+        let offer_plan = match tool_profile {
+            Some(profile) => profile.allows(<WriteTodosTool as rig_agent::tool::Tool>::NAME),
+            None => exec_settings
+                .as_ref()
+                .is_some_and(|settings| settings.plan_enabled),
+        };
 
         // Ask-the-user tool: only offered when a frontend is listening for the
         // question, and when execution settings have not turned it off
@@ -1580,6 +1591,7 @@ impl AgentClient {
         let tool_availability = ToolAvailability {
             publish_module: publish_module_tool.is_some(),
             ask_user: ask_user_tool.is_some(),
+            plan: offer_plan,
             ..tool_availability
         };
 
@@ -1674,6 +1686,7 @@ impl AgentClient {
             list_tools: list_tools,
             write_todos_tool: write_todos_tool,
             verify_completion_tool: verify_completion_tool,
+            offer_plan: offer_plan,
             fs_read: fs_read_tools,
             doc_retriever: doc_retriever_tool,
             fs_write: fs_write_tools,
@@ -1735,11 +1748,10 @@ impl AgentClient {
         // The mid-turn todo reminder (AGE-2189) is for an agent that is
         // offered `write_todos` from the start, by its profile and loader.
         agent_task_controller.set_offers_plan(
-            tool_profile.is_none_or(|profile| {
-                profile.allows(<WriteTodosTool as rig_agent::tool::Tool>::NAME)
-            }) && tool_loader.as_ref().is_none_or(|loader| {
-                loader.starts_active(<WriteTodosTool as rig_agent::tool::Tool>::NAME)
-            }),
+            offer_plan
+                && tool_loader.as_ref().is_none_or(|loader| {
+                    loader.starts_active(<WriteTodosTool as rig_agent::tool::Tool>::NAME)
+                }),
         );
         let mut agent = provider_builder::build_provider_agent(
             model_config,
@@ -2034,6 +2046,18 @@ mod tests {
             .into_iter()
             .map(|definition| definition.name.to_string())
             .collect()
+    }
+
+    /// AGE-2324: the main agent is not offered the todo-plan tools unless the
+    /// `plan` tool group is on. Without execution settings it is off.
+    #[tokio::test]
+    async fn the_main_agent_has_no_todo_tools_by_default() {
+        let names = tool_names_without_exec_settings(true).await;
+        assert!(!names.contains(&"write_todos".to_string()), "{names:?}");
+        assert!(
+            !names.contains(&"verify_completion".to_string()),
+            "{names:?}"
+        );
     }
 
     /// Disabling every tool group and `ask-user` leaves the agent with no
