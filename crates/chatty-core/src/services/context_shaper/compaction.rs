@@ -57,8 +57,9 @@ impl ContextShaper {
     /// Turn compaction on for this agent: `summarizer` writes the prose (the
     /// agent's tool-free utility agent; `None` keeps the deterministic
     /// summary) and `workspace` is where `git status` is taken. Off until
-    /// called; the agent factory calls it for unattended runs only, so an
-    /// interactive chat never waits on a summary call mid-turn.
+    /// called; the agent factory calls it for unattended runs and for chats
+    /// whose host asks for it (`AgentBuildContext::compaction`), so an
+    /// ordinary interactive chat never waits on a summary call mid-turn.
     pub fn enable_compaction(
         &self,
         summarizer: Option<Arc<dyn Summarizer>>,
@@ -71,6 +72,11 @@ impl ContextShaper {
             let _ = self.inner.workspace.set(dir);
         }
         self.inner.compaction_enabled.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::enable_compaction`] has turned compaction on.
+    pub fn compaction_enabled(&self) -> bool {
+        self.inner.compaction_enabled.load(Ordering::Relaxed)
     }
 
     /// The usage of every compaction summary call made since the last time

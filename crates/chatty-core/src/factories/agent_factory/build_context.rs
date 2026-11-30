@@ -115,6 +115,13 @@ pub struct AgentBuildContext {
     /// the system prompt says so, so the model finishes the work instead of
     /// offering to. Only chatty-tui's headless runner sets it.
     pub unattended: bool,
+    /// Compact the history near the window, as an unattended run does, in a
+    /// run somebody is watching (AGE-2326). For a host serving long
+    /// interactive chats against a model whose window it knows (hive's
+    /// hosted chat): the turn that crosses the trigger waits on one summary
+    /// call, and every later turn sends far less. Off by default, so the
+    /// desktop and the TUI keep the stages alone.
+    pub compaction: bool,
     /// Whether this run's task asks for an answer file (`answer.txt`),
     /// when the host knows before the agent exists — chatty-tui's
     /// `--headless` reads it off `--message`. Only `Some(true)` offers
@@ -337,6 +344,8 @@ impl AgentBuildContext {
             team_skill: None,
             handoff_ledger: None,
             unattended: false,
+            // A host serving long interactive chats turns it on.
+            compaction: false,
             // Only chatty-tui's `--headless` knows its task up front.
             answer_file: None,
             // chatty-tui overrides this with its own flag; everyone else

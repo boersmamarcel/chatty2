@@ -1242,8 +1242,9 @@ without it the first backquoted path of each list line under *Repo and files*) a
 `ship` value are read in any case, and a fenced code block inside an item is text, so an item
 may quote a marker line. A replan adds
 one line outside the blocks, `PARTIAL WORK: SOUND` or `PARTIAL WORK: UNSOUND: <why>`:
-whether the replacement may start from the failed branch's head. Other lines outside the
-blocks are skipped.
+whether the replacement may start from the failed branch's head. The verdict word is read in
+any case and may carry text after a `:`, a `-` or a space (`SOUND: all tests pass` is
+`SOUND`); any other word is refused. Other lines outside the blocks are skipped.
 
 `ParsedItems { items: Vec<Item { id, text, depends_on, conflict_keys, ship }>, partial_work:
 Option<PartialWork> }`, with `Ship = Auto | Draft` and `PartialWork = Sound | Unsound(why)`.

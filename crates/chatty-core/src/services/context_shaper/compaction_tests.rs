@@ -283,3 +283,24 @@ async fn the_hook_sends_the_compacted_history_to_the_model() {
     assert_round_trips_intact(sent, &[]);
     assert_eq!(utility.request_count(), 1);
 }
+
+/// AGE-2326: a history at two thirds of the budget by our count is not
+/// compacted, but is once the provider reported twice the prompt we
+/// counted: by its count the history is over the trigger.
+#[tokio::test]
+async fn a_reported_ratio_triggers_compaction() {
+    let history = coding_run(24);
+    let shaper = shaper_at(&history, 0.66);
+    shaper.enable_compaction(None, None);
+    let prompt = Message::user("go on");
+    assert_eq!(shaper.prepare_request(&history, &prompt, 1).await, None);
+
+    shaper.note_request_counted(tokens(&history));
+    shaper.observe_reported_prompt(2 * tokens(&history) as u64);
+    let sent = shaper
+        .prepare_request(&history, &prompt, 1)
+        .await
+        .expect("compacted by the provider's count");
+    assert!(text_of(&sent[0]).starts_with(COMPACTION_HEADER));
+    assert_round_trips_intact(&sent, &[]);
+}

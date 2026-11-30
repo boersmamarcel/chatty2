@@ -17,6 +17,7 @@ use tracing::{debug, warn};
 
 use super::ContextShaper;
 use super::budget::{MIN_CLAMPED_REPLY_TOKENS, ReplyRoom, WindowClamped};
+use crate::services::llm_service::{UsageSemantics, normalize_usage};
 
 impl ContextShaper {
     /// Take this worker's mid-run messages (TM-5) over `transport`, its
@@ -77,6 +78,12 @@ impl AgentHook for ContextShaper {
             warn!(turn = event.turn, %reason, "context shaper: request over the window; not sent");
             return CompletionCallAction::stop(reason);
         }
+        // What this request counts, for the provider's count of it to be
+        // weighed against when its usage arrives (AGE-2326).
+        self.note_request_counted(
+            self.inner.base_tokens.load(Ordering::Relaxed)
+                + self.request_tokens(sent, event.prompt),
+        );
         let cap = self.clamped_output_cap(sent, event.prompt);
         let exhausted = self
             .reply_room_left(sent, event.prompt)
@@ -105,6 +112,19 @@ impl AgentHook for ContextShaper {
     }
 
     async fn on_outcome(&self, _ctx: &HookContext, event: OutcomeEvent<'_>) -> OutcomeAction {
+        // A model call's outcome: its usage says what the provider counted
+        // for the prompt we sent (AGE-2326). Every dispatched call gets one,
+        // a retried turn's included. Every provider chatty talks to reports
+        // OpenAI-compatible usage (cached tokens inside the input).
+        if let Some(response) = event.completion() {
+            let call = normalize_usage(UsageSemantics::InputIncludesCache, 0, &response.usage);
+            self.observe_reported_prompt(
+                u64::from(call.input_tokens)
+                    + u64::from(call.cache_read_tokens)
+                    + u64::from(call.cache_write_tokens),
+            );
+            return OutcomeAction::Proceed;
+        }
         let Some(result) = event.tool_result() else {
             return OutcomeAction::Proceed;
         };

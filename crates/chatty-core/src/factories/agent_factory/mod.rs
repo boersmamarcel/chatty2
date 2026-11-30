@@ -339,6 +339,7 @@ impl AgentClient {
             team_skill,
             handoff_ledger,
             unattended,
+            compaction,
             answer_file,
             ask_user_enabled,
             instructions_dir,
@@ -1773,8 +1774,9 @@ impl AgentClient {
         // Unattended runs compact near the window (the guard's first step):
         // the prose comes from the tool-free utility agent, `git status` from
         // the workspace. Interactive chats keep the stages alone, so nobody
-        // waits on a summary call mid-turn.
-        if unattended {
+        // waits on a summary call mid-turn — unless their host asks for
+        // compaction (a hosted chat that grows long, AGE-2326).
+        if unattended || compaction {
             agent.context_shaper.enable_compaction(
                 Some(std::sync::Arc::new(
                     crate::services::context_compaction::UtilitySummarizer {
@@ -2313,5 +2315,93 @@ mod tests {
         assert!(!no_store.contains(&typst), "{no_store:?}");
         assert!(!no_store.contains(&"write_file".to_string()));
         assert!(no_store.contains(&chart));
+    }
+
+    /// An Ollama agent (no network, no credentials) built with these run
+    /// flags.
+    async fn built_with_flags(unattended: bool, compaction: bool) -> super::BuiltAgent {
+        use super::{AgentBuildContext, AgentClient, AgentServices};
+        use crate::settings::models::models_store::ModelConfig;
+        use crate::settings::models::providers_store::{ProviderConfig, ProviderType};
+
+        let _ = crate::init_repositories();
+        let ctx = AgentBuildContext {
+            unattended,
+            compaction,
+            ..AgentBuildContext::from_services(AgentServices::default())
+        };
+        AgentClient::from_model_config_with_tools(
+            &ModelConfig::new(
+                "m".to_string(),
+                "M".to_string(),
+                ProviderType::Ollama,
+                "llama3.2".to_string(),
+            ),
+            &ProviderConfig::new("Ollama".to_string(), ProviderType::Ollama),
+            ctx,
+        )
+        .await
+        .expect("agent builds without network access")
+    }
+
+    /// AGE-2326: a host asks for compaction in a chat somebody watches;
+    /// unattended runs keep it; an ordinary chat still has none.
+    #[tokio::test]
+    async fn compaction_is_on_for_unattended_runs_and_hosts_that_ask() {
+        let compacts = |built: super::BuiltAgent| built.client.context_shaper.compaction_enabled();
+        assert!(!compacts(built_with_flags(false, false).await), "default");
+        assert!(compacts(built_with_flags(false, true).await), "host asks");
+        assert!(compacts(built_with_flags(true, false).await), "unattended");
+    }
+
+    /// AGE-2326: the prompt tokens a model call reports reach the agent's
+    /// context guard, which learns their ratio to what it counted.
+    #[tokio::test]
+    async fn reported_prompt_tokens_teach_the_context_guard() {
+        use super::{AgentBuildContext, AgentClient, AgentServices};
+        use crate::settings::models::models_store::ModelConfig;
+        use crate::settings::models::providers_store::{ProviderConfig, ProviderType};
+        use crate::testing::fake_model::{FakeDaemon, Reply, Script};
+        use futures::StreamExt;
+
+        async fn ratio_after(reported: u64) -> f64 {
+            const MODEL: &str = "age-2326-model";
+            let _ = crate::init_repositories();
+            let daemon = FakeDaemon::scripted(Script::new().route(
+                MODEL,
+                [
+                    Reply::Usage {
+                        input: reported,
+                        output: 5,
+                        cache_read: 0,
+                    },
+                    Reply::text("done"),
+                ],
+            ));
+            let model = ModelConfig::new(
+                MODEL.to_string(),
+                MODEL.to_string(),
+                ProviderType::OpenRouter,
+                MODEL.to_string(),
+            );
+            let provider = ProviderConfig::new("Hive".to_string(), ProviderType::OpenRouter)
+                .with_api_key("lease-token".to_string())
+                .with_base_url(daemon.base_url());
+            let built = AgentClient::from_model_config_with_tools(
+                &model,
+                &provider,
+                AgentBuildContext::from_services(AgentServices::default()),
+            )
+            .await
+            .expect("the agent builds");
+            let mut stream = built.client.agent.prompt("go").max_turns(1).stream();
+            while let Some(item) = stream.next().await {
+                item.expect("the run streams");
+            }
+            built.client.context_shaper.prompt_ratio()
+        }
+
+        assert_eq!(ratio_after(10).await, 1.0, "under our count: no change");
+        assert_eq!(ratio_after(10_000_000).await, 4.0, "far over: capped");
     }
 }
