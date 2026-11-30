@@ -1880,6 +1880,7 @@ cap_usd = 2.0
             "at most 2 reruns per task",
             "not required",
             "NOT DONE: CI infra only",
+            "NOT DONE: environment blocked",
             "never answer NOT DONE while a required check is still pending",
             "At most 3 CI rounds",
             "Never ask github for another repository, head or base",

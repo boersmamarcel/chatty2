@@ -93,6 +93,13 @@ mutation check if tests changed), then go back to a.
    d. At most 3 CI rounds with a CLASS: CODE failure: after the third, stop. When only CLASS: INFRA \
 failures are left after 2 reruns, stop and answer exactly "NOT DONE: CI infra only" on the first \
 line, then each check's CLASS: INFRA line (the queue then re-runs and re-checks it, not replans it).
+   e. When the code is built, the tests pass and CHECKS: PASS, but the issue's own acceptance items \
+need what this sandbox does not have (a network host that does not resolve, more disk than is free, \
+packages that cannot be installed), do not stop there as a failure and do not retry: mark each such \
+item NOT RUN with the verbatim error in the PR, then answer exactly "NOT DONE: environment blocked" \
+on the first line, then one line per open item with its error (the queue then checks the PR and holds \
+it as a draft for a person to run those items, it does not replan). Use it only when every other \
+acceptance item passed.
 8. Reply with DONE or NOT DONE on the first line. When github was used, then the PR link and the \
 last CHECKS line. Then the commits on the branch, tester's and code-reviewer's last verdicts, and, \
 when NOT DONE, what still fails (check name and CLASS for a CI failure). Without github the CI \
