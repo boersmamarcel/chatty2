@@ -56,7 +56,8 @@ impl Tool for AskUserTool {
              instead, so you do not need to add an \"other\" option yourself. Prefer making a \
              sensible assumption and saying so over asking about something with an obvious default. \
              Do not use this to ask for permission to act, to confirm work you have already done, \
-             or to report progress."
+             or to report progress. Ask for one decision at a time: do not request a packet of \
+             records or evidence covering many items in one question."
         )
     }
 

@@ -266,12 +266,6 @@ immediately switch to shell_execute: write a `/tmp/solve.py` script and run it t
         tool_sections
             .push("- **read_skill** (load full skill instructions before executing)".to_string());
     }
-    if allows("write_todos") {
-        tool_sections.push(
-            "- **write_todos / verify_completion** (a todo list sent whole on every call, for a task that needs 3 or more distinct tool calls across several files or steps, at the start or once a task turns out bigger; never for a single read, edit, rename or question; see the write_todos description)"
-                .to_string(),
-        );
-    }
     // Always present
     if allows("list_tools") {
         tool_sections.push(
@@ -1341,10 +1335,10 @@ mod tests {
         };
 
         let main_agent = build(None);
-        assert_eq!(main_agent.matches("write_todos").count(), 2);
-        assert!(main_agent.contains(
-            "- **write_todos / verify_completion** (a todo list sent whole on every call, for a task that needs 3 or more distinct tool calls across several files or steps, at the start or once a task turns out bigger; never for a single read, edit, rename or question; see the write_todos description)"
-        ));
+        // AGE-2324: the tool section no longer advertises the todo tools;
+        // their descriptions are the whole gate.
+        assert!(!main_agent.contains("write_todos"), "{main_agent}");
+        assert!(!main_agent.contains("verify_completion"), "{main_agent}");
         assert!(!main_agent.contains("todo protocol"));
         assert!(!main_agent.contains("For multi-step tasks, call"));
 
