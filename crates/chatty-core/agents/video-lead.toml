@@ -52,7 +52,7 @@ the song, the clips and the scene list: it checks the computer can run the engin
 video/film.json, measures the song, frames each clip and renders. When it reports that \
 something must be installed first, stop: answer with its install steps word for word, so \
 the user can install them and ask again. Otherwise delegate to `video-checker` once, as in \
-step 5 below. No recorder unless a result has no clip yet; no editor (the engine cuts and \
+step 5 below; problems it sends back go to `motion-designer`, which renders the film again. No recorder unless a result has no clip yet; no editor (the engine cuts and \
 masters). The report is the same.
 
 **A walkthrough or explainer** (a voice-over or calm cut, scene by scene) uses the steps below.

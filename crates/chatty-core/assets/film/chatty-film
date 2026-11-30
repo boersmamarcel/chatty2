@@ -30,6 +30,8 @@ HEAD_Y = 92
 BAND = (250, 1010)
 T_FR = 14; LEAD_FR = T_FR // 2
 BOX = (276, 84, 1368, 116)
+MIN_TEXT_PX = 20     # the app's text must be at least this high on screen at the end of a push-in
+MIN_TILE_PX = 12     # ... and on a wall tile
 Y_C = (H - BOX[3]) // 2; Y_T = BOX[1]
 FONT_DIRS = [os.environ.get("CHATTY_FILM_FONTS", ""), "/usr/share/fonts/opentype/inter",
              os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")]
@@ -178,6 +180,19 @@ class Film:
             for tile in s.get("tiles", []):
                 if not os.path.exists(self.p(tile.get("clip", ""))): errs.append(f"scene {i}: tile clip {tile.get('clip')} not found")
         if self.scenes[0].get("type") != "title": errs.append("scene 1 should be a title: the product's name and what it is, first")
+        for i, s in enumerate(self.scenes, 1):
+            if s.get("type") in ("task", "line") and "clip" in s and os.path.exists(self.p(s["clip"])):
+                px, need_w = self.readable(s)
+                if px < MIN_TEXT_PX:
+                    errs.append(f"scene {i}: the close-up is too wide to read: its text would be about {px:.0f} px high on screen "
+                                f"(at least {MIN_TEXT_PX} px). Frame the result tighter: \"focus\" at most {need_w:.0f} px wide "
+                                "(or set \"text_px\" to the text's measured height in the clip if the estimate is wrong)")
+            for k, tl in enumerate(s.get("tiles", []), 1):
+                if os.path.exists(self.p(tl.get("clip", ""))):
+                    px = self.tile_text_px(tl)
+                    if px < MIN_TILE_PX:
+                        print(f"warning: scene {i} tile {k}: its text would be about {px:.0f} px high; crop the tile to the result "
+                              f"(\"crop\" at most {self.tile_need_w(tl):.0f} px wide) so the wall reads", file=sys.stderr)
         if errs: die("the scene list breaks the film's rules:\n  " + "\n  ".join(errs))
 
     # ---------- helpers
@@ -290,6 +305,28 @@ class Film:
              "-r", str(FPS), "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-pix_fmt", "yuv420p", "-an", os.path.join(self.SH, name + ".mp4")])
 
     def bg_chain(self, n): return f"[0:v]scale={W}:{H},fps={FPS},trim=end_frame={n},setpts=PTS-STARTPTS"
+
+    # ---------- readability
+    def text_px_src(self, s, path):
+        """The height of the app's text in the clip, in source pixels: measured (`text_px`), else 14 px per 1080 rows."""
+        if s.get("text_px"): return float(s["text_px"])
+        w, h = self.frame_size(path); return 14.0 * max(1, round(h / 1080))
+
+    def card_width(self, A):
+        aw, ah = A[2], A[3]; asp = aw / ah
+        return int(min(1600, (BAND[1] - BAND[0]) * asp)) // 2 * 2
+
+    def readable(self, s):
+        """On-screen text height at the end of the push-in, and the widest focus that still reads."""
+        path = self.p(s["clip"]); A = self.wide_rect(path, s.get("wide")); R = tuple(s.get("focus") or A)
+        rw = self.fit_rect(R, A)[2]; cw = self.card_width(A); t = self.text_px_src(s, path)
+        return t * cw / rw, t * cw / MIN_TEXT_PX
+
+    def tile_text_px(self, tl):
+        path = self.p(tl["clip"]); w = (tl.get("crop") or (0, 0, *self.frame_size(path)))[2]
+        return self.text_px_src(tl, path) * min(640 / w, 356 / (tl.get("crop") or (0, 0, *self.frame_size(path)))[3])
+
+    def tile_need_w(self, tl): return self.text_px_src(tl, self.p(tl["clip"])) * 640 / MIN_TILE_PX
 
     # ---------- footage geometry
     def frame_size(self, path):
@@ -418,7 +455,9 @@ class Film:
             tile = Image.new("RGB", (tw_, th_), frame.getpixel((x + 4, y + h - 4))); tile.paste(crop, ((tw_ - crop.width) // 2, (th_ - crop.height) // 2))
             tile = tile.convert("RGBA"); tile.putalpha(Image.open(m)); tile.alpha_composite(Image.open(rim)); tile.save(png)
             inp += ["-loop", "1", "-i", png]
-            tx, ty = x0 + (k % 2) * (tw_ + gap), y0 + (k // 2) * (th_ + gap)
+            in_row = 2 if (k // 2) < (len(tiles) - 1) // 2 or len(tiles) % 2 == 0 else 1
+            row_x0 = (W - in_row * tw_ - (in_row - 1) * gap) // 2
+            tx, ty = row_x0 + (k % 2) * (tw_ + gap), y0 + (k // 2) * (th_ + gap)
             ta = lead + 0.05 + k * self.BEAT; e = f"clip((t-{ta:.3f})/0.22\\,0\\,1)"
             chain.append(f"[{k + 1}:v]format=rgba,fade=t=in:st={ta:.3f}:d=0.18:alpha=1[t{k}]")
             chain.append(f"[b{k}][t{k}]overlay=x={tx}:y='{ty}+50*(1-{e})*(1-{e})'[b{k + 1}]")
