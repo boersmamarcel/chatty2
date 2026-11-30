@@ -157,6 +157,9 @@ impl TokenCounter {
                 self.count(&tool_call.function.name)
                     + self.count(&tool_call.function.arguments_json())
             }
+            // Reasoning a provider sends back is resent with the history and
+            // billed as prompt (AGE-2326).
+            AssistantContent::Reasoning(reasoning) => self.count(&reasoning.text),
             _ => 0,
         }
     }
@@ -337,6 +340,23 @@ mod tests {
             )),
         ]));
         assert!(c.count_message(&message) > 0);
+    }
+
+    /// AGE-2326: reasoning goes back with the history, so it counts.
+    #[test]
+    fn reasoning_text_is_counted() {
+        use rig_core::message::Reasoning;
+
+        let c = TokenCounter::for_model("claude-sonnet-4-20250514");
+        let thought = "First check the tests, then read the failing assertion.";
+        let message = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            AssistantContent::Reasoning(Reasoning::new(thought)),
+            AssistantContent::text("Done."),
+        ]));
+        assert_eq!(
+            c.count_message(&message),
+            c.count(thought) + c.count("Done.")
+        );
     }
 
     #[test]

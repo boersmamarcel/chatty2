@@ -151,8 +151,8 @@ pub enum ParseItemsError {
     /// `depends-on` names an id that is not in the answer (or the item
     /// itself).
     UnknownDependency { id: String, depends_on: String },
-    /// A `PARTIAL WORK:` line that is neither `SOUND` nor `UNSOUND: <why>`,
-    /// or a second one.
+    /// A `PARTIAL WORK:` line whose verdict is neither `SOUND` nor
+    /// `UNSOUND` (any case, optionally followed by text), or a second one.
     BadPartialWork(String),
 }
 
@@ -196,7 +196,8 @@ impl std::error::Error for ParseItemsError {}
 /// `conflict-keys: <path or crate>[, …]` (optional) and `ship: auto|draft`
 /// (required); the rest, trimmed, is the item's text. A replan adds one
 /// line `PARTIAL WORK: SOUND` or `PARTIAL WORK: UNSOUND: <why>` outside the
-/// blocks; other lines outside the blocks are skipped.
+/// blocks (the verdict word in any case, followed by optional text after a
+/// `:`, a `-` or a space); other lines outside the blocks are skipped.
 ///
 /// Checked here: ids are unique, every item ships somehow, and `depends-on`
 /// names only other items of the same answer. An answer is one
@@ -252,11 +253,20 @@ pub fn parse_items(answer: &str) -> Result<ParsedItems, ParseItemsError> {
             body.push(line);
         } else if let Some(verdict) = outcome_text(line).strip_prefix(PARTIAL_WORK_PREFIX) {
             let bad = || ParseItemsError::BadPartialWork(trimmed.to_string());
+            // The verdict word, in any case, then optional text after a
+            // `:`, a `-` or a space: `SOUND: all tests pass` is still SOUND.
             let verdict = verdict.trim();
-            let parsed = if verdict == "SOUND" {
+            let end = verdict
+                .find(|c: char| c == ':' || c == '-' || c.is_whitespace())
+                .unwrap_or(verdict.len());
+            let (word, rest) = verdict.split_at(end);
+            let why = rest
+                .trim_start_matches(|c: char| c == ':' || c == '-' || c.is_whitespace())
+                .trim_end();
+            let parsed = if word.eq_ignore_ascii_case("SOUND") {
                 PartialWork::Sound
-            } else if let Some(why) = verdict.strip_prefix("UNSOUND") {
-                PartialWork::Unsound(why.trim_start_matches(':').trim().to_string())
+            } else if word.eq_ignore_ascii_case("UNSOUND") {
+                PartialWork::Unsound(why.to_string())
             } else {
                 return Err(bad());
             };
@@ -523,8 +533,34 @@ mod tests {
             parse_items(answer).unwrap().partial_work,
             Some(PartialWork::Unsound("expects 3.5".to_string()))
         );
+        // The verdict word may carry text after `:`, `-` or a space, in any
+        // case (AGE-2326).
+        for (line, expected) in [
+            (
+                "PARTIAL WORK: SOUND: all 11 tests pass, and clippy and fmt are clean.",
+                PartialWork::Sound,
+            ),
+            (
+                "PARTIAL WORK: UNSOUND - broke x",
+                PartialWork::Unsound("broke x".to_string()),
+            ),
+            ("PARTIAL WORK: sound", PartialWork::Sound),
+            (
+                "PARTIAL WORK: Unsound the parser is wrong",
+                PartialWork::Unsound("the parser is wrong".to_string()),
+            ),
+        ] {
+            let answer = format!("ITEMS: 0\n{line}");
+            assert_eq!(
+                parse_items(&answer).unwrap().partial_work,
+                Some(expected),
+                "{line}"
+            );
+        }
         for bad in [
             "ITEMS: 0\nPARTIAL WORK: maybe",
+            "ITEMS: 0\nPARTIAL WORK: SOUNDish",
+            "ITEMS: 0\nPARTIAL WORK:",
             "ITEMS: 0\nPARTIAL WORK: SOUND\nPARTIAL WORK: SOUND",
         ] {
             assert!(

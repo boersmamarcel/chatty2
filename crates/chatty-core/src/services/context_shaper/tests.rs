@@ -703,3 +703,61 @@ fn a_refused_request_tightens_the_budget() {
     }
     assert_eq!(shaper.history_budget(0), 6_000, "at most three tenths more");
 }
+
+/// AGE-2326: a history that fits the window by our count is shaped once
+/// the provider reported twice the prompt we counted; a ratio at or under
+/// 1 changes nothing.
+#[tokio::test]
+async fn a_reported_ratio_shapes_a_history_that_fits_by_count() {
+    let history = tool_loop(6);
+    let prompt = user_text("and now?");
+    let c = counter();
+    let total: usize =
+        history.iter().map(|m| c.count_message(m)).sum::<usize>() + c.count_message(&prompt);
+    let shaper = ContextShaper::new(settings(1_000), counter(), Some(total * 3 / 2));
+    assert!(shaper.prepare_request(&history, &prompt, 1).await.is_none());
+
+    // The provider counted less than we did: nothing to learn.
+    shaper.note_request_counted(total);
+    shaper.observe_reported_prompt((total / 2) as u64);
+    assert_eq!(shaper.prompt_ratio(), 1.0);
+    assert!(shaper.prepare_request(&history, &prompt, 1).await.is_none());
+
+    // Twice what we counted: the window holds half as much of our count.
+    shaper.note_request_counted(total);
+    shaper.observe_reported_prompt((total * 2) as u64);
+    assert_eq!(shaper.prompt_ratio(), 2.0);
+    let shaped = shaper
+        .prepare_request(&history, &prompt, 1)
+        .await
+        .expect("shaped for the provider's count");
+    let sent: usize =
+        shaped.iter().map(|m| c.count_message(m)).sum::<usize>() + c.count_message(&prompt);
+    assert!(
+        sent * 2 <= total * 3 / 2,
+        "{sent} × 2 fits {}",
+        total * 3 / 2
+    );
+}
+
+/// AGE-2326: the ratio is capped, rises at once and falls slowly, and a
+/// report with no request counted before it teaches nothing.
+#[test]
+fn the_prompt_ratio_is_capped_and_falls_slowly() {
+    let shaper = ContextShaper::new(settings(1_000), counter(), Some(10_000));
+    shaper.observe_reported_prompt(50_000);
+    assert_eq!(shaper.prompt_ratio(), 1.0, "nothing was counted");
+
+    shaper.note_request_counted(1_000);
+    shaper.observe_reported_prompt(10_000);
+    assert_eq!(shaper.prompt_ratio(), 4.0, "ten times is capped at four");
+    assert_eq!(shaper.history_budget(0), 10_000 / 4);
+
+    shaper.note_request_counted(1_000);
+    shaper.observe_reported_prompt(2_000);
+    assert_eq!(shaper.prompt_ratio(), 3.5, "a quarter of the way to 2");
+
+    shaper.note_request_counted(1_000);
+    shaper.observe_reported_prompt(1_000);
+    assert_eq!(shaper.prompt_ratio(), 2.875, "and towards 1, never below");
+}

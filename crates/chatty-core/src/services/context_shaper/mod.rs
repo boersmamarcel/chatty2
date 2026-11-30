@@ -12,8 +12,10 @@
 //!
 //! # Compaction
 //!
-//! In unattended runs, before any of the stages below, a history that has grown past
-//! [`COMPACTION_TRIGGER_FRACTION`] of the budget is *compacted*: its older
+//! In unattended runs, and in chats whose host asks for it
+//! (`AgentBuildContext::compaction`), before any of the stages below, a
+//! history that has grown past [`COMPACTION_TRIGGER_FRACTION`] of the
+//! budget is *compacted*: its older
 //! part is replaced by one summary message ([`super::context_compaction`])
 //! carrying the task verbatim, the files written so far, a `git status`
 //! snapshot, the last command's output and a short progress note from one
@@ -108,6 +110,17 @@
 //! another tenth of the window as headroom, up to three tenths, so the
 //! guard shapes it before the provider has to refuse it.
 //!
+//! # The provider's count (AGE-2326)
+//!
+//! A refusal only teaches the guard once the window is hit; a provider that
+//! bills far more prompt than we count (a hosted Claude counted with cl100k
+//! billed about twice it) may never refuse, and every call costs that much.
+//! So the hook remembers what it counted for each request it sends, and
+//! when the call's usage arrives ([`ContextShaper::observe_reported_prompt`])
+//! learns the ratio of the provider's prompt tokens to that count: above 1,
+//! capped at 4, rising at once and falling slowly. The budget is divided by
+//! it, so the stages and compaction alike act on the history as billed.
+//!
 //! # The results ledger (AGE-941)
 //!
 //! For a leader, the old tool results the stages one-line and snip are its
@@ -179,7 +192,7 @@ use crate::services::context_compaction::Summarizer;
 use crate::settings::models::models_store::ModelConfig;
 use crate::token_budget::counter::TokenCounter;
 
-use self::budget::{ASSUMED_CONTEXT_WINDOW, HEADROOM_FRACTION, RESPONSE_RESERVE};
+use self::budget::{ASSUMED_CONTEXT_WINDOW, HEADROOM_FRACTION, PromptRatio, RESPONSE_RESERVE};
 // Names the test modules reach through `use super::*`.
 #[cfg(test)]
 use {
@@ -327,6 +340,8 @@ struct Inner {
     round_recorded: Mutex<usize>,
     /// Requests the provider refused as over the window (AGE-978).
     overflows: WindowOverflows,
+    /// The provider's prompt count over ours (AGE-2326).
+    prompt_ratio: PromptRatio,
     /// Set once the provider refused an image (AGE-2178): every tool result
     /// recorded from then on has its images replaced by a note.
     images_refused: Arc<AtomicBool>,
@@ -374,6 +389,7 @@ impl ContextShaper {
                 window_exhausted: AtomicBool::new(false),
                 round_recorded: Mutex::new(0),
                 overflows: WindowOverflows::default(),
+                prompt_ratio: PromptRatio::default(),
                 images_refused: Arc::default(),
             }),
         }

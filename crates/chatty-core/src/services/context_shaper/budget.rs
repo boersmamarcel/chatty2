@@ -2,8 +2,8 @@
 //! leaves for history, for a reply, and when a request is over it. Pure
 //! numbers over the shaper's settings and counter; no transport, no messaging.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rig_core::completion::Message;
 
@@ -98,7 +98,79 @@ impl WindowOverflows {
     }
 }
 
+/// The most a reported prompt may outweigh our count of it
+/// ([`PromptRatio`], AGE-2326): past that the count is not the problem.
+pub(super) const MAX_PROMPT_RATIO: f64 = 4.0;
+
+/// How far a lower ratio pulls the kept one down per call: a higher one is
+/// taken at once, a lower one only a quarter of the way, so one cheap call
+/// (a cache hit the provider leaves out, say) does not undo the lesson.
+pub(super) const PROMPT_RATIO_FALL: f64 = 0.25;
+
+/// What the provider says a request's prompt was, over what we counted for
+/// it (AGE-2326). Our count is cl100k over the messages' text; a model's own
+/// tokenizer, its chat template, and whatever the endpoint adds can make the
+/// billed prompt twice that. The guard scales its budget by this ratio, so
+/// a history counted at 150k against a 2× ratio is shaped like the 300k it
+/// is billed as.
+#[derive(Debug)]
+pub(super) struct PromptRatio {
+    /// Counted tokens of the request on the wire; zero once observed.
+    counted: AtomicUsize,
+    /// The kept ratio, in `1.0..=MAX_PROMPT_RATIO`.
+    ratio: Mutex<f64>,
+}
+
+impl Default for PromptRatio {
+    fn default() -> Self {
+        Self {
+            counted: AtomicUsize::new(0),
+            ratio: Mutex::new(1.0),
+        }
+    }
+}
+
 impl ContextShaper {
+    /// Remember what the request about to be sent counts: base, history as
+    /// sent and prompt, the quantity the budget reasons about (AGE-2326).
+    pub(super) fn note_request_counted(&self, tokens: usize) {
+        self.inner
+            .prompt_ratio
+            .counted
+            .store(tokens, Ordering::Relaxed);
+    }
+
+    /// The provider's prompt count for the request last sent — uncached
+    /// input plus cache reads and writes — learned against what we counted
+    /// for it (AGE-2326). A ratio at or under 1 teaches nothing (the count
+    /// already covers it), one over [`MAX_PROMPT_RATIO`] is capped; a higher
+    /// ratio is kept at once, a lower one pulls the kept one down by
+    /// [`PROMPT_RATIO_FALL`].
+    pub fn observe_reported_prompt(&self, reported: u64) {
+        let counted = self.inner.prompt_ratio.counted.swap(0, Ordering::Relaxed);
+        if counted == 0 || reported == 0 {
+            return;
+        }
+        let observed = (reported as f64 / counted as f64).clamp(1.0, MAX_PROMPT_RATIO);
+        if let Ok(mut ratio) = self.inner.prompt_ratio.ratio.lock() {
+            *ratio = if observed >= *ratio {
+                observed
+            } else {
+                *ratio + (observed - *ratio) * PROMPT_RATIO_FALL
+            };
+        }
+    }
+
+    /// The ratio the guard scales its budget by: reported over counted
+    /// prompt tokens, at least 1 (AGE-2326).
+    pub fn prompt_ratio(&self) -> f64 {
+        self.inner
+            .prompt_ratio
+            .ratio
+            .lock()
+            .map_or(1.0, |ratio| *ratio)
+    }
+
     /// Record what every request carries before any history: the preamble
     /// and the tool schemas, in tokens. Called once by the agent factory.
     pub fn set_base_tokens(&self, tokens: usize) {
@@ -128,13 +200,18 @@ impl ContextShaper {
     }
 
     /// Tokens available to the history once the headroom, the reply reserve,
-    /// the base and `prompt_tokens` are taken off the window.
+    /// the base and `prompt_tokens` are taken off the window. What the
+    /// window leaves for the request is in the provider's tokens; it is
+    /// divided by the [`Self::prompt_ratio`] learned from the provider's
+    /// reports to be in counted ones (AGE-2326).
     pub fn history_budget(&self, prompt_tokens: usize) -> usize {
         let window = self.context_window();
         let headroom = self.headroom(window);
-        window
+        let for_request = window
             .saturating_sub(headroom)
-            .saturating_sub(self.inner.settings.response_reserve)
+            .saturating_sub(self.inner.settings.response_reserve);
+        let counted = (for_request as f64 / self.prompt_ratio()) as usize;
+        counted
             .saturating_sub(self.inner.base_tokens.load(Ordering::Relaxed))
             .saturating_sub(prompt_tokens)
     }
