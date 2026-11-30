@@ -580,12 +580,14 @@ pub fn load_team(id: &str, workspace: Option<&Path>, data_dir: Option<&Path>) ->
     let today = chrono::Local::now().date_naive();
     let mut leader = spec(&file.leader)?;
     fill_today(&mut leader, today);
+    fill_film_engine(&mut leader, data_dir);
     let agents = file
         .agents
         .iter()
         .map(|name| {
             let mut member = spec(name)?;
             fill_today(&mut member, today);
+            fill_film_engine(&mut member, data_dir);
             Ok(member)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -640,6 +642,90 @@ pub fn fill_today(spec: &mut AgentSpec, today: chrono::NaiveDate) {
     {
         *preamble = preamble.replace(TODAY_TOKEN, &today.format("%Y-%m-%d").to_string());
     }
+}
+
+/// What a video team member's preamble writes where the film engine's command
+/// goes. [`load_team`] installs the engine, a Python script compiled into
+/// Chatty with the Inter font it draws with, under the data directory and
+/// replaces the token with the command that runs it.
+pub const FILM_ENGINE_TOKEN: &str = "{{film_engine}}";
+
+const FILM_ENGINE: &str = include_str!("../../assets/film/chatty-film");
+const FILM_FILES: [(&str, &[u8]); 3] = [
+    (
+        "fonts/Inter-Black.otf",
+        include_bytes!("../../assets/film/fonts/Inter-Black.otf"),
+    ),
+    (
+        "fonts/Inter-Bold.otf",
+        include_bytes!("../../assets/film/fonts/Inter-Bold.otf"),
+    ),
+    (
+        "fonts/OFL.txt",
+        include_bytes!("../../assets/film/fonts/OFL.txt"),
+    ),
+];
+
+/// Write the film engine and its fonts to `<data_dir>/chatty/tools/film/`
+/// (a temporary directory when there is no data directory), rewriting a
+/// file only when its contents changed, and return the script's path.
+pub fn install_film_engine(data_dir: Option<&Path>) -> Result<PathBuf> {
+    let base = data_dir.map_or_else(
+        || std::env::temp_dir().join("chatty-film-engine"),
+        Path::to_path_buf,
+    );
+    let dir = base.join("chatty").join("tools").join("film");
+    let write = |path: &Path, bytes: &[u8]| -> Result<()> {
+        if std::fs::read(path).ok().as_deref() != Some(bytes) {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+            std::fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))?;
+        }
+        Ok(())
+    };
+    let script = dir.join("chatty-film");
+    write(&script, FILM_ENGINE.as_bytes())?;
+    for (name, bytes) in FILM_FILES {
+        write(&dir.join(name), bytes)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("making {} executable", script.display()))?;
+    }
+    Ok(script)
+}
+
+/// The command that runs the film engine at `script` with Python 3.
+pub fn film_engine_command(script: &Path) -> String {
+    if cfg!(windows) {
+        format!("py -3 \"{}\"", script.display())
+    } else {
+        format!("python3 \"{}\"", script.display())
+    }
+}
+
+/// Replace every [`FILM_ENGINE_TOKEN`] in `spec`'s preamble with the command
+/// that runs the film engine, installing it first. A spec without the token
+/// is left alone and installs nothing.
+pub fn fill_film_engine(spec: &mut AgentSpec, data_dir: Option<&Path>) {
+    let Some(preamble) = spec.agent.preamble.as_mut() else {
+        return;
+    };
+    if !preamble.contains(FILM_ENGINE_TOKEN) {
+        return;
+    }
+    let command = match install_film_engine(data_dir) {
+        Ok(script) => film_engine_command(&script),
+        Err(err) => {
+            tracing::warn!("the film engine could not be installed: {err:#}");
+            format!("(not available: the film engine could not be installed: {err:#})")
+        }
+    };
+    *preamble = preamble.replace(FILM_ENGINE_TOKEN, &command);
 }
 
 /// Refuse to start agents whose pinned model cannot run, naming each agent,
@@ -930,7 +1016,10 @@ mod tests {
                     .expect("the team's roster loads");
             // `load_team` dates its members' preambles (AGE-808).
             let today = chrono::Local::now().date_naive();
-            roster.iter_mut().for_each(|spec| fill_today(spec, today));
+            roster.iter_mut().for_each(|spec| {
+                fill_today(spec, today);
+                fill_film_engine(spec, None);
+            });
             assert_eq!(roster, team.agents, "{id}: the run serves the team");
         }
     }
@@ -1278,7 +1367,15 @@ mod tests {
                     "at least 1.5 s",
                     "one camera move per 3 s",
                     "2-3x",
-                    "kinetic typography",
+                    "one size for every line",
+                    "never grow or shrink",
+                    // The film engine (2026-11-30): checked first, one continuous
+                    // stretch of the song, the result framed off a pixel grid.
+                    "FILM doctor",
+                    "install lines word for word",
+                    "one continuous stretch",
+                    "FILM grid",
+                    "chatty-film",
                 ][..],
             ),
             (
@@ -1311,9 +1408,20 @@ mod tests {
                     "measured_only",
                     "a silent one, when the task gave music",
                     "video/out/sound.md",
+                    "the music jumping or repeating",
+                    "chatty-film",
                 ][..],
             ),
-            ("video-lead", &["Listen", "every music file"][..]),
+            (
+                "video-lead",
+                &[
+                    "Listen",
+                    "every music file",
+                    "An upbeat product film",
+                    "opens on the product's name",
+                    "install steps word for word",
+                ][..],
+            ),
         ] {
             let spec = if name == team.leader.agent.name {
                 &team.leader
@@ -1337,6 +1445,52 @@ mod tests {
                 "{name} is the lead's alone"
             );
         }
+    }
+
+    /// The video team's film engine: its token becomes a Python command for a
+    /// script installed under the data directory with the Inter font, written
+    /// again only when Chatty's copy changed; a spec without the token
+    /// installs nothing.
+    #[test]
+    fn the_film_engine_is_installed_for_the_video_team() {
+        let data = tempfile::tempdir().unwrap();
+        let team = load_team("video", None, Some(data.path())).expect("the preset loads");
+        let dir = data.path().join("chatty").join("tools").join("film");
+        let script = dir.join("chatty-film");
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), FILM_ENGINE);
+        for name in [
+            "fonts/Inter-Black.otf",
+            "fonts/Inter-Bold.otf",
+            "fonts/OFL.txt",
+        ] {
+            assert!(dir.join(name).is_file(), "{name} is installed");
+        }
+        let designer = team
+            .agents
+            .iter()
+            .find(|spec| spec.agent.name == "motion-designer")
+            .unwrap();
+        let preamble = designer.agent.preamble.as_deref().unwrap();
+        assert!(
+            !preamble.contains(FILM_ENGINE_TOKEN),
+            "the token is filled in"
+        );
+        assert!(
+            preamble.contains(&film_engine_command(&script)),
+            "{preamble}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "the script is executable");
+        }
+        let other = tempfile::tempdir().unwrap();
+        load_team("deck", None, Some(other.path())).expect("the deck preset loads");
+        assert!(
+            !other.path().join("chatty").join("tools").exists(),
+            "a team without the token installs nothing"
+        );
     }
 
     /// The video checker's verdict schema: a licence note alone is a PASS,

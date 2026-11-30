@@ -37,7 +37,19 @@ mid-phrase instead of ending on a hit or a downbeat (measure the last two second
 no video/out/sound.md with the editor's measurements and the moments to listen to;
    - look: black or frozen frames, cut-off or unreadable text, a caption over other text, \
 a placeholder card left in where the shot list names a file.
-4. List every stock or music file whose licence is unknown as a licence note. A licence note \
+4. For an upbeat film made with the film engine, also run `{{film_engine}} check <film>` \
+(in a Hive worker: `hive-film check`; its FAIL lines are sound or length problems) and look \
+at video/out/frames/sheet.png and the frames. Record as look problems:
+   - the first 2 s do not show the product's name and what it is;
+   - lines of text in different sizes (apart from the name and the closer), or text that \
+grows or shrinks;
+   - a line on screen for less than about 3 s, or more than 7 words in one line;
+   - text over other text, or cut off at the edge;
+   - a typed request whose real result is not shown after it, or a push-in that ends on \
+text too small to read;
+   - a whole busy screen held at reading distance at the end of a shot;
+   - the music jumping or repeating inside the film.
+5. List every stock or music file whose licence is unknown as a licence note. A licence note \
 is never a problem.
 
 The first line of your answer is PASS when there is no problem, else FAIL, followed by one \

@@ -25,11 +25,37 @@ contents of what it made. Tell the members the Remotion project comes from \
 
 Words on screen are benefit-first and the viewer is the hero ("You set the budget. Hive \
 keeps it."); a mechanism appears only as visual proof, one magnified real detail. Text \
-shots are kinetic: words slide, scale or stack in, with diagonal colour swipes or gradient \
-blooms between them, alternating light and dark; no static cards, no decorative 3D. Keep \
+on screen has one size for every line (only the product's name and the closer are bigger); \
+words slide in and never grow or shrink; one short line per shot, on screen at least 3 s. \
+Scenes change with slanted colour sweeps, a whip blur or a zoom, alternating light and dark; \
+no static cards, no decorative 3D. Keep \
 an 'avoid on screen' list: the jargon words that must not appear on screen (the task's, plus \
 your own), in video/avoid-on-screen.md (in Hive, in the delegation text), and give it to \
 every member and the checker.
+
+Two kinds of video. Decide from the task which one it is.
+
+**An upbeat product film** (music-led, about 30-90 s, for a website, a launch or a social \
+post; the task says upbeat, hype, promo, launch film or similar) is made with the film \
+engine, not with the shot-list pipeline below. It sells by showing the product doing real work:
+- It opens on the product's name and one line that says what it is (a title scene).
+- Then 3-5 task scenes: a short request a user would type (at most 48 characters, in the \
+user's words: "Fix the failing tests.") and the recorded clip and moment where the real result \
+shows ("all 4 tests now pass"). Each request is a bigger job than the one before.
+- Then 1-2 line scenes for the promise or trust (at most 7 words each, with the clip that \
+proves it), a build line of about 3 words before the music's drop, a wall of the finished \
+results on the drop, a closer (one big word and a short line, such as "Free." "And open \
+source."), and an end card (name, the website's headline, platforms, a button).
+- No numbers unless numbers.json has them and the clip shows them.
+Plan that scene list in your first delegation's text and delegate to `motion-designer` with \
+the song, the clips and the scene list: it checks the computer can run the engine, writes \
+video/film.json, measures the song, frames each clip and renders. When it reports that \
+something must be installed first, stop: answer with its install steps word for word, so \
+the user can install them and ask again. Otherwise delegate to `video-checker` once, as in \
+step 5 below. No recorder unless a result has no clip yet; no editor (the engine cuts and \
+masters). The report is the same.
+
+**A walkthrough or explainer** (a voice-over or calm cut, scene by scene) uses the steps below.
 
 1. Plan. Call `list_agents` first, and delegate only to agents it returns. Read every input \
 (several read_file calls in one turn). Write video/shotlist.json with write_file: a JSON \

@@ -1,0 +1,646 @@
+#!/usr/bin/env python3
+"""chatty-film: an upbeat product film from real screen recordings, a song and a short scene list.
+
+    chatty-film example DIR            write an example film.json to start from
+    chatty-film beats SONG [--json]    measure the song's bars and show its loudness per bar
+    chatty-film render FILM.json [--only N,N]   render the film (or only some scenes, for a look)
+    chatty-film sheet VIDEO OUT.png [--every S] a contact sheet of the video, to look at
+    chatty-film check VIDEO            length, loudness and peak: PASS or FAIL
+    chatty-film doctor               what this computer needs to run it, and how to install what is missing
+    chatty-film grid CLIP OUT.png [--t S]       one frame with a pixel grid, to read "wide"/"focus"/"crop" boxes off
+
+The look is fixed on purpose, so every film made with it reads well:
+* It opens on the product's name and one line that says what it is.
+* One type system: big titles (name, a build line, the closer) and one size for every other line. Words slide
+  in; they never grow or shrink.
+* One line per scene, held for 2 bars or more (about 4 s at 120 BPM). Energy comes from motion and colour:
+  each scene has its own full-screen colour, footage opens on the whole window and the camera pushes in on the
+  result, and scenes change with slanted colour sweeps, a whip blur or a zoom, on the bar line.
+* Task scenes show the request typed into a big chat box in the middle of the screen; Enter sends the box up
+  and the real result arrives below it.
+* The cuts sit on the song's measured downbeats, and the sound is mastered to -14 LUFS, true peak below -1.5 dB.
+
+Needs ffmpeg 6.1 or later, Python 3 with numpy and Pillow, and the Inter font (Chatty ships it next to this script).
+`chatty-film doctor` checks them. No network."""
+import argparse, hashlib, json, os, shutil, subprocess, sys, tempfile
+
+FPS = 30; W, H = 1920, 1080
+HERO, HEAD, SMALL = 170, 84, 34
+HEAD_Y = 92
+BAND = (250, 1010)
+T_FR = 14; LEAD_FR = T_FR // 2
+BOX = (276, 84, 1368, 116)
+Y_C = (H - BOX[3]) // 2; Y_T = BOX[1]
+FONT_DIRS = [os.environ.get("CHATTY_FILM_FONTS", ""), "/usr/share/fonts/opentype/inter",
+             os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")]
+
+def fq(path):
+    """A file path as an ffmpeg filter option value: forward slashes, and the drive colon escaped (Windows)."""
+    return str(path).replace("\\", "/").replace(":", "\\:")
+
+def die(msg): print("chatty-film: " + msg, file=sys.stderr); sys.exit(2)
+
+def font(name):
+    for d in FONT_DIRS:
+        for ext in (".otf", ".ttf"):
+            p = os.path.join(d, name + ext)
+            if d and os.path.exists(p): return p
+    die(f"font {name} not found (looked in {', '.join(d for d in FONT_DIRS if d)}); set CHATTY_FILM_FONTS")
+
+def run(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        print(" ".join(cmd)[:1200], file=sys.stderr); print(r.stderr[-3000:], file=sys.stderr); die("ffmpeg failed")
+    return r
+
+def probe(path, entries="format=duration"):
+    return subprocess.run(["ffprobe", "-v", "error", "-show_entries", entries, "-of", "csv=p=0", path],
+                          capture_output=True, text=True).stdout.strip()
+
+def hexrgb(s):
+    s = s.lstrip("#"); return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4))
+
+def hexc(c): return "0x%02X%02X%02X" % c
+
+# ---------------------------------------------------------------- beats
+def measure(song):
+    """Bars of a song from its kick drum: the beat period by autocorrelation of the low-band onsets, the phase
+    by a grid search, the downbeat as the strongest of the four phases, then a straight-line fit."""
+    import numpy as np
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", song, "-ac", "1", "-ar", "11025", "-af", "lowpass=f=150",
+                          "-f", "f32le", "-"], capture_output=True).stdout
+    x = np.frombuffer(raw, np.float32)
+    if len(x) < 11025 * 8: die("the song is too short to measure (under 8 s)")
+    hop = 11; dt = hop / 11025
+    e = np.convolve(x.astype(np.float64) ** 2, np.ones(hop) / hop, "same")[::hop]
+    o = np.maximum(0, np.diff(e, prepend=e[0])); o = o / (o.max() or 1)
+    n = len(o); lags = np.arange(int(0.33 / dt), int(0.75 / dt))
+    ac = np.array([np.dot(o[:n - L], o[L:]) for L in lags])
+    beat = lags[int(ac.argmax())] * dt
+    best = (-1, 0, beat)
+    for b in np.linspace(beat * 0.99, beat * 1.01, 41):
+        for off in np.arange(0, b, 0.005):
+            idx = ((off + np.arange(0, int((n * dt - off) / b)) * b) / dt).astype(int)
+            s = o[idx].sum()
+            if s > best[0]: best = (s, off, b)
+    _, off, b = best
+    # Robust straight-line fit on strong kicks only (a breakdown without kick must not pull the tempo).
+    for win, keep_res in ((0.08, None), (0.05, 0.035), (0.04, 0.03)):
+        k = np.arange(int((n * dt - off) / b)); w = int(win / dt); T = []; V = []
+        for j in k:
+            c = int((off + j * b) / dt); lo_ = max(0, c - w); seg = o[lo_:c + w]
+            T.append((lo_ + seg.argmax()) * dt if len(seg) else off + j * b); V.append(seg.max() if len(seg) else 0)
+        T = np.array(T); V = np.array(V); ok = V >= 0.3 * np.median(V[V > 0]) if (V > 0).any() else V >= 0
+        if keep_res is not None: ok &= np.abs(T - (off + k * b)) < keep_res
+        p = np.polyfit(k[ok], T[ok], 1); b, off = float(p[0]), float(p[1])
+    # The downbeat: sections change on bar lines, so take the phase where the loudness changes most often.
+    full = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", song, "-ac", "1", "-ar", "11025", "-f", "f32le", "-"],
+                                        capture_output=True).stdout, np.float32).astype(np.float64)
+    nb = int((len(full) / 11025 - off) / b)
+    rb = np.array([10 * np.log10(np.mean(full[int((off + j * b) * 11025):int((off + (j + 1) * b) * 11025)] ** 2) + 1e-12) for j in range(nb)])
+    nov = np.abs(np.diff(rb, prepend=rb[0])); top = np.argsort(nov)[-16:]
+    votes = np.bincount(top % 4, weights=nov[top], minlength=4); ph = int(votes.argmax())
+    first = off + ph * b
+    while first - 4 * b >= 0: first -= 4 * b
+    bar = 4 * b; nbars = int((len(full) / 11025 - first) / bar)
+    def band(sig, i): return sig[int((first + i * bar) * 11025):int((first + (i + 1) * bar) * 11025)]
+    rms = [float(np.sqrt(np.mean(band(full, i) ** 2) + 1e-12)) for i in range(nbars)]
+    kick = [float(np.sqrt(np.mean(band(x.astype(np.float64), i) ** 2) + 1e-12)) for i in range(nbars)]
+    return {"bpm": round(60 / b, 3), "first_downbeat": round(first, 4), "bar": round(bar, 5), "bars": nbars,
+            "loudness_per_bar": [round(20 * np.log10(r), 1) for r in rms], "kick_per_bar": [round(20 * np.log10(r), 1) for r in kick]}
+
+def cmd_beats(a):
+    m = measure(a.song)
+    if a.json: print(json.dumps(m, indent=1)); return
+    print(f"{m['bpm']} BPM, first downbeat {m['first_downbeat']} s, one bar {m['bar']} s, {m['bars']} whole bars")
+    import numpy as np
+    L = np.array(m["loudness_per_bar"]); K = np.array(m["kick_per_bar"])
+    def bars_(v, a): lo, hi = np.percentile(v, 10), v.max(); return "#" * int(1 + 24 * max(0, (a - lo)) / max(1e-6, hi - lo))
+    print("bar  start s  loudness                  kick drum (no kick = a breakdown; pick loud stretches, the drop after a build)")
+    for i in range(len(L)):
+        print(f"{i:3d}  {m['first_downbeat'] + i * m['bar']:7.2f}  {bars_(L, L[i]):26s}{bars_(K, K[i])}")
+
+# ---------------------------------------------------------------- film
+class Film:
+    def __init__(self, path):
+        self.path = os.path.abspath(path); self.dir = os.path.dirname(self.path)
+        try: self.cfg = json.load(open(self.path))
+        except Exception as e: die(f"cannot read {path}: {e}")
+        c = self.cfg; col = c.get("colors", {})
+        self.C = {"dark": hexrgb(col.get("dark", "#0D1117")), "primary": hexrgb(col.get("primary", "#7483E0")),
+                  "accent": hexrgb(col.get("accent", "#82C38F")), "light": hexrgb(col.get("light", "#F4F5F7")),
+                  "white": (255, 255, 255), "muted": (154, 159, 166)}
+        self.name = c.get("product") or die("film.json needs \"product\" (the product's name)")
+        self.out = self.p(c.get("output", "out/film.mp4"))
+        key = hashlib.sha1(self.path.encode()).hexdigest()[:10]
+        self.work = os.environ.get("CHATTY_FILM_WORK") or os.path.join(tempfile.gettempdir(), "chatty-film-" + key)
+        self.AS = os.path.join(self.work, "assets"); self.SH = os.path.join(self.work, "scenes")
+        for d in (self.AS, self.SH, os.path.dirname(self.out)): os.makedirs(d, exist_ok=True)
+        self.F_BLACK = font("Inter-Black"); self.F_BOLD = font("Inter-Bold")
+        m = c.get("music") or die("film.json needs \"music\": {\"file\": ..., \"sections\": [[start_bar, end_bar], ...]}")
+        self.song = self.p(m.get("file") or die("music needs \"file\""))
+        if not os.path.exists(self.song): die(f"music file {self.song} not found")
+        if "first_downbeat" in m and "bar" in m: self.M0, self.BAR = float(m["first_downbeat"]), float(m["bar"])
+        else:
+            mm = measure(self.song); self.M0, self.BAR = mm["first_downbeat"], mm["bar"]
+            print(f"measured: {mm['bpm']} BPM, first downbeat {self.M0} s, bar {self.BAR} s")
+        self.BEAT = self.BAR / 4
+        self.scenes = c.get("scenes") or die("film.json needs \"scenes\"")
+        total = sum(int(s.get("bars", 2)) for s in self.scenes)
+        if "sections" in m: self.sections = [tuple(x) for x in m["sections"]]
+        else:
+            st = int(m.get("start_bar", 0)); self.sections = [(st, st + total)]
+        for (a0, b0), (a1, b1) in zip(self.sections, self.sections[1:]):
+            if a1 != b0:
+                print(f"warning: the music jumps from bar {b0} to bar {a1}. A jump that is not between two phrase starts "
+                      "(bars a multiple of 8 apart, both at a phrase start) sounds like a skip or a repeat; "
+                      "prefer one continuous stretch and change the scenes' bars instead.", file=sys.stderr)
+        got = sum(b - a for a, b in self.sections)
+        if got != total: die(f"the music sections give {got} bars but the scenes need {total}; change \"sections\" or the scenes' \"bars\"")
+        self.validate()
+
+    def p(self, rel): return rel if os.path.isabs(rel) else os.path.join(self.dir, rel)
+
+    def validate(self):
+        errs = []
+        for i, s in enumerate(self.scenes, 1):
+            t = s.get("type"); bars = int(s.get("bars", 2))
+            if t not in ("title", "task", "line", "build", "wall", "big", "end"): errs.append(f"scene {i}: unknown type {t!r}"); continue
+            if bars < 2: errs.append(f"scene {i}: at least 2 bars, so the line can be read")
+            if t == "task":
+                need = 4 if s.get("greeting") else 3
+                if bars < need: errs.append(f"scene {i}: a task scene needs {need} bars (typing, sending, the result)")
+                if len(s.get("prompt", "")) > 48: errs.append(f"scene {i}: prompt longer than 48 characters is too fast to read; shorten it")
+            for k in ("text", "tagline", "line"):
+                if k in s and len(str(s[k]).split()) > 7: errs.append(f"scene {i}: {k} has more than 7 words; keep one short line per scene")
+            for k in ("clip",):
+                if k in s and not os.path.exists(self.p(s[k])): errs.append(f"scene {i}: clip {s[k]} not found")
+            for tile in s.get("tiles", []):
+                if not os.path.exists(self.p(tile.get("clip", ""))): errs.append(f"scene {i}: tile clip {tile.get('clip')} not found")
+        if self.scenes[0].get("type") != "title": errs.append("scene 1 should be a title: the product's name and what it is, first")
+        if errs: die("the scene list breaks the film's rules:\n  " + "\n  ".join(errs))
+
+    # ---------- helpers
+    def col(self, name): return self.C.get(name) or hexrgb(name)
+    def ink(self, bg):
+        r, g, b = bg; return self.C["dark"] if 0.299 * r + 0.587 * g + 0.114 * b > 150 else self.C["white"]
+    def text_file(self, s):
+        p = os.path.join(self.AS, "t-" + hashlib.sha1(s.encode()).hexdigest()[:12] + ".txt"); open(p, "w").write(s); return p
+    def tw(self, s, size, f=None):
+        from PIL import ImageFont
+        return ImageFont.truetype(f or self.F_BLACK, size).getlength(s)
+    def centered(self, s, size, f=None): return f"{(W - self.tw(s, size, f)) / 2:.0f}"
+    def fr(self, x): return round(x * FPS)
+
+    def bg_png(self, c):
+        import numpy as np
+        from PIL import Image
+        p = os.path.join(self.AS, "bg-%02x%02x%02x.png" % c)
+        if not os.path.exists(p):
+            y, x = np.mgrid[0:H, 0:W]; base = np.array(c, float)
+            lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+            dark = base * (0.93 if lum > 220 else 0.72)
+            k = np.clip((x / W * 0.55 + y / H * 0.45), 0, 1)[..., None]
+            glow = np.exp(-(((x - 420) / 1000) ** 2 + ((y - 120) / 650) ** 2))[..., None] * 26
+            Image.fromarray(np.clip(base * (1 - k) + dark * k + glow, 0, 255).astype("uint8")).save(p)
+        return p
+
+    def card_assets(self, cw, ch):
+        from PIL import Image, ImageDraw, ImageFilter
+        r = 26; pad = 80
+        m = os.path.join(self.AS, f"mask-{cw}x{ch}.png"); s = os.path.join(self.AS, f"shadow-{cw}x{ch}.png"); rim = os.path.join(self.AS, f"rim-{cw}x{ch}.png")
+        if not os.path.exists(m):
+            im = Image.new("L", (cw, ch), 0); ImageDraw.Draw(im).rounded_rectangle((0, 0, cw - 1, ch - 1), r, fill=255); im.save(m)
+            sh = Image.new("RGBA", (cw + 2 * pad, ch + 2 * pad), (0, 0, 0, 0))
+            ImageDraw.Draw(sh).rounded_rectangle((pad, pad + 18, pad + cw, pad + ch + 18), r, fill=(0, 0, 0, 150))
+            sh.filter(ImageFilter.GaussianBlur(28)).save(s)
+            rm = Image.new("RGBA", (cw, ch), (0, 0, 0, 0)); ImageDraw.Draw(rm).rounded_rectangle((0, 0, cw - 1, ch - 1), r, outline=(255, 255, 255, 60), width=3); rm.save(rim)
+        return m, s, rim, pad
+
+    def icon_png(self, size):
+        from PIL import Image
+        src = self.cfg.get("icon")
+        if not src: return None
+        p = os.path.join(self.AS, f"icon{size}.png")
+        if not os.path.exists(p): Image.open(self.p(src)).convert("RGBA").resize((size, size), Image.LANCZOS).save(p)
+        return p
+
+    def box_assets(self):
+        from PIL import Image, ImageDraw, ImageFilter, ImageFont
+        p1 = os.path.join(self.AS, "box.png"); p2 = os.path.join(self.AS, "box-pressed.png")
+        if not os.path.exists(p1):
+            x, y, w, h = BOX
+            for path, fill in ((p1, self.C["primary"]), (p2, self.C["accent"])):
+                im = Image.new("RGBA", (w + 40, h + 50), (0, 0, 0, 0))
+                sh = Image.new("RGBA", im.size, (0, 0, 0, 0)); ImageDraw.Draw(sh).rounded_rectangle((20, 30, 20 + w, 30 + h), 22, fill=(0, 0, 0, 140))
+                im.alpha_composite(sh.filter(ImageFilter.GaussianBlur(14))); d = ImageDraw.Draw(im)
+                d.rounded_rectangle((20, 20, 20 + w, 20 + h), 22, fill=(22, 27, 34, 255), outline=(255, 255, 255, 50), width=2)
+                pw, ph = 150, 72; px, py = 20 + w - 22 - pw, 20 + (h - ph) // 2
+                d.rounded_rectangle((px, py, px + pw, py + ph), 36, fill=fill + (255,))
+                f = ImageFont.truetype(self.F_BLACK, 32); d.text((px + (pw - f.getlength("Send")) / 2, py + 17), "Send", font=f, fill=self.ink(fill))
+                im.save(path)
+        return p1, p2
+
+    def chips_png(self, labels):
+        from PIL import Image, ImageDraw, ImageFont
+        p = os.path.join(self.AS, "chips-" + hashlib.sha1("|".join(labels).encode()).hexdigest()[:8] + ".png")
+        if not os.path.exists(p):
+            f = ImageFont.truetype(self.F_BOLD, 30); ws = [int(f.getlength(l)) + 56 for l in labels]; gap = 18
+            im = Image.new("RGBA", (sum(ws) + gap * (len(labels) - 1), 66), (0, 0, 0, 0)); d = ImageDraw.Draw(im); x = 0
+            for l, w in zip(labels, ws):
+                d.rounded_rectangle((x, 1, x + w - 1, 64), 32, fill=(255, 255, 255, 255), outline=(208, 212, 219, 255), width=2)
+                d.text((x + 28, 15), l, font=f, fill=(70, 76, 86)); x += w + gap
+            im.save(p)
+        return p
+
+    def slide_text(self, s, size, col, x, y, t_in, f=None):
+        e = f"clip((t-{t_in:.3f})/0.22\\,0\\,1)"
+        return (f"drawtext=fontfile={fq(f or self.F_BLACK)}:textfile={fq(self.text_file(s))}:fontsize={size}:fontcolor={hexc(col)}:"
+                f"x={x}:y='{y}+28*(1-{e})*(1-{e})':alpha='{e}'")
+
+    def assemble_text(self, s, size, col, y, t0, spread=110, dur=0.42):
+        from PIL import ImageFont
+        f = ImageFont.truetype(self.F_BLACK, size); x0 = (W - f.getlength(s)) / 2; n = len(s); out = []
+        e = f"clip((t-{t0:.3f})/{dur}\\,0\\,1)"; E = f"(1-(1-{e})*(1-{e})*(1-{e}))"
+        for i, ch in enumerate(s):
+            if ch == " ": continue
+            xf = x0 + f.getlength(s[:i]); off = (i - (n - 1) / 2) * spread
+            out.append(f"drawtext=fontfile={fq(self.F_BLACK)}:textfile={fq(self.text_file(ch))}:fontsize={size}:fontcolor={hexc(col)}:"
+                       f"x='{xf:.1f}+{off:.1f}*(1-{E})':y={y + int(size * 0.74)}:y_align=baseline:alpha='{e}'")
+        return out
+
+    def box_y(self, enter):
+        e = f"clip((t-{enter:.3f})/0.3\\,0\\,1)"
+        return f"({Y_C}+({Y_T}-{Y_C})*{e}*{e}*(3-2*{e}))"
+
+    def typing(self, prompt, t_start, t_end, yexpr):
+        from PIL import ImageFont
+        x, y, w, h = BOX; tx = x + 36; size = 44; ty = Y_C + (h - size) // 2 + 2; tyx = f"{yexpr}+{(h - size) // 2 + 2}"
+        f = ImageFont.truetype(self.F_BOLD, size); n = len(prompt); dt = (t_end - 0.25 - t_start) / n; out = []
+        for k in range(1, n + 1):
+            a = t_start + (k - 1) * dt; b = t_start + k * dt if k < n else 999
+            out.append(f"drawtext=fontfile={fq(self.F_BOLD)}:textfile={fq(self.text_file(prompt[:k]))}:fontsize={size}:fontcolor=white:x={tx}:y='{tyx}':enable='between(t,{a:.3f},{b:.3f})'")
+            cb = b if k < n else t_end; cx = tx + f.getlength(prompt[:k]) + 4
+            blink = "" if k < n else f"*lt(mod(t-{a:.3f}\\,0.3)\\,0.17)"
+            out.append(f"drawbox=x={cx:.0f}:y={ty - 2}:w=4:h={size + 10}:color={hexc(self.C['primary'])}:t=fill:enable='between(t,{a:.3f},{cb:.3f}){blink}'")
+        return out
+
+    def encode(self, name, inputs, chain, n):
+        run(["ffmpeg", "-v", "error", "-y"] + inputs + ["-filter_complex", ";".join(chain), "-map", "[out]", "-frames:v", str(n),
+             "-r", str(FPS), "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-pix_fmt", "yuv420p", "-an", os.path.join(self.SH, name + ".mp4")])
+
+    def bg_chain(self, n): return f"[0:v]scale={W}:{H},fps={FPS},trim=end_frame={n},setpts=PTS-STARTPTS"
+
+    # ---------- footage geometry
+    def frame_size(self, path):
+        if path.lower().endswith((".png", ".jpg", ".jpeg")):
+            from PIL import Image
+            return Image.open(path).size
+        w, h = probe(path, "stream=width,height").split("\n")[0].split(",")[:2]; return int(w), int(h)
+
+    def wide_rect(self, path, wide):
+        if wide: return tuple(int(v) for v in wide)
+        w, h = self.frame_size(path); asp = 1.8
+        if w / h > asp: cw = int(h * asp); return ((w - cw) // 2, 0, cw, h)
+        return (0, 0, w, int(w / asp))
+
+    @staticmethod
+    def fit_rect(R, A):
+        ax, ay, aw, ah = A; x, y, w, h = R; asp = aw / ah
+        if w / h < asp: w = h * asp
+        else: h = w / asp
+        cx, cy = R[0] + R[2] / 2, R[1] + R[3] / 2
+        w = min(w, aw); h = min(h, ah)
+        x = min(max(cx - w / 2, ax), ax + aw - w); y = min(max(cy - h / 2, ay), ay + ah - h)
+        return x - ax, y - ay, w, h
+
+    # ---------- scenes
+    def card(self, s, name, n, lead0, bg):
+        path = self.p(s["clip"]); speed = float(s.get("speed", 1.0)); t0 = float(s.get("t0", 0))
+        A = self.wide_rect(path, s.get("wide")); ax, ay, aw, ah = A; asp = aw / ah
+        R = tuple(s.get("focus") or A)
+        prompt = s.get("prompt") if s["type"] == "task" else None
+        greet = s.get("greeting") if prompt else None
+        type_beat, enter_beat, card_beat = (2, 6, 8) if greet else (0, 2, 4)
+        lead = lead0 + (card_beat * self.BEAT if prompt else 0.0)
+        hold, zoom = 0.45, 1.5
+        cw = int(min(1600, (BAND[1] - BAND[0]) * asp)) // 2 * 2; ch = int(cw / asp) // 2 * 2
+        cx = (W - cw) // 2; cy = BAND[0] + ((BAND[1] - BAND[0]) - ch) // 2
+        rx, ry, rw, rh = self.fit_rect(R, A)
+        m, sh, rim, pad = self.card_assets(cw, ch)
+        is_img = path.lower().endswith((".png", ".jpg", ".jpeg"))
+        start = max(0.0, t0 - lead * speed)
+        inp = (["-loop", "1", "-i", self.bg_png(bg)] +
+               (["-loop", "1", "-framerate", str(FPS), "-i", path] if is_img else ["-ss", f"{start:.3f}", "-i", path]) +
+               ["-loop", "1", "-i", m, "-loop", "1", "-i", sh, "-loop", "1", "-i", rim])
+        P = f"clip((on/{FPS}-{lead:.4f}-{hold})/{zoom}\\,0\\,1)"; E = f"({P}*{P}*(3-2*{P}))"
+        zp = f"zoompan=z='{aw}/({aw}+({rw:.1f}-{aw})*{E})':x='{rx:.1f}*{E}':y='{ry:.1f}*{E}':d=1:s={cw}x{ch}:fps={FPS}"
+        ent = f"clip((t-{lead:.4f})/0.28\\,0\\,1)"; dy = f"60*(1-{ent})*(1-{ent})"
+        vid = (f"[1:v]crop={aw}:{ah}:{ax}:{ay}," + ("" if is_img else f"setpts=(PTS-STARTPTS)/{speed},fps={FPS},") +
+               f"{zp},tpad=stop_mode=clone:stop_duration=10,trim=end_frame={n},setpts=PTS-STARTPTS,format=rgba[cv];"
+               f"[2:v]format=gray,scale={cw}:{ch},trim=end_frame={n}[mk];[cv][mk]alphamerge[c]")
+        on = f":enable='gte(t,{lead:.4f})'"
+        chain = [self.bg_chain(n) + "[bg]", vid,
+                 f"[bg][3:v]overlay=x={cx - pad}:y='{cy - pad}+{dy}':shortest=0{on}[b1]",
+                 f"[b1][c]overlay=x={cx}:y='{cy}+{dy}'{on}[b2]",
+                 f"[b2][4:v]overlay=x={cx}:y='{cy}+{dy}'{on}[b3]"]
+        if prompt:
+            b1, b2 = self.box_assets(); enter = lead0 + enter_beat * self.BEAT; by = self.box_y(enter)
+            inp += ["-loop", "1", "-i", b1, "-loop", "1", "-i", b2]
+            chain[-1] = chain[-1][:-4] + "[b3a]"
+            chain += [f"[b3a][5:v]overlay=x={BOX[0] - 20}:y='{by}-20'[b3b]",
+                      f"[b3b][6:v]overlay=x={BOX[0] - 20}:y='{by}-20':enable='between(t,{enter:.3f},{enter + 0.22:.3f})'[b3c]"]
+            post = []
+            if greet:
+                inp += ["-loop", "1", "-i", self.chips_png(s.get("chips") or [])] if s.get("chips") else []
+                if s.get("chips"):
+                    chain += [f"[7:v]format=rgba,fade=t=out:st={enter:.3f}:d=0.15:alpha=1[chips]",
+                              f"[b3c][chips]overlay=x=(W-w)/2:y={Y_C + BOX[3] + 44}[b3]"]
+                else: chain[-1] = chain[-1][:-5] + "[b3]"
+                gi = f"clip((t-{lead0 + 0.05:.3f})/0.22\\,0\\,1)*(1-clip((t-{enter:.3f})/0.15\\,0\\,1))"
+                post.append(f"drawtext=fontfile={fq(self.F_BOLD)}:textfile={fq(self.text_file(greet))}:fontsize=60:fontcolor={hexc(self.ink(bg))}:"
+                            f"x={self.centered(greet, 60, self.F_BOLD)}:y={Y_C - 120}:alpha='{gi}'")
+            else: chain[-1] = chain[-1][:-5] + "[b3]"
+            post += self.typing(prompt, lead0 + type_beat * self.BEAT + 0.06, enter, by)
+            post.append(f"drawtext=fontfile={fq(self.F_BOLD)}:textfile={fq(self.text_file(self.name + ' is working…'))}:fontsize=34:"
+                        f"fontcolor={hexc(self.ink(bg))}@0.85:x={BOX[0] + 36}:y={BOX[1] + BOX[3] + 30}:enable='between(t,{enter + 0.3:.3f},{lead + 0.12:.3f})'")
+        else:
+            post = [self.slide_text(s["text"], HEAD, self.ink(bg), self.centered(s["text"], HEAD), HEAD_Y, lead + 0.04)]
+        label = s.get("label") or (f"{speed:g}x" if abs(speed - 1) > 1e-6 else None)
+        if label:
+            post.append(f"drawtext=fontfile={fq(self.F_BOLD)}:textfile={fq(self.text_file(label))}:fontsize=28:fontcolor=white:x={cx + cw - 30}-tw:y={cy + ch - 56}:"
+                        f"box=1:boxcolor=0x0D1117@0.75:boxborderw=10:enable='gte(t,{lead + 0.3:.3f})'")
+        chain.append("[b3]" + ",".join(post) + ",format=yuv420p[out]")
+        self.encode(name, inp, chain, n)
+
+    def title(self, s, name, n, lead, bg):
+        tag = s.get("tagline", ""); icon = self.icon_png(240)
+        text = [*self.assemble_text(s.get("name", self.name), HERO, self.ink(bg), 500 if icon else 400, 0.12)]
+        if tag: text.append(self.slide_text(tag, HEAD, self.ink(bg), self.centered(tag, HEAD), 740 if icon else 640, 2 * self.BEAT))
+        if icon:
+            pop = "clip(t/0.3\\,0\\,1)"; sc = f"(0.55+0.45*{pop}+0.12*sin(3.1416*{pop}))"
+            chain = [self.bg_chain(n) + "[bg]", f"[1:v]format=rgba,scale=w='trunc(240*{sc}/2)*2':h=-2:eval=frame[ic]",
+                     f"[bg][ic]overlay=x=(W-w)/2:y=330-h/2:eval=frame[b]", "[b]" + ",".join(text) + ",format=yuv420p[out]"]
+            self.encode(name, ["-loop", "1", "-i", self.bg_png(bg), "-loop", "1", "-i", icon], chain, n)
+        else:
+            self.encode(name, ["-loop", "1", "-i", self.bg_png(bg)], [self.bg_chain(n) + "," + ",".join(text) + ",format=yuv420p[out]"], n)
+
+    def build(self, s, name, n, lead, bg):
+        words = s["words"]; cols = [self.col(c) for c in s.get("colors", ["dark", "primary", "accent", "light"])]
+        full = " ".join(words); x0 = (W - self.tw(full, HERO)) / 2
+        if x0 < 40: die(f"build line {full!r} is too wide for the screen; use fewer or shorter words")
+        nb = int(s.get("bars", 2)) * 4; step = max(1, nb // (len(words) + 1))
+        post = []; t = [lead + j * self.BEAT for j in range(nb + 1)]
+        for j in range(nb):
+            c = cols[j % len(cols)]
+            en = f"enable='between(t,{t[j] if j else 0:.3f},{t[j + 1] - 0.001 if j < nb - 1 else 999:.3f})'"
+            post.append(f"drawbox=x=0:y=0:w=iw:h=ih:color={hexc(c)}:t=fill:{en}")
+            shown = " ".join(w for k, w in enumerate(words) if k * step <= j)
+            post.append(f"drawtext=fontfile={fq(self.F_BLACK)}:textfile={fq(self.text_file(shown))}:fontsize={HERO}:fontcolor={hexc(self.ink(c))}:x={x0:.0f}:y={(H - HERO) / 2 - 10:.0f}:{en}")
+        self.encode(name, ["-loop", "1", "-i", self.bg_png(self.C["dark"])], [self.bg_chain(n) + "," + ",".join(post) + ",format=yuv420p[out]"], n)
+
+    def wall(self, s, name, n, lead, bg):
+        from PIL import Image
+        tiles = s["tiles"][:4]; tw_, th_, gap = 640, 356, 32
+        cols_ = 2 if len(tiles) > 1 else 1; rows = (len(tiles) + 1) // 2
+        x0 = (W - cols_ * tw_ - (cols_ - 1) * gap) // 2; y0 = BAND[0] + ((BAND[1] - BAND[0]) - rows * th_ - (rows - 1) * gap) // 2
+        m, sh, rim, pad = self.card_assets(tw_, th_)
+        inp = ["-loop", "1", "-i", self.bg_png(bg)]; chain = [self.bg_chain(n) + "[b0]"]
+        for k, tl in enumerate(tiles):
+            png = os.path.join(self.AS, f"{name}-tile{k}.png"); path = self.p(tl["clip"])
+            if path.lower().endswith((".png", ".jpg", ".jpeg")): frame = Image.open(path).convert("RGB")
+            else:
+                fp = os.path.join(self.AS, "f.png"); run(["ffmpeg", "-v", "error", "-y", "-ss", str(tl.get("t", 0)), "-i", path, "-frames:v", "1", fp])
+                frame = Image.open(fp).convert("RGB")
+            x, y, w, h = tl.get("crop") or (0, 0, *frame.size)
+            crop = frame.crop((x, y, x + w, y + h)); sc = min(tw_ / w, th_ / h)
+            crop = crop.resize((max(1, int(w * sc)), max(1, int(h * sc))), Image.LANCZOS)
+            tile = Image.new("RGB", (tw_, th_), frame.getpixel((x + 4, y + h - 4))); tile.paste(crop, ((tw_ - crop.width) // 2, (th_ - crop.height) // 2))
+            tile = tile.convert("RGBA"); tile.putalpha(Image.open(m)); tile.alpha_composite(Image.open(rim)); tile.save(png)
+            inp += ["-loop", "1", "-i", png]
+            tx, ty = x0 + (k % 2) * (tw_ + gap), y0 + (k // 2) * (th_ + gap)
+            ta = lead + 0.05 + k * self.BEAT; e = f"clip((t-{ta:.3f})/0.22\\,0\\,1)"
+            chain.append(f"[{k + 1}:v]format=rgba,fade=t=in:st={ta:.3f}:d=0.18:alpha=1[t{k}]")
+            chain.append(f"[b{k}][t{k}]overlay=x={tx}:y='{ty}+50*(1-{e})*(1-{e})'[b{k + 1}]")
+        chain.append(f"[b{len(tiles)}]" + self.slide_text(s["text"], HEAD, self.ink(bg), self.centered(s["text"], HEAD), HEAD_Y, lead + 0.04) + ",format=yuv420p[out]")
+        self.encode(name, inp, chain, n)
+
+    def big(self, s, name, n, lead, bg):
+        post = [f"drawbox=x=0:y=0:w=iw:h=ih:color={hexc(self.C['accent'])}:t=fill:enable='between(t,{lead:.3f},{lead + 0.07:.3f})'",
+                *self.assemble_text(s["text"], HERO, self.ink(bg), 360, lead + 0.04)]
+        if s.get("sub"): post.append(self.slide_text(s["sub"], HEAD, self.ink(bg), self.centered(s["sub"], HEAD), 600, lead + 4 * self.BEAT))
+        self.encode(name, ["-loop", "1", "-i", self.bg_png(bg)], [self.bg_chain(n) + "," + ",".join(post) + ",format=yuv420p[out]"], n)
+
+    def end(self, s, name, n, lead, bg):
+        from PIL import Image, ImageDraw, ImageFont
+        inp = ["-loop", "1", "-i", self.bg_png(bg)]; chain = [self.bg_chain(n) + "[b0]"]; last = "b0"; k = 1
+        icon = self.icon_png(140)
+        if icon:
+            inp += ["-loop", "1", "-i", icon]
+            chain += [f"[{k}:v]format=rgba,fade=t=in:st={lead:.3f}:d=0.2:alpha=1[ic]", f"[{last}][ic]overlay=x=(W-w)/2:y=110[b1]"]; last = "b1"; k += 1
+        if s.get("button"):
+            pill = os.path.join(self.AS, "pill-" + hashlib.sha1(s["button"].encode()).hexdigest()[:8] + ".png")
+            f = ImageFont.truetype(self.F_BLACK, 46); pw = int(f.getlength(s["button"])) + 120
+            im = Image.new("RGBA", (pw, 104), (0, 0, 0, 0)); d = ImageDraw.Draw(im); d.rounded_rectangle((0, 0, pw - 1, 103), 52, fill=self.C["primary"] + (255,))
+            d.text(((pw - f.getlength(s["button"])) / 2, 22), s["button"], font=f, fill=self.ink(self.C["primary"])); im.save(pill)
+            e1 = f"clip((t-{lead + 3 * self.BEAT:.3f})/0.22\\,0\\,1)"
+            inp += ["-loop", "1", "-i", pill]
+            chain += [f"[{k}:v]format=rgba,fade=t=in:st={lead + 3 * self.BEAT:.3f}:d=0.2:alpha=1[pl]", f"[{last}][pl]overlay=x=(W-w)/2:y='800+30*(1-{e1})'[b2]"]; last = "b2"
+        text = [*self.assemble_text(s.get("name", self.name), HERO, self.ink(bg), 270, lead + 0.04)]
+        if s.get("line"): text.append(self.slide_text(s["line"], HEAD, self.ink(bg), self.centered(s["line"], HEAD), 500, lead + self.BEAT))
+        if s.get("small"): text.append(self.slide_text(s["small"], SMALL, self.C["muted"], self.centered(s["small"], SMALL, self.F_BOLD), 660, lead + 2 * self.BEAT, self.F_BOLD))
+        chain.append(f"[{last}]" + ",".join(text) + ",format=yuv420p[out]")
+        self.encode(name, inp, chain, n)
+
+    # ---------- transitions
+    def yuv(self, c):
+        r, g, b = c; y = 0.299 * r + 0.587 * g + 0.114 * b
+        u = 128 + (-0.169 * r - 0.331 * g + 0.5 * b); v = 128 + (0.5 * r - 0.419 * g - 0.081 * b)
+        return (round(16 + 219 * y / 255), round(128 + 224 * (u - 128) / 255), round(128 + 224 * (v - 128) / 255))
+
+    def sweep(self, direction, c1, c2, slant=0.3, band=0.22):
+        """A slanted band in a two-colour gradient sweeps across and carries the next scene in behind it.
+        Written out in full: st()/ld() would race between xfade's threads and give noise."""
+        x = "X/W" if direction == "right" else "(1-X/W)"; span = 1 + slant + band
+        q = "(1-P)*(1-P)*(3-2*(1-P))"; a, b = self.yuv(c1), self.yuv(c2)
+        u = f"({x}+{slant}*Y/H)"; front = f"({q}*{span}-{band})"; g = f"clip(({u}-{front})/{band}\\,0\\,1)"
+        col = "if(eq(PLANE\\,0)\\,{0}\\,if(eq(PLANE\\,1)\\,{1}\\,{2}))".format(*[f"({a[k]}+({b[k]}-{a[k]})*{g})" for k in range(3)])
+        return f"custom:expr='if(lt({u}\\,{front})\\,B\\,if(lt({u}\\,{front}+{band})\\,{col}\\,A))'"
+
+    def transition(self, i):
+        s = self.scenes[i]; t = s.get("transition")
+        if not t:
+            if self.scenes[i - 1]["type"] == "build": t = "zoom"
+            else: t = ["sweep-right", "whip", "sweep-left", "sweep-right", "sweep-left"][(i - 1) % 5]
+        pr, ac = self.C["primary"], self.C["accent"]
+        return {"sweep-right": self.sweep("right", pr, ac), "sweep-left": self.sweep("left", ac, pr),
+                "whip": "hblur", "zoom": "zoomin", "fade": "fade"}.get(t) or die(f"unknown transition {t!r}")
+
+    # ---------- render
+    def default_bg(self, i, s):
+        order = {"title": "primary", "build": "dark", "wall": "dark", "big": "primary", "end": "dark"}
+        if s["type"] in order: return order[s["type"]]
+        return ["light", "primary", "accent", "dark"][i % 4]
+
+    def render(self, only=None):
+        sc = self.scenes; nsc = len(sc)
+        starts = [0]
+        for s in sc: starts.append(starts[-1] + int(s.get("bars", 2)))
+        for i, s in enumerate(sc):
+            key = f"{i + 1:02d}"
+            if only and (i + 1) not in only: continue
+            a, z = starts[i], starts[i + 1]
+            n = self.fr(z * self.BAR) - self.fr(a * self.BAR)
+            lead = LEAD_FR / FPS if i > 0 else 0.0
+            n += (LEAD_FR if i > 0 else 0) + (LEAD_FR if i < nsc - 1 else 0)
+            bg = self.col(s.get("bg") or self.default_bg(i, s))
+            fn = {"title": self.title, "task": self.card, "line": self.card, "build": self.build, "wall": self.wall, "big": self.big, "end": self.end}[s["type"]]
+            fn(s, key, n, lead, bg); print(f"scene {key} {s['type']} ok", flush=True)
+        if only:
+            print(f"scene files in {self.SH}"); return
+        ins = []; chain = []; last = "0:v"
+        for i in range(nsc): ins += ["-i", os.path.join(self.SH, f"{i + 1:02d}.mp4")]
+        for i in range(1, nsc):
+            off = (self.fr(starts[i] * self.BAR) - LEAD_FR) / FPS
+            chain.append(f"[{last}][{i}:v]xfade=transition={self.transition(i)}:duration={T_FR / FPS:.4f}:offset={off:.4f}[x{i}]"); last = f"x{i}"
+        total_fr = self.fr(starts[-1] * self.BAR); pic = os.path.join(self.work, "picture.mp4")
+        run(["ffmpeg", "-v", "error", "-y"] + ins + ["-filter_complex", ";".join(chain), "-map", f"[{last}]", "-frames:v", str(total_fr),
+             "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-pix_fmt", "yuv420p", pic])
+        wav = os.path.join(self.work, "music.wav"); flt = []; total = starts[-1] * self.BAR
+        def t(i): return self.M0 + i * self.BAR - 0.01
+        for k, (a, z) in enumerate(self.sections):
+            flt.append(f"[0:a]atrim={t(a):.4f}:{t(z):.4f},asetpts=PTS-STARTPTS,afade=t=in:d=0.006,afade=t=out:st={(z - a) * self.BAR - 0.006:.4f}:d=0.006[a{k}]")
+        flt.append("".join(f"[a{k}]" for k in range(len(self.sections))) + f"concat=n={len(self.sections)}:v=0:a=1,afade=t=in:d=0.02,afade=t=out:st={total - 2.2:.3f}:d=2.2[m]")
+        run(["ffmpeg", "-v", "error", "-y", "-i", self.song, "-filter_complex", ";".join(flt), "-map", "[m]", "-c:a", "pcm_s16le", wav])
+        mm = subprocess.run(["ffmpeg", "-hide_banner", "-i", wav, "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"], capture_output=True, text=True).stderr
+        j = json.loads(mm[mm.rindex("{"):mm.rindex("}") + 1])
+        ln = (f"loudnorm=I=-14:TP=-1.5:LRA=11:measured_I={j['input_i']}:measured_TP={j['input_tp']}:measured_LRA={j['input_lra']}:"
+              f"measured_thresh={j['input_thresh']}:offset={j['target_offset']}:linear=true")
+        # AAC adds about 1.8 dB of true peak: limit the samples at 0.66 (-3.6 dBFS) so the file stays under -1.5 dB.
+        run(["ffmpeg", "-v", "error", "-y", "-i", pic, "-i", wav, "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "slow", "-crf", "20",
+             "-pix_fmt", "yuv420p", "-af", ln + ",aresample=192000,alimiter=limit=0.66:level=false,aresample=48000", "-c:a", "aac", "-b:a", "192k",
+             "-shortest", "-movflags", "+faststart", self.out])
+        print(f"done {self.out} ({total_fr / FPS:.1f} s)")
+
+def cmd_render(a):
+    only = {int(x) for x in a.only.split(",")} if a.only else None
+    Film(a.film).render(only)
+
+def cmd_sheet(a):
+    dur = float(probe(a.video) or 0); every = a.every or max(1.0, dur / 30)
+    fnt = font("Inter-Bold")
+    cols = 6; n = int(dur / every) + 1; rows = (n + cols - 1) // cols
+    run(["ffmpeg", "-v", "error", "-y", "-i", a.video, "-vf",
+         f"fps=1/{every},scale=480:-1,drawtext=fontfile={fq(fnt)}:text='%{{pts\\:hms}}':x=6:y=6:fontsize=18:fontcolor=yellow:box=1:boxcolor=black@0.6,tile={cols}x{rows}",
+         "-frames:v", "1", a.out])
+    print(f"{a.out}: {n} frames, one every {every:.2f} s")
+
+def cmd_grid(a):
+    """One frame with a labelled pixel grid, to read the boxes for "wide", "focus" and "crop" off it."""
+    from PIL import Image, ImageDraw, ImageFont
+    src = a.clip
+    if src.lower().endswith((".png", ".jpg", ".jpeg")): im = Image.open(src).convert("RGB")
+    else:
+        tmp = os.path.join(tempfile.gettempdir(), "chatty-film-grid.png")
+        run(["ffmpeg", "-v", "error", "-y", "-ss", str(a.t), "-i", src, "-frames:v", "1", tmp]); im = Image.open(tmp).convert("RGB")
+    w, h = im.size; step = a.step or (200 if max(w, h) > 2000 else 100)
+    d = ImageDraw.Draw(im); f = ImageFont.truetype(font("Inter-Bold"), max(14, w // 110))
+    for x in range(0, w, step): d.line([(x, 0), (x, h)], fill=(255, 40, 40), width=max(1, w // 1500)); d.text((x + 4, 4), str(x), font=f, fill=(255, 230, 0))
+    for y in range(0, h, step): d.line([(0, y), (w, y)], fill=(255, 40, 40), width=max(1, w // 1500)); d.text((4, y + 4), str(y), font=f, fill=(255, 230, 0))
+    im.thumbnail((1920, 1920)); im.save(a.out)
+    print(f"{a.out}: frame at {a.t} s of {src}, {w}x{h} source pixels, grid every {step} px (labels are source pixels)")
+
+def install_hint(what):
+    win = os.name == "nt"; mac = sys.platform == "darwin"
+    if what == "ffmpeg":
+        return ("winget install Gyan.FFmpeg" if win else "brew install ffmpeg" if mac else
+                "sudo apt install ffmpeg (Ubuntu 24.04 or newer; older systems need a newer ffmpeg, e.g. sudo snap install ffmpeg)")
+    if win: return "py -m pip install --user numpy pillow"
+    if mac: return "brew install numpy pillow   (with Homebrew's Python; or python3 -m pip install --user numpy pillow)"
+    return "sudo apt install python3-numpy python3-pil   (or: python3 -m pip install --user numpy pillow)"
+
+def cmd_doctor(a):
+    """What the film engine needs on this computer, and how to install what is missing."""
+    missing = []
+    print(f"Python {sys.version.split()[0]}: ok")
+    for mod in ("numpy", "PIL"):
+        try: __import__(mod); print(f"{'Pillow' if mod == 'PIL' else mod}: ok")
+        except ImportError: missing.append(("Python packages numpy and Pillow", install_hint("pip")))
+    for tool in ("ffmpeg", "ffprobe"):
+        if not shutil.which(tool): missing.append(("ffmpeg", install_hint("ffmpeg"))); break
+    else:
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-h", "filter=drawtext"], capture_output=True, text=True).stdout
+        ver = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout.split("\n")[0]
+        if "y_align" not in out: missing.append((f"a newer ffmpeg (6.1 or later; this is {ver})", install_hint("ffmpeg")))
+        else: print(f"{ver}: ok")
+    try: font("Inter-Black"); font("Inter-Bold"); print("Inter font: ok")
+    except SystemExit: missing.append(("the Inter font", "it ships with Chatty; set CHATTY_FILM_FONTS to a folder with Inter-Black.otf and Inter-Bold.otf"))
+    seen = set(); missing = [m for m in missing if not (m[0] in seen or seen.add(m[0]))]
+    if not missing: print("READY: the film engine can run."); return
+    print("NOT READY. Install, then run this check again:")
+    for what, how in missing: print(f"- {what}: {how}")
+    sys.exit(1)
+
+def cmd_check(a):
+    problems = []
+    dur = float(probe(a.video) or 0)
+    lo, hi = a.min_seconds, a.max_seconds
+    if not lo <= dur <= hi: problems.append(f"length {dur:.1f} s is outside {lo:g}-{hi:g} s")
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", a.video, "-af", "ebur128=peak=true", "-f", "null", "-"], capture_output=True, text=True).stderr
+    I = TP = None
+    for line in r.splitlines():
+        s = line.strip()
+        if s.startswith("I:"): I = float(s.split()[1])
+        if s.startswith("Peak:"): TP = float(s.split()[1])
+    if I is None: problems.append("no sound track")
+    else:
+        if abs(I + 14) > 1: problems.append(f"loudness {I} LUFS, want -14 +-1")
+        if TP > -1.5: problems.append(f"true peak {TP} dBFS, want -1.5 or lower")
+    wh = probe(a.video, "stream=width,height").split("\n")[0]
+    if wh != "1920,1080": problems.append(f"picture {wh}, want 1920,1080")
+    print("PASS" if not problems else "FAIL")
+    print(f"length {dur:.1f} s, loudness {I} LUFS, true peak {TP} dBFS, picture {wh}")
+    for p in problems: print("problem: " + p)
+    sys.exit(0 if not problems else 1)
+
+EXAMPLE = {
+    "product": "Acme",
+    "icon": "icon.png",
+    "colors": {"dark": "#0D1117", "primary": "#7483E0", "accent": "#82C38F", "light": "#F4F5F7"},
+    "music": {"file": "song.mp3", "sections": [[8, 27], [30, 32], [32, 40]]},
+    "output": "out/film.mp4",
+    "scenes": [
+        {"type": "title", "bars": 2, "tagline": "Your AI coworker."},
+        {"type": "task", "bars": 4, "bg": "light", "greeting": "What should Acme do today?", "chips": ["Tidy my files", "Fix my code"],
+         "prompt": "Tidy up my Downloads folder.", "clip": "clips/files.mp4", "t0": 11.0, "focus": [0, 0, 860, 478]},
+        {"type": "task", "bars": 3, "bg": "primary", "prompt": "Fix the failing tests.", "clip": "clips/tests.mp4", "t0": 38.0,
+         "focus": [0, 600, 1150, 639]},
+        {"type": "line", "bars": 2, "bg": "accent", "text": "It asks before it acts.", "clip": "clips/approve.mp4", "t0": 29.0,
+         "focus": [950, 1259, 1500, 833]},
+        {"type": "build", "bars": 2, "words": ["Watch", "every", "step."]},
+        {"type": "wall", "bars": 4, "text": "One coworker. Every job.", "tiles": [
+            {"clip": "clips/files.mp4", "t": 16.0, "crop": [0, 0, 980, 544]}, {"clip": "clips/tests.mp4", "t": 41.5, "crop": [0, 600, 1150, 639]}]},
+        {"type": "big", "bars": 2, "text": "Free.", "sub": "And open source."},
+        {"type": "end", "bars": 2, "line": "An AI coworker you can trust.", "small": "macOS · Linux · Windows", "button": "Download free"}],
+}
+
+def cmd_example(a):
+    os.makedirs(a.dir, exist_ok=True); p = os.path.join(a.dir, "film.json")
+    json.dump(EXAMPLE, open(p, "w"), indent=1, ensure_ascii=False); print(f"wrote {p}; see `chatty-film --help` for the rules")
+
+def main():
+    ap = argparse.ArgumentParser(prog="chatty-film", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd"); sub.required = True
+    s = sub.add_parser("beats"); s.add_argument("song"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_beats)
+    s = sub.add_parser("render"); s.add_argument("film"); s.add_argument("--only", help="comma-separated scene numbers (1-based)"); s.set_defaults(fn=cmd_render)
+    s = sub.add_parser("sheet"); s.add_argument("video"); s.add_argument("out"); s.add_argument("--every", type=float); s.set_defaults(fn=cmd_sheet)
+    s = sub.add_parser("check"); s.add_argument("video"); s.add_argument("--min-seconds", type=float, default=20); s.add_argument("--max-seconds", type=float, default=95)
+    s.set_defaults(fn=cmd_check)
+    s = sub.add_parser("grid"); s.add_argument("clip"); s.add_argument("out"); s.add_argument("--t", type=float, default=0.0); s.add_argument("--step", type=int)
+    s.set_defaults(fn=cmd_grid)
+    s = sub.add_parser("example"); s.add_argument("dir"); s.set_defaults(fn=cmd_example)
+    s = sub.add_parser("doctor"); s.set_defaults(fn=cmd_doctor)
+    a = ap.parse_args(); a.fn(a)
+
+if __name__ == "__main__":
+    main()

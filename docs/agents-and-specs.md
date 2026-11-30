@@ -1155,6 +1155,21 @@ Unknown licences are notes and never fail a video. The lead fixes once and check
 twice; its report is `video-report.md`. The members need Node, Chromium and ffmpeg where
 they run.
 
+For an upbeat product film (music-led, about 30-90 s) the lead skips the shot list and
+plans a scene list instead: a title (the product's name and what it is), three to five
+task scenes (a short request typed into a chat box, then the recorded real result with a
+push-in), one or two trust lines, a build before the music's drop, a wall of results on
+the drop, a closer and an end card. `motion-designer` renders it with the film engine,
+`chatty-film`: a Python script compiled into Chatty with the Inter font (SIL Open Font
+License) and installed under `<data_dir>/chatty/tools/film/` when the team loads; the
+presets' `{{film_engine}}` becomes the command that runs it. The engine measures the
+song's bars from its kick drum, puts every cut on a downbeat, joins scenes with slanted
+colour sweeps, a whip blur or a zoom, keeps one type size, refuses lines too long or held
+too short, and masters to -14 LUFS with true peak under -1.5 dB. It needs ffmpeg 6.1 or
+later and Python 3 with numpy and Pillow; `chatty-film doctor` checks them and prints the
+install command for the user's system, which the team passes on when something is
+missing. In a Hive worker the same engine is `hive-film`.
+
 `deck` turns a brief and `numbers.json` into a checked slide deck, on the video team's
 pattern (AGE-2220). `deck-lead` (`coder+coordinator` without shell, git or code execution;
 `team_folder = "deck"`) writes `deck/outline.md`: one section per slide with its title, its
