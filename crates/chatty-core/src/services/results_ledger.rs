@@ -104,9 +104,14 @@ pub fn delegations(history: &[Message]) -> Vec<Delegation> {
                     if let AssistantContent::ToolCall(call) = item
                         && call.function.name == DELEGATION_TOOL
                     {
+                        // A call the tool refused (no `agent`) stays in the
+                        // history: a missing field reads as empty, never a
+                        // panic (AGE-2309).
                         let arg = |key: &str| {
-                            call.function.arguments[key]
-                                .as_str()
+                            call.function
+                                .arguments
+                                .get(key)
+                                .and_then(|value| value.as_str())
                                 .unwrap_or_default()
                                 .to_string()
                         };
@@ -542,6 +547,47 @@ mod tests {
         assert!(found[1].task.starts_with("Draft chapter 2"));
         assert!(found[1].ok);
         assert_eq!(found[1].result, chapter(2));
+    }
+
+    /// A call the tool refused ("missing field `agent`") stays in the stored
+    /// history; reading it back must not panic (AGE-2309).
+    #[test]
+    fn a_call_without_its_agent_is_read_as_empty_fields_not_a_panic() {
+        let bad = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            AssistantContent::tool_call(
+                "c1",
+                crate::testing::tool_name(DELEGATION_TOOL),
+                serde_json::json!({ "name": "researcher", "prompt": "Look it up" }),
+            ),
+        ]));
+        let bare = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            AssistantContent::tool_call(
+                "c2",
+                crate::testing::tool_name(DELEGATION_TOOL),
+                serde_json::json!(null),
+            ),
+        ]));
+        let history = vec![
+            bad,
+            tool_result(
+                "c1",
+                ToolResultContent::Text(Text::new("Error: missing field `agent`")),
+            ),
+            bare,
+            tool_result(
+                "c2",
+                ToolResultContent::Text(Text::new("Error: invalid arguments")),
+            ),
+            call("c3", "data-analyst", "Draft"),
+            result("c3", "data-analyst", &chapter(3)),
+        ];
+        let found = delegations(&history);
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0].agent, "");
+        assert_eq!(found[0].task, "Look it up");
+        assert!(!found[0].ok);
+        assert_eq!(found[1].task, "");
+        assert_eq!(found[2].agent, "data-analyst");
     }
 
     #[test]
