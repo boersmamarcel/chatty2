@@ -268,7 +268,7 @@ impl ChattyApp {
 
     /// Hand `arrival` to `conv_id`'s mailbox and do what it says. Whether it
     /// withdrew a message.
-    fn route(
+    pub(super) fn route(
         &mut self,
         conv_id: &str,
         arrival: Arrival<QueuedSend>,
@@ -286,7 +286,12 @@ impl ChattyApp {
             Decision::Dispatch(next) => {
                 self.send_message_inner(next.message, !next.follow_up, cx);
             }
-            Decision::Cancel => self.cancel_active_stream(cx),
+            Decision::Cancel => {
+                // "Send now" keeps a running shell command going in the
+                // background instead of cutting it off (AGE-2363).
+                self.detach_running_command(conv_id, cx);
+                self.cancel_active_stream(cx)
+            }
             Decision::Refused(refusal) => {
                 warn!(conv_id, %refusal, "Message not sent");
                 notice = Some(format!("Not sent: {refusal}."));
@@ -304,7 +309,7 @@ impl ChattyApp {
             .map(|mailbox| {
                 mailbox
                     .pending()
-                    .filter(|q| !q.follow_up)
+                    .filter(|q| !q.follow_up && !q.notice)
                     .map(|q| (q.id, q.message.message.clone(), mailbox.is_steering(q.id)))
                     .collect()
             })
@@ -325,6 +330,20 @@ impl ChattyApp {
         if !showing {
             return;
         }
+        // Background commands' notes waiting for the user (AGE-2363).
+        let notice = notice.or_else(|| {
+            self.mailboxes
+                .get(conv_id)
+                .filter(|mailbox| mailbox.notice_waits_for_user())
+                .map(|_| {
+                    format!(
+                        "A background command finished. Background commands already started \
+                         {} replies in a row on their own, so the agent reads this when you \
+                         send your next message.",
+                        chatty_core::session::MAX_NOTICE_TURNS
+                    )
+                })
+        });
         let queued = self.queued_items(conv_id);
         self.chat_view.update(cx, |view, cx| {
             view.set_queued_messages(queued, notice, cx);
@@ -393,6 +412,11 @@ impl ChattyApp {
         // meanwhile at its next step (AGE-2329); the session checks the
         // setting too. A hosted turn, a delegation and a new conversation's
         // first turn keep it queued until they end.
+        // A command the agent runs in the background reports back here
+        // (AGE-2363).
+        if let Some(id) = conv_id_for_task.as_deref() {
+            self.wire_background(id, cx);
+        }
         let steer_inbox = conv_id_for_task.as_ref().and_then(|id| {
             let takes_steer = delegation.is_none()
                 && cx.global::<ExecutionSettingsModel>().mid_turn_messages
@@ -736,6 +760,9 @@ impl ChattyApp {
                         store.mark_streaming(conversation_id);
                     });
                 }
+                // A new conversation's first turn: its shell exists now
+                // (AGE-2363).
+                self.wire_background(conversation_id, cx);
 
                 // Set streaming UI state if this is the active conversation
                 let conv_id = conversation_id.clone();

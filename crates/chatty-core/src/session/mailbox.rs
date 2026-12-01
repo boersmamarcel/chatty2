@@ -31,6 +31,7 @@
 //! | `Withdraw` | remove | remove; `AlreadyDelivered` once the turn took it |
 //! | `Steer` | as `Message` | append and offer to the turn (see Steer) |
 //! | `Flush` | dispatch the front | clear the hold, cancel; the queue drains |
+//! | `Notice` | dispatch, or wait behind a held queue | as `Steer`, never refused |
 //!
 //! When the turn ends: `Completed` pops the front unless held; `Cancelled`
 //! pops the front only when an `Interrupt` asked for the cancel, otherwise
@@ -55,6 +56,23 @@
 //! ordinary queued message when the turn ends, and runs as the next turn.
 //! `Interrupt` and `Stop` withdraw the offer: nothing lands in a turn that
 //! is being cancelled. Idle, a `Steer` is a `Message`.
+//!
+//! # Notice (AGE-2363)
+//!
+//! A `Notice` is the harness telling the agent something happened — a
+//! background command ended — rather than the user typing. It takes the
+//! steer path: offered to the running turn, it lands at the turn's next
+//! step, and when the turn ends first it runs as the next turn, so the agent
+//! hears of it exactly once and never not at all. Unlike a message it is
+//! never refused for a full queue, and its entry is marked `notice` so an
+//! owner shows it as a note, not as the user's bubble. Idle, it starts a
+//! turn, unless the queue is held: then it waits there like the rest.
+//! [`Mailbox::park`] queues one for an owner that cannot start a turn for
+//! the conversation now (the desktop, for a conversation off screen).
+//! Notices start at most [`MAX_NOTICE_TURNS`] turns in a row with no
+//! message from the user in between; past that a notice waits in the queue
+//! until the user sends ([`Mailbox::notice_waits_for_user`]), so a run of
+//! background commands cannot keep the agent going with nobody there.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -62,6 +80,12 @@ use std::sync::Arc;
 /// How many messages may wait. A queue that grows without limit is a UI
 /// that has stopped reading its own state.
 pub const DEFAULT_MAILBOX_CAP: usize = 5;
+
+/// How many turns in a row notices may start with no message from the user
+/// in between (AGE-2363). A note starts a turn with nobody watching, and
+/// that turn can start another background command whose note starts the
+/// next one; past this, a note waits in the queue until the user sends.
+pub const MAX_NOTICE_TURNS: usize = 3;
 
 /// Identifies one queued message for the lifetime of a mailbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,6 +102,9 @@ pub struct Queued<M> {
     /// Offered to the running turn: it lands after the turn's next tool
     /// call unless the turn ends first (AGE-2329).
     pub steer: bool,
+    /// The harness's note (a background command ended), not the user's
+    /// words (AGE-2363).
+    pub notice: bool,
 }
 
 /// Something the owner received.
@@ -102,6 +129,10 @@ pub enum Arrival<M> {
     /// work it did, and run the queue from its front (the TUI's Esc and
     /// Ctrl+Enter on an empty composer). Idle, it dispatches the front.
     Flush,
+    /// The harness has news for the agent — a background command ended
+    /// (AGE-2363): delivered like a `Steer`, never refused. `text` is what
+    /// the model reads.
+    Notice { message: M, text: String },
 }
 
 /// What the owner should do about an arrival.
@@ -210,6 +241,9 @@ pub struct Mailbox<M> {
     drain_on_cancel: bool,
     cap: usize,
     next_id: u64,
+    /// Turns started by notices since the user last sent something
+    /// (AGE-2363); see [`MAX_NOTICE_TURNS`].
+    notice_turns: usize,
 }
 
 impl<M> Default for Mailbox<M> {
@@ -231,11 +265,45 @@ impl<M> Mailbox<M> {
             drain_on_cancel: false,
             cap,
             next_id: 0,
+            notice_turns: 0,
         }
     }
 
     /// Decide what to do with `arrival`, given whether a turn is running.
     pub fn arrive(&mut self, arrival: Arrival<M>, turn_active: bool) -> Decision<M> {
+        // The user is there: notices may start turns again.
+        if matches!(
+            arrival,
+            Arrival::Message(_) | Arrival::Interrupt(_) | Arrival::Steer { .. } | Arrival::Flush
+        ) {
+            self.notice_turns = 0;
+        }
+        let decision = self.decide(arrival, turn_active);
+        if let Decision::Dispatch(entry) = &decision {
+            self.count_start(entry.notice);
+        }
+        decision
+    }
+
+    /// A turn starts with a queued entry: count it when a notice started it.
+    fn count_start(&mut self, notice: bool) {
+        if notice {
+            self.notice_turns += 1;
+        }
+    }
+
+    /// Whether notices have started [`MAX_NOTICE_TURNS`] turns in a row and
+    /// only notices wait, so they wait for the user to send something
+    /// (AGE-2363): an owner says so. Once anything of the user's is queued
+    /// the queue runs in order, notices ahead of it included, so the user's
+    /// message never waits behind a capped notice.
+    pub fn notice_waits_for_user(&self) -> bool {
+        self.notice_turns >= MAX_NOTICE_TURNS
+            && !self.queue.is_empty()
+            && self.queue.iter().all(|q| q.notice)
+    }
+
+    fn decide(&mut self, arrival: Arrival<M>, turn_active: bool) -> Decision<M> {
         if !turn_active {
             // No turn can take anything in. An owner that never told the
             // mailbox its last turn ended (the desktop, for a conversation
@@ -318,7 +386,7 @@ impl<M> Mailbox<M> {
             }
             Arrival::Steer { message, text } => {
                 if !turn_active {
-                    return self.arrive(Arrival::Message(message), false);
+                    return self.decide(Arrival::Message(message), false);
                 }
                 let decision = self.enqueue_back(message, false);
                 if let Decision::Queued { id, .. } = decision {
@@ -338,7 +406,44 @@ impl<M> Mailbox<M> {
                 self.withdraw_pending_offers();
                 Decision::Cancel
             }
+            Arrival::Notice { message, text } => {
+                if !turn_active {
+                    let may_start = self.notice_turns < MAX_NOTICE_TURNS;
+                    if self.queue.is_empty() && !self.held && may_start {
+                        let mut entry = self.entry(message, false);
+                        entry.notice = true;
+                        return Decision::Dispatch(entry);
+                    }
+                    // Held, or too many turns in a row started by notices:
+                    // it waits with the rest for the user.
+                    let id = self.park(message);
+                    return Decision::Queued {
+                        id,
+                        position: self.queue.len(),
+                    };
+                }
+                let id = self.park(message);
+                if let Some(entry) = self.queue.back_mut() {
+                    entry.steer = true;
+                }
+                self.steer.0.lock().pending.push_back((id, text));
+                Decision::Queued {
+                    id,
+                    position: self.queue.len(),
+                }
+            }
         }
+    }
+
+    /// Queue a notice (AGE-2363) at the back without running it now, past
+    /// the cap: it is not the user's to send again. It runs when the queue
+    /// next drains — the next turn end, or the user's next send.
+    pub fn park(&mut self, message: M) -> QueuedId {
+        let mut entry = self.entry(message, false);
+        entry.notice = true;
+        let id = entry.id;
+        self.queue.push_back(entry);
+        id
     }
 
     /// The turn's inbox of steered messages, for the owner to hand to a
@@ -409,10 +514,12 @@ impl<M> Mailbox<M> {
             }
         };
         self.drain_on_cancel = false;
-        if !drain {
+        if !drain || self.notice_waits_for_user() {
             return None;
         }
-        self.queue.pop_front()
+        let next = self.queue.pop_front()?;
+        self.count_start(next.notice);
+        Some(next)
     }
 
     /// Everything waiting, front first.
@@ -434,10 +541,10 @@ impl<M> Mailbox<M> {
         self.held
     }
 
-    /// The id of the message queued last, for a "take back the last one"
-    /// affordance.
+    /// The id of the message the user queued last, for a "take back the
+    /// last one" affordance: a notice (AGE-2363) is not theirs to take back.
     pub fn last_queued(&self) -> Option<QueuedId> {
-        self.queue.back().map(|q| q.id)
+        self.queue.iter().rev().find(|q| !q.notice).map(|q| q.id)
     }
 
     fn entry(&mut self, message: M, follow_up: bool) -> Queued<M> {
@@ -448,6 +555,7 @@ impl<M> Mailbox<M> {
             message,
             follow_up,
             steer: false,
+            notice: false,
         }
     }
 
@@ -877,6 +985,158 @@ mod tests {
         let _ = m.arrive(Arrival::Stop, RUNNING);
         let _ = m.turn_ended(TurnEnd::Cancelled);
         assert_eq!(dispatched(m.arrive(Arrival::Flush, IDLE)), "held");
+    }
+
+    // --- notice (AGE-2363) ---
+
+    fn notice(
+        m: &mut Mailbox<&'static str>,
+        text: &'static str,
+        turn_active: bool,
+    ) -> Decision<&'static str> {
+        m.arrive(
+            Arrival::Notice {
+                message: text,
+                text: text.to_string(),
+            },
+            turn_active,
+        )
+    }
+
+    #[test]
+    fn a_notice_while_idle_starts_a_turn_marked_as_a_notice() {
+        let mut m = mailbox();
+        match notice(&mut m, "bg-1 ended", IDLE) {
+            Decision::Dispatch(q) => {
+                assert_eq!(q.message, "bg-1 ended");
+                assert!(q.notice && !q.follow_up);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_notice_while_running_lands_at_the_next_step_once() {
+        let mut m = mailbox();
+        let id = queued_id(notice(&mut m, "bg-1 ended", RUNNING));
+        assert!(m.is_steering(id));
+        assert_eq!(m.steer_inbox().claim(false), ["bg-1 ended"]);
+        let landed = m.take_landed();
+        assert_eq!(landed.len(), 1);
+        assert!(landed[0].notice);
+        assert!(m.turn_ended(TurnEnd::Completed).is_none(), "it already ran");
+    }
+
+    #[test]
+    fn a_notice_the_turn_never_took_runs_as_the_next_turn() {
+        let mut m = mailbox();
+        let _ = notice(&mut m, "bg-1 ended", RUNNING);
+        let next = m
+            .turn_ended(TurnEnd::Completed)
+            .expect("a continuation turn");
+        assert!(next.notice);
+        assert!(m.steer_inbox().claim(true).is_empty());
+    }
+
+    #[test]
+    fn a_notice_is_never_refused_for_a_full_queue() {
+        let mut m = mailbox();
+        for text in ["a", "b", "c", "d", "e"] {
+            let _ = m.arrive(Arrival::Message(text), RUNNING);
+        }
+        assert!(matches!(
+            notice(&mut m, "bg-1 ended", RUNNING),
+            Decision::Queued { position: 6, .. }
+        ));
+    }
+
+    #[test]
+    fn a_notice_waits_behind_a_held_queue_and_a_parked_one_runs_on_the_next_send() {
+        let mut m = mailbox();
+        let _ = m.arrive(Arrival::Message("later"), RUNNING);
+        let _ = m.arrive(Arrival::Stop, RUNNING);
+        let _ = m.turn_ended(TurnEnd::Cancelled);
+        assert!(matches!(
+            notice(&mut m, "bg-1 ended", IDLE),
+            Decision::Queued { .. }
+        ));
+        assert_eq!(pending(&m), ["later", "bg-1 ended"]);
+
+        let mut m = mailbox();
+        m.park("bg-2 ended");
+        assert_eq!(
+            dispatched(m.arrive(Arrival::Message("hi"), IDLE)),
+            "bg-2 ended"
+        );
+        assert_eq!(pending(&m), ["hi"]);
+    }
+
+    #[test]
+    fn notices_start_at_most_three_turns_in_a_row_then_wait_for_the_user() {
+        let mut m = mailbox();
+        // Idle notices: three turns start, the fourth waits.
+        for n in 1..=MAX_NOTICE_TURNS {
+            assert!(
+                matches!(notice(&mut m, "bg ended", IDLE), Decision::Dispatch(_)),
+                "notice turn {n}"
+            );
+            assert!(m.turn_ended(TurnEnd::Completed).is_none());
+        }
+        assert!(matches!(
+            notice(&mut m, "bg-4 ended", IDLE),
+            Decision::Queued { .. }
+        ));
+        assert!(m.notice_waits_for_user());
+        // A notice the running turn did not take does not run at its end
+        // either.
+        let _ = notice(&mut m, "bg-5 ended", RUNNING);
+        assert!(m.turn_ended(TurnEnd::Completed).is_none());
+        assert_eq!(pending(&m), ["bg-4 ended", "bg-5 ended"]);
+
+        // The user sends: the waiting notes run first, the count restarts.
+        assert_eq!(
+            dispatched(m.arrive(Arrival::Message("hi"), IDLE)),
+            "bg-4 ended"
+        );
+        assert!(!m.notice_waits_for_user());
+        assert_eq!(
+            m.turn_ended(TurnEnd::Completed).unwrap().message,
+            "bg-5 ended"
+        );
+        assert_eq!(m.turn_ended(TurnEnd::Completed).unwrap().message, "hi");
+        assert!(matches!(
+            notice(&mut m, "bg-6 ended", IDLE),
+            Decision::Dispatch(_)
+        ));
+    }
+
+    /// Notices queued in one turn, then the user's message: the cap never
+    /// holds the user's message back; everything runs, in order.
+    #[test]
+    fn a_user_message_never_waits_behind_a_capped_notice() {
+        let mut m = mailbox();
+        for text in ["n1", "n2", "n3", "n4"] {
+            let _ = notice(&mut m, text, RUNNING);
+        }
+        let _ = m.arrive(Arrival::Message("user"), RUNNING);
+        let mut ran = Vec::new();
+        while let Some(next) = m.turn_ended(TurnEnd::Completed) {
+            ran.push(next.message);
+        }
+        assert_eq!(ran, ["n1", "n2", "n3", "n4", "user"]);
+        assert!(m.is_empty());
+        assert!(!m.notice_waits_for_user());
+    }
+
+    #[test]
+    fn the_last_queued_message_is_never_a_notice() {
+        let mut m = mailbox();
+        let mine = queued_id(m.arrive(Arrival::Message("mine"), RUNNING));
+        let _ = notice(&mut m, "bg-1 ended", RUNNING);
+        assert_eq!(m.last_queued(), Some(mine));
+        let _ = m.arrive(Arrival::Withdraw(mine), RUNNING);
+        assert_eq!(m.last_queued(), None);
+        assert_eq!(pending(&m), ["bg-1 ended"]);
     }
 
     #[test]

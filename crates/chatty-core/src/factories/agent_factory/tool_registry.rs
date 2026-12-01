@@ -106,9 +106,15 @@ pub(super) fn active_native_tool_names(tools: &ToolAvailability) -> HashSet<Stri
     }
     if tools.shell {
         names.extend(
-            ["shell_execute", "shell_set_env", "shell_cd", "shell_status"]
-                .into_iter()
-                .map(String::from),
+            [
+                "shell_execute",
+                "shell_set_env",
+                "shell_cd",
+                "shell_status",
+                "background_task",
+            ]
+            .into_iter()
+            .map(String::from),
         );
     }
     if tools.git {

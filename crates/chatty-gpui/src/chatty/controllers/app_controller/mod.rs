@@ -44,6 +44,7 @@ use chatty_core::session::{
     AgentSession, AgentSessionConfig, SessionEvent, TurnInput, TurnKind, turn_transport,
 };
 
+mod background_ops;
 mod cloud_ops;
 mod conversation_ops;
 mod conversation_ops_modify;
@@ -479,6 +480,12 @@ pub struct ChattyApp {
     /// Conversations whose running turn takes a message in at its next
     /// step (AGE-2329); a message sent to any other waits for the turn.
     steering: std::collections::HashSet<String>,
+    /// Per conversation: the shell whose background tasks report here
+    /// (AGE-2363).
+    background_shells: std::collections::HashMap<
+        String,
+        std::sync::Weak<chatty_core::services::shell_service::ShellSession>,
+    >,
     /// Every live agent across conversations, for the footer chip and its
     /// panel (TB-6, AGE-748).
     pub running_agents: Entity<crate::chatty::views::running_agents::RunningAgentsModel>,
@@ -534,6 +541,7 @@ impl ChattyApp {
             active_invoke_agent_ids: std::collections::HashSet::new(),
             mailboxes: std::collections::HashMap::new(),
             steering: std::collections::HashSet::new(),
+            background_shells: std::collections::HashMap::new(),
             hive_sync: hive_sync_ops::HiveSyncState::with_notify_memory(),
             hive_push: hive_push_ops::HivePushState::default(),
         };
@@ -791,6 +799,10 @@ impl ChattyApp {
                     debug!(?id, "ChatViewEvent::WithdrawQueued received");
                     app.withdraw(*id, cx);
                 }
+                ChatViewEvent::MoveToBackground => {
+                    app.move_to_background(cx);
+                }
+                ChatViewEvent::StopBackgroundTask(id) => app.stop_background_task(id, cx),
                 ChatViewEvent::RegenerateMessage { history_index } => {
                     app.handle_regeneration(*history_index, cx);
                 }

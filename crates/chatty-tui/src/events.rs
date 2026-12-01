@@ -69,6 +69,8 @@ pub enum AppEvent {
     TurnMessages(Vec<rig_core::completion::Message>),
     /// A message the user sent mid-turn reached the model (AGE-2329).
     SteerDelivered(String),
+    /// A background shell command started, was stopped or ended (AGE-2363).
+    Background(chatty_core::services::shell_service::BackgroundEvent),
     StreamCompleted,
     StreamCancelled,
     StreamError(StreamError),
@@ -168,6 +170,7 @@ impl std::fmt::Debug for AppEvent {
                 .field(&messages.len())
                 .finish(),
             Self::SteerDelivered(text) => f.debug_tuple("SteerDelivered").field(text).finish(),
+            Self::Background(event) => f.debug_tuple("Background").field(event).finish(),
             Self::StreamCompleted => write!(f, "StreamCompleted"),
             Self::StreamCancelled => write!(f, "StreamCancelled"),
             Self::StreamError(s) => f.debug_tuple("StreamError").field(s).finish(),

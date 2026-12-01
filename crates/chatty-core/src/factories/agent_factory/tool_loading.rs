@@ -99,8 +99,14 @@ const GROUPS: &[GroupSpec] = &[
     },
     GroupSpec {
         name: "shell",
-        when: "to change the shell's working directory or environment, or check its state",
-        tools: &["shell_cd", "shell_set_env", "shell_status"],
+        when: "to change the shell's working directory or environment, check its state, or \
+               read, wait for or stop a background command",
+        tools: &[
+            "shell_cd",
+            "shell_set_env",
+            "shell_status",
+            "background_task",
+        ],
     },
     GroupSpec {
         name: "git",

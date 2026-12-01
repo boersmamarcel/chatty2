@@ -146,6 +146,26 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, engine: &ChatEngine) {
         spans.push(Span::styled("● ready", theme::success()));
     }
 
+    // The agent's background shell commands (AGE-2363): what runs and for
+    // how long; Ctrl+B moves a running command here, /bg stop <id> stops one.
+    let background = engine.running_background_tasks();
+    if let Some(first) = background.first() {
+        let command: String = first.command.chars().take(32).collect();
+        let more = match background.len() {
+            1 => String::new(),
+            n => format!(" +{}", n - 1),
+        };
+        spans.push(Span::styled(
+            format!(
+                " · ⧗ {} {command} {}{more} (/bg stop {})",
+                first.id,
+                crate::engine::format_seconds(first.seconds),
+                first.id
+            ),
+            theme::accent(),
+        ));
+    }
+
     // Right-aligned scroll indicator (only when not pinned)
     if !engine.pinned_to_bottom {
         let indicator = format!(" ↑ {} lines", engine.scroll_offset);

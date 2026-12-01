@@ -49,6 +49,7 @@ tools = [
     ("shell_set_env", "shell", "shell_tool.rs", ""),
     ("shell_cd", "shell", "shell_tool.rs", ""),
     ("shell_status", "shell", "shell_tool.rs", ""),
+    ("background_task", "shell", "shell_tool.rs", ""),
     ("git_status", "git", "git_tool.rs", ""),
     ("git_diff", "git", "git_tool.rs", ""),
     ("git_log", "git", "git_tool.rs", ""),
@@ -136,6 +137,7 @@ Sources: `crates/chatty-gpui/src/chatty/views/chat_input/slash.rs`,
 | `/paste [n]` | Print the full text of an elided long paste | — | Yes |
 | `/now <text>` | Cancel the running turn and send `<text>` next | — | Yes |
 | `/unqueue` | Take back the message queued last | — | Yes |
+| `/bg [list]`, `/bg stop <id>` | List the agent's background shell commands, or stop one (its process group is killed); `Ctrl+B` moves a running command there (AGE-2363) | — | Yes |
 | `/export [path]` | Export the conversation as ATIF; default path is `<config dir>/chatty/exports/<conversation-id>.atif.json` | — | Yes |
 | `/model [query]` | Switch / list models | — | Yes |
 | `/tools [name]` | Open tool picker or toggle by name | — | Yes |
@@ -781,6 +783,7 @@ All entity-to-entity communication uses `EventEmitter` + `cx.subscribe()` (see [
 | | `WorkingDirChanged` | `Option<PathBuf>` | `ChatInputState` | `ChattyApp` |
 | `ChatViewEvent` | `FeedbackChanged` | `history_index`, `feedback` | `ChatView` | `ChattyApp` |
 | | `RegenerateMessage` | `history_index` | `ChatView` | `ChattyApp` |
+| | `MoveToBackground` / `StopBackgroundTask` | — / task id | `ChatView` | `ChattyApp` (background shell commands) |
 | `ArtifactViewEvent` | `Closed` | — | `ArtifactView` | `ChatView` |
 | | `PresentationChanged` | — | `ArtifactView` | `ChatView` |
 | | `BrowserControlChanged` | `taken`, `url` | `ArtifactView` | `ChatView` (activity trail) |

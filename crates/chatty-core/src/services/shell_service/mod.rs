@@ -55,6 +55,9 @@ pub struct ShellOutput {
     /// carries whatever output was captured before the kill, followed by a
     /// note saying so, rather than being discarded.
     pub timed_out: bool,
+    /// The user moved the command to the background while it ran: the task
+    /// it now runs as (AGE-2363). `stdout` says so.
+    pub background_task: Option<String>,
 }
 
 /// Upper bound on the per-call `timeout_seconds` a model can request via
@@ -635,6 +638,14 @@ pub struct ShellSession {
     /// Refuse to start a shell outside the sandbox (`sandbox_required`)
     /// instead of falling back to the host.
     sandbox_required: bool,
+    /// The agent's command in flight, parked here while it runs so the user
+    /// can move it to the background ([`Self::detach_foreground`], AGE-2363).
+    foreground: std::sync::Mutex<Option<(ShellProcess, String)>>,
+    /// The task the last command moved to the background became, for the
+    /// command's own result.
+    detached: std::sync::Mutex<Option<String>>,
+    /// Commands running in the background (AGE-2363).
+    background: background::BackgroundTasks,
     /// Tests: run this instead of (sandboxed) `/bin/bash`, given the session
     /// directory (another bash version in a container).
     #[cfg(test)]
@@ -677,6 +688,9 @@ impl ShellSession {
             load_login_profile: AtomicBool::new(true),
             home_override: None,
             sandbox_required: false,
+            foreground: std::sync::Mutex::new(None),
+            detached: std::sync::Mutex::new(None),
+            background: background::BackgroundTasks::default(),
             #[cfg(test)]
             test_shell: None,
             #[cfg(test)]
@@ -885,6 +899,13 @@ impl ShellSession {
     /// shell that still exits before its first prompt is replaced, once, by
     /// an unsandboxed one.
     async fn ensure_started(&self, process: &mut Option<ShellProcess>) -> Result<()> {
+        self.start_in(process, true).await
+    }
+
+    /// [`Self::ensure_started`] for `process`, which is the persistent
+    /// shell when `publish` (a view and the status line see it), or a
+    /// background task's own shell when not.
+    async fn start_in(&self, process: &mut Option<ShellProcess>, publish: bool) -> Result<()> {
         if let Some(proc) = process.as_ref() {
             match proc.tap.lock().exited {
                 None => return Ok(()), // Still running
@@ -896,7 +917,9 @@ impl ShellSession {
                 }
             }
             *process = None;
-            self.set_live(None);
+            if publish {
+                self.set_live(None);
+            }
         }
 
         info!(workspace = ?self.workspace_dir, "Spawning persistent shell session");
@@ -944,7 +967,9 @@ impl ShellSession {
                         announce_unsandboxed(reason);
                     }
                     info!(pid = ?proc.terminal.pid(), sandboxed = proc.is_sandboxed, "Shell session started");
-                    self.set_live(Some(&proc));
+                    if publish {
+                        self.set_live(Some(&proc));
+                    }
                     *process = Some(proc);
                     return Ok(());
                 }
@@ -1475,45 +1500,28 @@ impl ShellSession {
         drop(_waiting);
         // SAFETY: still Some, or just restarted by ensure_started()
         let proc = process.as_mut().unwrap();
+        let tap = Arc::clone(&proc.tap);
+        let command_file = self.send_command(proc, command, true)?;
 
-        let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
-        let command_file = proc.dir.path().join(format!("cmd-{id}"));
-        write_private(&command_file, format!("{command}\n").as_bytes())?;
-        let column = {
-            let mut state = proc.tap.lock();
-            state.command = Some(AgentCommand {
-                id: id.clone(),
-                command: command.to_string(),
-                capturing: false,
-                done: None,
-            });
-            state.prompt_width
-        };
-
-        {
-            let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
-            if history.len() == AGENT_HISTORY {
-                history.pop_front();
-            }
-            history.push_back((id.clone(), command.to_string()));
-        }
-
-        // Type one short line that sources the command file through
-        // [`RUNNER`]; the command itself never goes through readline.
-        let line = format!(" . \"$__chatty_r\" {id} {column}\r");
-        if let Err(e) = proc.terminal.write(line.as_bytes()) {
-            let _ = std::fs::remove_file(&command_file);
-            return Err(anyhow!("Failed to write to the shell's terminal: {}", e));
-        }
-
+        // While the command runs, its shell waits in `foreground`, where the
+        // user can move it to the background (AGE-2363); it is back in its
+        // slot when the wait ends, however it ends.
+        let mut parked = Parked::new(&mut process, &self.foreground, command);
         let deadline = Instant::now() + Duration::from_secs(effective_timeout_seconds as u64);
-        let finished = proc
-            .tap
+        let foreground = &self.foreground;
+        let ended = tap
             .wait_for(deadline, |state| {
+                // Under the slot's lock, so a move to the background either
+                // takes the shell before the command ends or not at all.
+                let mut slot = foreground.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    return Some(Ended::Detached);
+                }
                 if let Some((output, exit_code)) =
                     state.command.as_mut().and_then(|c| c.done.take())
                 {
-                    return Some((output, exit_code, false));
+                    let (proc, _) = slot.take().expect("checked above");
+                    return Some(Ended::Done(output, exit_code, false, proc));
                 }
                 let exit_code = state.exited?;
                 // `exit N`: the shell is gone; what it printed since the
@@ -1524,9 +1532,42 @@ impl ShellSession {
                 } else {
                     String::new()
                 };
-                Some((output, exit_code, true))
+                let (proc, _) = slot.take().expect("checked above");
+                Some(Ended::Done(output, exit_code, true, proc))
             })
             .await;
+        let finished = match ended {
+            Some(Ended::Done(output, exit_code, shell_exited, proc)) => {
+                parked.put_back(proc);
+                Some((output, exit_code, shell_exited))
+            }
+            // The deadline passed: unless the user moved it away just then,
+            // the command timed out.
+            None if parked.reclaim() => None,
+            Some(Ended::Detached) | None => {
+                drop(parked);
+                let task = self
+                    .detached
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .unwrap_or_default();
+                return Ok(ShellOutput {
+                    stdout: format!(
+                        "[shell_execute: the user moved this command to the background as task \
+                         {task}; it keeps running. Its result arrives as a message when it \
+                         ends; use background_task to read its output, wait for it or stop it. \
+                         The next shell_execute starts a new shell: the working directory and \
+                         exported variables are back to their defaults.]"
+                    ),
+                    exit_code: -1,
+                    truncated: false,
+                    timed_out: false,
+                    background_task: Some(task),
+                });
+            }
+        };
+        drop(parked);
         let _ = std::fs::remove_file(&command_file);
         // Said at the end of the result, like the timeout note.
         let restart_note = restarted.then_some(
@@ -1537,7 +1578,9 @@ impl ShellSession {
 
         match finished {
             Some((mut output, exit_code, shell_exited)) => {
-                proc.tap.lock().command = None;
+                if let Some(proc) = process.as_ref() {
+                    proc.tap.lock().command = None;
+                }
                 if shell_exited {
                     // An interactive bash says `exit` as it leaves; the old
                     // non-interactive shell did not.
@@ -1564,6 +1607,7 @@ impl ShellSession {
                     exit_code,
                     truncated,
                     timed_out: false,
+                    background_task: None,
                 })
             }
             None => {
@@ -1577,7 +1621,7 @@ impl ShellSession {
                     "Shell command timed out, killing session"
                 );
                 let mut output = {
-                    let mut state = proc.tap.lock();
+                    let mut state = tap.lock();
                     let capturing = state.command.as_ref().is_some_and(|c| c.capturing);
                     if capturing {
                         state.scanner.text_mut().take()
@@ -1614,9 +1658,178 @@ impl ShellSession {
                     exit_code: -1,
                     truncated,
                     timed_out: true,
+                    background_task: None,
                 })
             }
         }
+    }
+
+    /// Send `command` to `proc`'s shell, which is at an empty prompt: write
+    /// it to a private file and type the one short line that sources it
+    /// through [`RUNNER`]. The command never goes through readline. Its
+    /// file, for the caller to remove once the command ended. `record`
+    /// keeps it in [`Self::agent_commands`] (the persistent shell's, for a
+    /// view).
+    fn send_command(
+        &self,
+        proc: &ShellProcess,
+        command: &str,
+        record: bool,
+    ) -> Result<std::path::PathBuf> {
+        let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+        let command_file = proc.dir.path().join(format!("cmd-{id}"));
+        write_private(&command_file, format!("{command}\n").as_bytes())?;
+        let column = {
+            let mut state = proc.tap.lock();
+            state.command = Some(AgentCommand {
+                id: id.clone(),
+                command: command.to_string(),
+                capturing: false,
+                done: None,
+            });
+            state.prompt_width
+        };
+
+        if record {
+            let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+            if history.len() == AGENT_HISTORY {
+                history.pop_front();
+            }
+            history.push_back((id.clone(), command.to_string()));
+        }
+
+        let line = format!(" . \"$__chatty_r\" {id} {column}\r");
+        if let Err(e) = proc.terminal.write(line.as_bytes()) {
+            let _ = std::fs::remove_file(&command_file);
+            return Err(anyhow!("Failed to write to the shell's terminal: {}", e));
+        }
+        Ok(command_file)
+    }
+
+    // ── Background tasks (AGE-2363) ─────────────────────────────────────────
+
+    /// Turn background tasks on for this session: the receiver hears when
+    /// one starts, is stopped or ends (with the note for the agent). Only an
+    /// owner that delivers those notes to the conversation calls this — the
+    /// interactive frontends; without it `shell_execute` keeps its
+    /// `background` flag off. A second call replaces the first's channel.
+    pub fn enable_background(&self) -> tokio::sync::mpsc::UnboundedReceiver<BackgroundEvent> {
+        self.background.enable()
+    }
+
+    /// Whether a command can run in the background here: someone listens
+    /// for its end.
+    pub fn background_available(&self) -> bool {
+        self.background.available()
+    }
+
+    /// Run `command` in the background: in a shell of its own, started the
+    /// way the persistent one is (same sandbox, secrets and login profile),
+    /// in the workspace directory. Returns once the command was sent.
+    ///
+    /// `approved_sandboxed`: the command was approved for a sandboxed shell
+    /// (the persistent one was sandboxed when it was asked). The new shell
+    /// can still end up outside the sandbox — a sandboxed shell that dies
+    /// before its first prompt falls back to the host — and then the command
+    /// is not run: that approval does not cover the host.
+    pub async fn start_background(
+        &self,
+        command: &str,
+        approved_sandboxed: bool,
+    ) -> Result<TaskInfo> {
+        if !self.background.available() {
+            return Err(anyhow!("background tasks are not available in this run"));
+        }
+        self.background.check_room()?;
+        let mut slot = None;
+        self.start_in(&mut slot, false).await?;
+        let proc = slot.ok_or_else(|| anyhow!("the background shell did not start"))?;
+        if approved_sandboxed && !proc.is_sandboxed {
+            let refused = anyhow!(
+                "the background shell started outside the sandbox ({}), but the command was \
+                 approved to run sandboxed; it was not run. Run it in the foreground instead.",
+                proc.unsandboxed_reason
+                    .as_deref()
+                    .unwrap_or("the sandbox is not available")
+            );
+            proc.kill();
+            return Err(refused);
+        }
+        self.send_command(&proc, command, false)?;
+        Ok(self.background.adopt(proc, command))
+    }
+
+    /// The agent's command running in the foreground now, if one is and it
+    /// could be moved to the background.
+    pub fn foreground_command(&self) -> Option<String> {
+        if !self.background.available() {
+            return None;
+        }
+        self.foreground
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, command)| command.clone())
+    }
+
+    /// Move the agent's running foreground command to the background (the
+    /// user's Ctrl+B, a desktop button, "send now"): the persistent shell
+    /// running it becomes a task, the command's tool call returns at once
+    /// with the task id, and the next command starts a new shell. `None`
+    /// when no agent command runs, background tasks are off, or
+    /// [`MAX_RUNNING_TASKS`] already run.
+    pub fn detach_foreground(&self) -> Option<TaskInfo> {
+        if !self.background.available() || self.background.check_room().is_err() {
+            return None;
+        }
+        let (proc, command, id) = {
+            // The task's id is recorded before the slot's lock is let go:
+            // the waiting command reads both under it. Nothing else is
+            // locked meanwhile (the waiting command holds the shell's tap
+            // while it asks for this lock).
+            let mut slot = self.foreground.lock().unwrap_or_else(|e| e.into_inner());
+            let (proc, command) = slot.take()?;
+            let id = self.background.next_id();
+            *self.detached.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
+            (proc, command, id)
+        };
+        let tap = Arc::clone(&proc.tap);
+        let task = self.background.adopt_as(id, proc, &command);
+        self.set_live(None);
+        // Wake the waiting command.
+        tap.update(|_| {});
+        Some(task)
+    }
+
+    /// Tests: cap background tasks' output files at `bytes`.
+    #[cfg(test)]
+    pub(crate) fn set_background_log_cap(&self, bytes: u64) {
+        self.background.set_log_cap(bytes);
+    }
+
+    /// Every background task of this session, oldest first.
+    pub fn background_tasks(&self) -> Vec<TaskInfo> {
+        self.background.list()
+    }
+
+    /// Stop a background task: its shell's process group is killed.
+    pub fn stop_background(&self, id: &str, by: StopBy) -> Result<TaskInfo> {
+        self.background.stop(id, by)
+    }
+
+    /// Wait up to `seconds` (capped at [`MAX_SHELL_CALL_TIMEOUT_SECONDS`])
+    /// for a background task to end.
+    pub async fn wait_background(&self, id: &str, seconds: u32) -> Result<TaskInfo> {
+        let seconds = seconds.min(MAX_SHELL_CALL_TIMEOUT_SECONDS);
+        self.background
+            .wait(id, Duration::from_secs(seconds as u64))
+            .await
+    }
+
+    /// Up to [`READ_CAP_BYTES`] of a background task's output, from
+    /// `offset`, or its last bytes.
+    pub fn background_output(&self, id: &str, offset: Option<u64>) -> Result<TaskOutput> {
+        self.background.output(id, offset)
     }
 
     /// Set an environment variable in the shell session.
@@ -1727,6 +1940,7 @@ impl ShellSession {
 
     /// Shut down the shell session, killing the bash process.
     pub async fn shutdown(&self) {
+        self.background.stop_all();
         let mut process = self.process.lock().await;
         if let Some(proc) = process.take() {
             debug!("Shutting down shell session");
@@ -1744,6 +1958,16 @@ impl ShellSession {
 
 impl Drop for ShellSession {
     fn drop(&mut self) {
+        // The conversation is gone: so are its background tasks (AGE-2363).
+        self.background.stop_all();
+        if let Some((proc, _)) = self
+            .foreground
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            proc.kill();
+        }
         // Best-effort synchronous cleanup
         if let Ok(mut process) = self.process.try_lock()
             && let Some(proc) = process.take()
@@ -1753,6 +1977,65 @@ impl Drop for ShellSession {
             // still hold one.
             proc.kill();
         }
+    }
+}
+
+/// How the wait for an agent command ended.
+enum Ended {
+    /// Its end mark (or the shell's exit): output, exit code, whether the
+    /// shell exited, and the shell, out of the foreground slot.
+    Done(String, i32, bool, ShellProcess),
+    /// The user moved it to the background.
+    Detached,
+}
+
+/// The persistent shell, parked in [`ShellSession::foreground`] while an
+/// agent command runs (AGE-2363). Back in its slot when the wait ends —
+/// also when the wait is dropped (a cancelled turn) — unless the user moved
+/// it to the background meanwhile.
+struct Parked<'a> {
+    slot: &'a mut Option<ShellProcess>,
+    foreground: &'a std::sync::Mutex<Option<(ShellProcess, String)>>,
+}
+
+impl<'a> Parked<'a> {
+    fn new(
+        slot: &'a mut Option<ShellProcess>,
+        foreground: &'a std::sync::Mutex<Option<(ShellProcess, String)>>,
+        command: &str,
+    ) -> Self {
+        if let Some(proc) = slot.take() {
+            *foreground.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((proc, command.to_string()));
+        }
+        Self { slot, foreground }
+    }
+
+    fn put_back(&mut self, proc: ShellProcess) {
+        *self.slot = Some(proc);
+    }
+
+    /// Back from the foreground slot; `false` when it is not there (moved
+    /// to the background).
+    fn reclaim(&mut self) -> bool {
+        match self
+            .foreground
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            Some((proc, _)) => {
+                *self.slot = Some(proc);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Drop for Parked<'_> {
+    fn drop(&mut self) {
+        self.reclaim();
     }
 }
 
@@ -2029,7 +2312,14 @@ fn shell_escape(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+mod background;
 #[cfg(test)]
 mod tests;
 mod worktree_git;
+
+pub use background::{
+    BACKGROUND_NOTE_PREFIX, BackgroundEvent, MAX_RUNNING_TASKS, NOTE_TAIL_BYTES,
+    OUTPUT_FILE_CAP_BYTES, OVERFLOW_TAIL_BYTES, READ_CAP_BYTES, StopBy, TaskInfo, TaskOutput,
+    TaskStatus,
+};
 pub(crate) use worktree_git::plain_repo_host_code;
