@@ -1379,15 +1379,20 @@ fn is_user_text_message(message: &Message) -> bool {
 /// only what lies between them is taken. The cut is made after the last tool
 /// result: an assistant tool-call message with no result behind it (a run cut
 /// off at its turn limit) would be an orphan the OpenAI-compatible endpoints
-/// reject, and the text entry that follows closes the turn either way.
+/// reject, and the text entry that follows closes the turn either way. A
+/// user message the turn took in after a tool round (AGE-2329), which
+/// directly follows that round's results, is kept with them.
 fn turn_tool_messages(messages: Vec<Message>) -> Vec<Message> {
     let start = messages
         .iter()
         .position(|m| matches!(m, Message::Assistant(_)))
         .unwrap_or(messages.len());
-    let end = messages
-        .iter()
-        .rposition(is_tool_result_message)
+    let steered = |i: usize| {
+        i > 0 && is_user_text_message(&messages[i]) && is_tool_result_message(&messages[i - 1])
+    };
+    let end = (0..messages.len())
+        .rev()
+        .find(|&i| is_tool_result_message(&messages[i]) || steered(i))
         .map(|i| i + 1)
         .unwrap_or(start)
         .max(start);
@@ -2337,6 +2342,51 @@ mod tests {
         let history: Vec<Message> = messages(&entries).into_iter().cloned().collect();
         assert!(history.iter().any(crate::services::is_tool_call_message));
         assert!(history.iter().any(is_tool_result_message));
+    }
+
+    /// A message the user sent mid-turn (AGE-2329) follows its round's
+    /// results in rig's record, as a user message; it is persisted there,
+    /// also when the turn's last call made no tool call, while a feedback
+    /// message after an assistant turn is still left out.
+    #[test]
+    fn a_steered_message_is_persisted_after_its_round() {
+        let mut entries = vec![entry(Message::user("read both"), None)];
+        finalize(
+            &mut entries,
+            Some(vec![
+                Message::user("read both"),
+                tool_call("call-1", None),
+                tool_result("call-1"),
+                Message::user("only the first one"),
+                Message::assistant("Read the first."),
+            ]),
+        );
+        let shape: Vec<&str> = messages(&entries)
+            .iter()
+            .map(|m| match m {
+                Message::User { .. } if is_tool_result_message(m) => "result",
+                Message::User { .. } => "user",
+                Message::Assistant(_) if crate::services::is_tool_call_message(m) => "call",
+                Message::Assistant(_) => "text",
+                Message::System { .. } => "system",
+            })
+            .collect();
+        assert_eq!(shape, ["user", "call", "result", "user", "text"]);
+        assert_pairs_intact(&entries);
+
+        let mut entries = vec![entry(Message::user("read both"), None)];
+        finalize(
+            &mut entries,
+            Some(vec![
+                Message::user("read both"),
+                tool_call("call-1", None),
+                tool_result("call-1"),
+                Message::assistant(""),
+                Message::user("you said nothing"),
+                Message::assistant("Read the first."),
+            ]),
+        );
+        assert_eq!(entries.len(), 4, "user, call, result, text");
     }
 
     /// Both frontends finalize a streamed turn through `finalize_turn`, not

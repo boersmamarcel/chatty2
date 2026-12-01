@@ -79,7 +79,7 @@ use crate::services::turn_budget::TurnBudget;
 use crate::services::{
     AgentTaskController, AgentTaskSnapshot, RecoveryAction, StreamError, StreamErrorKind,
     StreamSurface, decide_recovery, exchange_count, extract_user_text, install_progress_channel,
-    kept_failed_turn_note, run_stream_loop, stream_prompt,
+    kept_failed_turn_note, run_stream_loop, stream_prompt_steered,
 };
 use crate::settings::models::execution_settings::ExecutionSettingsModel;
 use crate::settings::models::models_store::ModelConfig;
@@ -102,7 +102,7 @@ pub use hosted::{
     AnswerOutcome, AttachOutcome, BrokerRequest, FrameSink, HostedFrame, HostedSession,
     InputAnswer, InputOutcome, PendingInput, connector_settings_url,
 };
-pub use mailbox::{Arrival, Decision, Mailbox, Queued, QueuedId, Refusal, TurnEnd};
+pub use mailbox::{Arrival, Decision, Mailbox, Queued, QueuedId, Refusal, SteerInbox, TurnEnd};
 pub use transport as turn_transport;
 
 /// Everything a session needs from settings, by value. Loading is the
@@ -159,6 +159,11 @@ pub struct TurnInput {
     /// Hand the turn straight to a named agent instead of asking the model
     /// (`/agent <name> <prompt>`, AGE-744).
     pub delegation: Option<Delegation>,
+    /// Where the owner's mailbox offers the messages the user sends while
+    /// this turn runs (AGE-2329). The turn takes them in at its next step
+    /// when the settings' `mid_turn_messages` is on and it asks a model;
+    /// otherwise, or with `None`, they wait for the turn to end.
+    pub steer: Option<SteerInbox>,
 }
 
 impl TurnInput {
@@ -171,6 +176,7 @@ impl TurnInput {
             kind: TurnKind::Human,
             turn_budget: None,
             delegation: None,
+            steer: None,
         }
     }
 
@@ -199,6 +205,7 @@ impl TurnInput {
             kind: TurnKind::Regenerate,
             turn_budget: None,
             delegation: None,
+            steer: None,
         }
     }
 }
@@ -606,7 +613,14 @@ impl AgentSession {
             kind,
             turn_budget,
             delegation,
+            steer,
         } = input;
+        let steer = steer
+            .filter(|_| delegation.is_none() && self.config.execution_settings.mid_turn_messages)
+            .map(|inbox| crate::services::steer::Steer {
+                inbox,
+                all_at_once: self.config.execution_settings.steer_all_at_once,
+            });
 
         // Snapshot BEFORE committing the new message: `stream_prompt` appends
         // `contents` after the history it is given, with no de-duplication
@@ -695,6 +709,7 @@ impl AgentSession {
             cancel_flag,
             progress_slot: conversation.invoke_agent_progress_slot(),
             delegation,
+            steer,
             turn_budget: turn_budget.unwrap_or_else(|| TurnBudget::new(max_agent_turns)),
             policy: TurnPolicy {
                 surface: self.config.surface,
@@ -1188,6 +1203,7 @@ struct PreparedTurn {
     policy: TurnPolicy,
     turn_budget: TurnBudget,
     delegation: Option<Delegation>,
+    steer: Option<crate::services::steer::Steer>,
 }
 
 impl PreparedTurn {
@@ -1208,7 +1224,7 @@ impl PreparedTurn {
                 },
             )),
             None => {
-                stream_prompt(
+                stream_prompt_steered(
                     &self.agent,
                     self.history,
                     self.contents,
@@ -1216,6 +1232,7 @@ impl PreparedTurn {
                     Some(self.resolution_rx),
                     Some(self.clarification_rx),
                     self.turn_budget,
+                    self.steer,
                 )
                 .await
             }
@@ -1355,5 +1372,7 @@ mod failed_turn_history;
 mod image_refusal;
 #[cfg(test)]
 mod spec_budget;
+#[cfg(test)]
+mod steer_turn;
 #[cfg(test)]
 mod tests;

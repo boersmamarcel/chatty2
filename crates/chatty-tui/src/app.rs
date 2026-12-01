@@ -615,7 +615,40 @@ fn handle_key_event(
         }
     }
 
+    // Ctrl+X then Enter sends after the running turn only (AGE-2329); any
+    // other key in between drops the chord.
+    let after_turn_only = std::mem::take(&mut input_state.after_turn_chord);
     match key.code {
+        KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            input_state.after_turn_chord = true;
+            KeyAction::None
+        }
+        // Esc while a turn runs: interrupt it, keep what it did, and send
+        // what is queued right away (AGE-2329).
+        KeyCode::Esc if engine.is_streaming => {
+            engine.send_queued_now();
+            KeyAction::None
+        }
+        // Up on an empty input takes the queued messages back for editing.
+        KeyCode::Up
+            if key.modifiers.is_empty() && input_state.is_empty() && engine.queued_count() > 0 =>
+        {
+            if let Some(text) = engine.take_back_queued() {
+                input_state.set_input_text(&text);
+            }
+            KeyAction::None
+        }
+        // Ctrl+Enter while a turn runs: send now — the typed message instead
+        // of the turn (as `/now`), or with nothing typed, what is queued.
+        KeyCode::Enter if key.modifiers.contains(KeyModifiers::CONTROL) && engine.is_streaming => {
+            if input_state.is_empty() {
+                engine.send_queued_now();
+            } else {
+                let text = input_state.take_input();
+                engine.interrupt(text);
+            }
+            KeyAction::None
+        }
         // Ctrl+C: stop stream or quit
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             if engine.is_streaming {
@@ -684,11 +717,16 @@ fn handle_key_event(
                     let text = input_state.take_input();
                     engine.send_message(text);
                 } else if engine.try_handle_command(&text).is_none() {
-                    // A message typed mid-turn waits in the mailbox and runs
-                    // once the turn ends (AGE-482). Other slash commands
-                    // stay in the input until then, as before.
+                    // A message typed mid-turn waits in the mailbox (AGE-482)
+                    // and reaches the agent at its next step (AGE-2329), or
+                    // after the turn when sent with Ctrl+X Enter. Other slash
+                    // commands stay in the input until then, as before.
                     let text = input_state.take_input();
-                    engine.send_message(text);
+                    if after_turn_only {
+                        engine.send_after_turn(text);
+                    } else {
+                        engine.send_message(text);
+                    }
                 }
             }
             KeyAction::None

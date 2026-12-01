@@ -282,6 +282,19 @@ pub struct ExecutionSettingsModel {
     /// snapshots stay byte-for-byte what they were.
     #[serde(default, skip_serializing_if = "is_false")]
     pub terminal_access: bool,
+    /// Deliver a message the user sends while the agent works at the
+    /// agent's next step, after the tool call running then (AGE-2329). On
+    /// by default; off, every such message waits for the turn to end (the
+    /// "after this turn only" choice). Only interactive turns that ask a
+    /// model take messages in; headless and hosted runs always wait.
+    /// Skipped when on, like `ask_user_enabled`.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub mid_turn_messages: bool,
+    /// With [`mid_turn_messages`](Self::mid_turn_messages): deliver every
+    /// waiting message at the next step, instead of one per model call.
+    /// Skipped when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub steer_all_at_once: bool,
     /// Where a relative output path goes, inside the workspace (AGE-1747):
     /// `compile_typst`'s `output_path`, `create_chart`'s `save_path`, and
     /// the `path` of `write_docx`, `write_excel` and `write_pptx` (and
@@ -434,7 +447,9 @@ impl Default for ExecutionSettingsModel {
             ask_user_enabled: true,
             plan_enabled: false, // Opt-in: a todo list on every message wastes calls
             terminal_access: false, // Opt-in: the terminal may show secrets
-            output_root: None,   // Outputs go where the tool call says
+            mid_turn_messages: true,
+            steer_all_at_once: false,
+            output_root: None, // Outputs go where the tool call says
         }
     }
 }

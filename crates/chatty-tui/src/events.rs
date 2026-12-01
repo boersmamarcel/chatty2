@@ -67,6 +67,8 @@ pub enum AppEvent {
     /// rig's record of the turn's messages, persisted behind the final text
     /// when the stream completes (AGE-247).
     TurnMessages(Vec<rig_core::completion::Message>),
+    /// A message the user sent mid-turn reached the model (AGE-2329).
+    SteerDelivered(String),
     StreamCompleted,
     StreamCancelled,
     StreamError(StreamError),
@@ -165,6 +167,7 @@ impl std::fmt::Debug for AppEvent {
                 .debug_tuple("TurnMessages")
                 .field(&messages.len())
                 .finish(),
+            Self::SteerDelivered(text) => f.debug_tuple("SteerDelivered").field(text).finish(),
             Self::StreamCompleted => write!(f, "StreamCompleted"),
             Self::StreamCancelled => write!(f, "StreamCancelled"),
             Self::StreamError(s) => f.debug_tuple("StreamError").field(s).finish(),
@@ -246,6 +249,7 @@ impl From<chatty_core::session::SessionEvent> for AppEvent {
             SessionEvent::TokenUsage(usage) => AppEvent::TokenUsage(usage),
             SessionEvent::PluginUsage(usage) => AppEvent::PluginUsage(usage),
             SessionEvent::TurnMessages(messages) => AppEvent::TurnMessages(messages),
+            SessionEvent::SteerDelivered(text) => AppEvent::SteerDelivered(text),
             SessionEvent::Delegation(progress) => AppEvent::Delegation(progress),
             SessionEvent::SwarmEvent(event) => AppEvent::SwarmEvent(event),
             SessionEvent::Error(error) => AppEvent::StreamError(error),

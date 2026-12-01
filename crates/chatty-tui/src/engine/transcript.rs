@@ -61,6 +61,19 @@ impl Transcript {
             .push(DisplayMessage::with_text(MessageRole::User, text));
     }
 
+    /// A message the user sent mid-turn reached the model (AGE-2329): the
+    /// reply so far closes, the message shows as the user's, and the turn
+    /// goes on in a new row below it. The plan stays: the turn is the same.
+    pub fn steer_delivered(&mut self, text: String) {
+        if let Some(last) = self.streaming_assistant_mut() {
+            last.fold_settled_tools();
+            last.is_streaming = false;
+        }
+        self.messages
+            .push(DisplayMessage::with_text(MessageRole::User, text));
+        self.start_assistant();
+    }
+
     /// Open the streaming assistant row a turn writes into.
     pub fn start_assistant(&mut self) {
         self.messages

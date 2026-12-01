@@ -94,6 +94,7 @@ fn describe(event: &StreamManagerEvent) -> String {
         StreamManagerEvent::TurnProgress { turn, tokens, .. } => {
             format!("TurnProgress(turn={turn}, tokens={tokens})")
         }
+        StreamManagerEvent::SteerDelivered { text, .. } => format!("SteerDelivered({text:?})"),
         StreamManagerEvent::SwarmTreeChanged { trace, .. } => {
             format!("SwarmTreeChanged(nodes={})", trace.tree().len())
         }

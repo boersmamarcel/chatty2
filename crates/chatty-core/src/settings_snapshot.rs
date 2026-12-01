@@ -459,6 +459,8 @@ mod tests {
                 ask_user_enabled: true,
                 plan_enabled: false,
                 terminal_access: false,
+                mid_turn_messages: true,
+                steer_all_at_once: false,
                 output_root: None,
             },
             extensions: {

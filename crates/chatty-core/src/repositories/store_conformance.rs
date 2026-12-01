@@ -445,6 +445,8 @@ mod tests {
                 ask_user_enabled: false,
                 plan_enabled: false,
                 terminal_access: true,
+                mid_turn_messages: false,
+                steer_all_at_once: true,
                 output_root: Some("outputs".into()),
             },
         )

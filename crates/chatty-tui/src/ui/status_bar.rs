@@ -135,10 +135,12 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, engine: &ChatEngine) {
         }
         let queued = engine.queued_count();
         if queued > 0 {
-            spans.push(Span::styled(
-                format!(" · {queued} queued"),
-                theme::warning(),
-            ));
+            // Pending for the agent's next step (AGE-2329), or for the turn.
+            let label = match engine.steering_count() {
+                0 => format!(" · {queued} queued"),
+                _ => format!(" · {queued} queued, sent after the next tool call"),
+            };
+            spans.push(Span::styled(label, theme::warning()));
         }
     } else {
         spans.push(Span::styled("● ready", theme::success()));

@@ -100,6 +100,11 @@ pub enum SessionEvent {
         #[schemars(with = "Vec<serde_json::Value>")]
         Vec<Message>,
     ),
+    /// A message the user sent while the turn ran reached the model at
+    /// this point of the turn, as a user message (AGE-2329). The owner
+    /// shows it here and takes it out of its mailbox
+    /// ([`Mailbox::take_landed`](super::Mailbox::take_landed)).
+    SteerDelivered(String),
     /// Progress from a sub-agent the turn invoked — or, as
     /// [`InvokeAgentProgress::Heartbeat`] in a delegated worker's turn
     /// (`AgentSession::set_report_liveness`), the turn's own model still

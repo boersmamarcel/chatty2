@@ -145,7 +145,64 @@ impl ChattyApp {
             self.refresh_follow_up(cx);
             return;
         }
-        self.route(&conv_id, Arrival::Message(send), cx);
+        // A running turn that can take it in gets it at its next step
+        // (AGE-2329); attachments and `/agent` wait for the turn to end.
+        let arrival = if self.steering.contains(&conv_id)
+            && self.turn_is_active(&conv_id, cx)
+            && send.attachments.is_empty()
+            && send.delegation.is_none()
+        {
+            let text = std::iter::once(send.message.as_str())
+                .chain(send.context_blocks.iter().map(String::as_str))
+                .chain(send.terminal_context.as_deref())
+                .collect::<Vec<_>>()
+                .join("\n");
+            Arrival::Steer {
+                message: send,
+                text,
+            }
+        } else {
+            Arrival::Message(send)
+        };
+        self.route(&conv_id, arrival, cx);
+    }
+
+    /// A message the user sent mid-turn reached the model (AGE-2329): out
+    /// of the queue, and into the transcript where it landed when the
+    /// conversation is on screen.
+    pub(super) fn steer_delivered(&mut self, conv_id: &str, text: &str, cx: &mut Context<Self>) {
+        let landed = self
+            .mailboxes
+            .get_mut(conv_id)
+            .map(|mailbox| mailbox.take_landed())
+            .unwrap_or_default();
+        let showing = self
+            .chat_view
+            .read(cx)
+            .conversation_id()
+            .is_some_and(|id| id == conv_id);
+        if showing {
+            let shown: Vec<String> = if landed.is_empty() {
+                vec![text.to_string()]
+            } else {
+                landed
+                    .into_iter()
+                    .map(|queued| {
+                        std::iter::once(queued.message.message)
+                            .chain(queued.message.context_blocks)
+                            .chain(queued.message.terminal_context)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .collect()
+            };
+            self.chat_view.update(cx, |view, cx| {
+                for text in shown {
+                    view.steer_delivered(text, cx);
+                }
+            });
+        }
+        self.refresh_queue_view(conv_id, None, cx);
     }
 
     /// "Send now" on a queued message: take it out of the queue and run it
@@ -163,8 +220,11 @@ impl ChattyApp {
         let Some(message) = message else {
             return;
         };
-        self.route(&conv_id, Arrival::Withdraw(id), cx);
-        self.route(&conv_id, Arrival::Interrupt(message), cx);
+        // The running turn may already have taken it in (AGE-2329): then it
+        // was delivered, and sending it again would run it twice.
+        if self.route(&conv_id, Arrival::Withdraw(id), cx) {
+            self.route(&conv_id, Arrival::Interrupt(message), cx);
+        }
     }
 
     /// "Remove" on a queued message.
@@ -206,8 +266,14 @@ impl ChattyApp {
             .unwrap_or(false)
     }
 
-    /// Hand `arrival` to `conv_id`'s mailbox and do what it says.
-    fn route(&mut self, conv_id: &str, arrival: Arrival<QueuedSend>, cx: &mut Context<Self>) {
+    /// Hand `arrival` to `conv_id`'s mailbox and do what it says. Whether it
+    /// withdrew a message.
+    fn route(
+        &mut self,
+        conv_id: &str,
+        arrival: Arrival<QueuedSend>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let active = self.turn_is_active(conv_id, cx);
         let decision = self
             .mailboxes
@@ -215,6 +281,7 @@ impl ChattyApp {
             .or_default()
             .arrive(arrival, active);
         let mut notice = None;
+        let withdrawn = matches!(decision, Decision::Withdrawn(_));
         match decision {
             Decision::Dispatch(next) => {
                 self.send_message_inner(next.message, !next.follow_up, cx);
@@ -227,17 +294,18 @@ impl ChattyApp {
             Decision::Queued { .. } | Decision::Withdrawn(_) | Decision::Nothing => {}
         }
         self.refresh_queue_view(conv_id, notice, cx);
+        withdrawn
     }
 
     /// The transcript shows the active conversation's queue.
-    pub(super) fn queued_items(&self, conv_id: &str) -> Vec<(QueuedId, String)> {
+    pub(super) fn queued_items(&self, conv_id: &str) -> Vec<(QueuedId, String, bool)> {
         self.mailboxes
             .get(conv_id)
             .map(|mailbox| {
                 mailbox
                     .pending()
                     .filter(|q| !q.follow_up)
-                    .map(|q| (q.id, q.message.message.clone()))
+                    .map(|q| (q.id, q.message.message.clone(), mailbox.is_steering(q.id)))
                     .collect()
             })
             .unwrap_or_default()
@@ -320,6 +388,22 @@ impl ChattyApp {
 
         // Clone for the async closure to use
         let resolved_id_for_closure = resolved_id.clone();
+
+        // A local turn that asks a model takes in what the user sends
+        // meanwhile at its next step (AGE-2329); the session checks the
+        // setting too. A hosted turn, a delegation and a new conversation's
+        // first turn keep it queued until they end.
+        let steer_inbox = conv_id_for_task.as_ref().and_then(|id| {
+            let takes_steer = delegation.is_none()
+                && cx.global::<ExecutionSettingsModel>().mid_turn_messages
+                && !cx.global::<ConversationsStore>().is_hosted(id);
+            if !takes_steer {
+                self.steering.remove(id);
+                return None;
+            }
+            self.steering.insert(id.clone());
+            Some(self.mailboxes.entry(id.clone()).or_default().steer_inbox())
+        });
 
         // Create cancellation token for graceful stream shutdown
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -596,6 +680,7 @@ impl ChattyApp {
                             },
                             turn_budget: None,
                             delegation,
+                            steer: steer_inbox,
                         },
                         chat_view,
                         stream_manager,
@@ -806,6 +891,13 @@ impl ChattyApp {
             StreamManagerEvent::TokenUsage { .. } => {
                 // Token usage is handled during stream finalization, not per-chunk
             }
+            StreamManagerEvent::SteerDelivered {
+                conversation_id,
+                text,
+            } => {
+                let (conv_id, text) = (conversation_id.clone(), text.clone());
+                self.steer_delivered(&conv_id, &text, cx);
+            }
             StreamManagerEvent::TurnProgress {
                 conversation_id,
                 turn,
@@ -984,6 +1076,7 @@ impl ChattyApp {
     /// sends to the active conversation, so a queue left behind by a switch
     /// waits until the user sends there again.
     fn drain_mailbox(&mut self, conv_id: &str, status: &StreamStatus, cx: &mut Context<Self>) {
+        self.steering.remove(conv_id);
         if conv_id == "__pending__" || self.active_conversation_id(cx).as_deref() != Some(conv_id) {
             return;
         }

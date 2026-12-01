@@ -158,10 +158,19 @@ pub(super) async fn run_llm_stream(
     };
     debug!(conv_id = %conv_id, "Beginning turn on the session");
     let turn = cx
-        .update_global::<ConversationsStore, _>(|store, _cx| {
+        .update_global::<ConversationsStore, _>(|store, cx| {
             let (session, hosted) = store
                 .turn_targets(&conv_id)
                 .ok_or_else(|| anyhow::anyhow!("Conversation not found for the turn"))?;
+            // Whether the turn takes in messages sent meanwhile is read when
+            // it starts (AGE-2329), like the composer's own check; the rest
+            // of the session's settings stay the ones its tools were built
+            // with.
+            let settings = cx.global::<crate::settings::models::ExecutionSettingsModel>();
+            let mut config = session.config().clone();
+            config.execution_settings.mid_turn_messages = settings.mid_turn_messages;
+            config.execution_settings.steer_all_at_once = settings.steer_all_at_once;
+            session.set_config(config);
             // The one line that differs for a conversation running online:
             // who opens the stream. The sink below, the `apply` into the local
             // conversation and the finalize are the same either way, because

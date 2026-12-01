@@ -294,6 +294,9 @@ opt-in (`false`) for security.
 | `embedding_model` | `Option<String>` | `null` | e.g. `text-embedding-3-small` |
 | `tool_loading` | `ToolLoading` | `"all"` | How tools are offered to the model. JSON: `all` (every allowed tool on every request) or `dynamic` (a small core, plus groups the model loads with `load_tools`). Omitted from the file while `all`. CLI override: `chatty-tui --tool-loading` |
 | `ask_user_enabled` | `bool` | `true` | Offer the `ask_user` tool (ADR-0011 C7). Omitted from the file while `true`. CLI override: `chatty-tui --disable ask-user` (unattended runs, so a stray call fails fast instead of blocking) |
+| `plan_enabled` | `bool` | `false` | Offer the todo-plan tools (`write_todos`, `verify_completion`) to the unprofiled main agent (AGE-2324); a leader keeps them through its profile. Omitted from the file while `false`. CLI: `chatty-tui --enable plan` |
+| `mid_turn_messages` | `bool` | `true` | A message sent while a local turn runs reaches the model at the turn's next step, after the tool call running then (AGE-2329); `false` makes every such message wait for the turn to end. Headless and hosted runs always wait. Omitted from the file while `true` |
+| `steer_all_at_once` | `bool` | `false` | With `mid_turn_messages`: hand every waiting message over at the next step instead of one per model call (AGE-2329). Omitted from the file while `false` |
 | `terminal_access` | `bool` | `false` | Offer the read-only `terminal_read` tool over the user's tmux panes (AGE-577); registered only while a tmux server has panes. Omitted from the file while `false`. CLI: `chatty-tui --enable terminal` |
 | `output_root` | `Option<PathBuf>` | `null` | Folder that file-producing tools (`compile_typst`, `create_chart`, `write_docx`, `write_excel`, `write_pptx`, `edit_excel` output) write relative paths under; inside the workspace. Hosted workers set `outputs/` (AGE-1747). Omitted from the file while unset |
 
@@ -761,6 +764,7 @@ All entity-to-entity communication uses `EventEmitter` + `cx.subscribe()` (see [
 | | `TokenUsage` | `conversation_id`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` | `StreamManager` | `ChattyApp` |
 | | `TurnProgress` | `conversation_id`, `turn`, `tokens` | `StreamManager` | `ChattyApp` → `ChatInputState` (live turn/token/elapsed indicator) |
 | | `SwarmTreeChanged` | `conversation_id`, `trace` | `StreamManager` | `ChattyApp` → `ChatView` (swarm tree under each delegation row, TB-4); `RunningAgentsModel` (every conversation, TB-6) |
+| | `SteerDelivered` | `conversation_id`, `text` | `StreamManager` | `ChattyApp` (takes it out of the mailbox) → `ChatView` (user message where it landed, AGE-2329) |
 | | `StreamEnded` | `conversation_id`, `status`, `token_usage`, `trace_json`, … | `StreamManager` | `ChattyApp` (finalization); `RunningAgentsModel` (drops the conversation's live agents) |
 | `RunningAgentsEvent` | `CountsChanged` | — | `RunningAgentsModel` | `ChattyApp` (redraws the footer's running-agents chip, TB-6) |
 | `SidebarEvent` | `NewChat` | — | `SidebarView` | `ChattyApp` |

@@ -1055,6 +1055,7 @@ fn describe(event: &SessionEvent) -> String {
     match event {
         SessionEvent::TurnStarted => "TurnStarted".to_string(),
         SessionEvent::Text(text) => format!("Text({text:?})"),
+        SessionEvent::SteerDelivered(text) => format!("SteerDelivered({text:?})"),
         SessionEvent::ToolCallStarted { id, name } => {
             format!("ToolCallStarted(id={id:?}, {name:?})")
         }

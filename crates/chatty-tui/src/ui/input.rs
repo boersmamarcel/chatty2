@@ -39,6 +39,9 @@ pub struct InputState {
     /// Index of the highlighted item in the `@` mention picker.
     at_menu_selected: usize,
     at_menu_scroll_offset: usize,
+    /// Ctrl+X was the last key: the next Enter sends after the running
+    /// turn only, never into it (AGE-2329).
+    pub after_turn_chord: bool,
 }
 
 impl InputState {
@@ -62,6 +65,7 @@ impl InputState {
             at_menu_reload: None,
             at_menu_selected: 0,
             at_menu_scroll_offset: 0,
+            after_turn_chord: false,
         }
     }
 
