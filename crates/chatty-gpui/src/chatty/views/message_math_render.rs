@@ -54,8 +54,8 @@ impl RenderOnce for MarkdownContent {
         // Links in model output open only http(s)/mailto (AGE-1262).
         let content = super::safe_links::neuter_unsafe_links(&self.content).into_owned();
         // gpui-component draws a table cell on one line, cut off with "…",
-        // so a table with long text could not be read. Such a table is drawn
-        // as a grid whose cells wrap; the rest of the text stays markdown.
+        // so a table with long text could not be read. Tables are drawn as a
+        // grid whose cells wrap; the rest of the text stays markdown.
         if let Some(parts) = split_wrapping_tables(&content) {
             let message_index = self.message_index;
             return div()
@@ -80,9 +80,6 @@ impl RenderOnce for MarkdownContent {
     }
 }
 
-/// A cell longer than this (in characters) does not fit one line of a chat.
-const LONG_CELL_CHARS: usize = 40;
-
 /// A run of message text, or a table drawn by [`render_wrapping_table`].
 #[derive(Debug, PartialEq, Eq)]
 enum ContentPart {
@@ -98,9 +95,9 @@ fn is_separator_row(line: &str) -> bool {
         && text.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
 }
 
-/// Split `content` around its tables with a long cell, leaving every other
-/// table, and everything in a code fence, in the markdown parts. `None` when
-/// there is no such table, so the common message is parsed as before.
+/// Split `content` around its tables, leaving the text between them, and
+/// everything in a code fence, in the markdown parts. `None` when there is no
+/// table, so the common message is parsed as before.
 ///
 /// A table with a link or an image in it stays markdown: its cells would
 /// show the link's source otherwise.
@@ -129,14 +126,8 @@ fn split_wrapping_tables(content: &str) -> Option<Vec<ContentPart>> {
                 .take_while(|row| row.trim_start().starts_with('|'))
                 .count();
             let block = &lines[i..end];
-            let long = block
-                .iter()
-                .enumerate()
-                .filter(|(n, _)| *n != 1)
-                .flat_map(|(_, row)| row.split('|'))
-                .any(|cell| cell.trim().chars().count() > LONG_CELL_CHARS);
             let linked = block.iter().any(|row| row.contains("]("));
-            if long && !linked {
+            if !linked {
                 found = true;
                 if !markdown.trim().is_empty() {
                     parts.push(ContentPart::Markdown(std::mem::take(&mut markdown)));
@@ -789,12 +780,13 @@ fn split_cells<'a>(line: &[Piece<'a>]) -> Vec<Vec<Piece<'a>>> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Emphasis, LineKind, line_prefix, parse_emphasis, word_ranges};
 
     #[test]
     fn a_table_with_a_long_cell_is_split_out_of_the_markdown() {
         let long = "x".repeat(60);
         let content = format!("Intro\n\n| a | b |\n| --- | --- |\n| 1 | {long} |\n\nAfter\n");
-        let parts = super::split_wrapping_tables(&content).expect("a long cell");
+        let parts = super::split_wrapping_tables(&content).expect("a table");
         assert_eq!(parts.len(), 3);
         assert_eq!(parts[0], super::ContentPart::Markdown("Intro\n\n".into()));
         assert_eq!(
@@ -809,9 +801,11 @@ mod tests {
     }
 
     #[test]
-    fn a_table_of_short_cells_stays_markdown() {
+    fn a_table_of_short_cells_is_split_out_too() {
         let content = "| a | b |\n| --- | --- |\n| 1 | 2 |\n";
-        assert!(super::split_wrapping_tables(content).is_none());
+        let parts = super::split_wrapping_tables(content).expect("a table");
+        assert_eq!(parts.len(), 1);
+        assert!(matches!(parts[0], super::ContentPart::Table(_)));
         assert!(super::split_wrapping_tables("no table here").is_none());
     }
 
@@ -825,16 +819,29 @@ mod tests {
     }
 
     #[test]
-    fn a_long_cell_in_the_header_counts_and_two_tables_split_separately() {
-        let long = "z".repeat(50);
-        let content = format!("| {long} |\n| --- |\n| 1 |\n\ntext\n\n| s |\n| --- |\n| t |\n");
-        let parts = super::split_wrapping_tables(&content).expect("a long header");
+    fn two_tables_with_text_between_split_separately() {
+        let content = "| a |\n| --- |\n| 1 |\n\ntext\n\n| s |\n| --- |\n| t |\n";
+        let parts = super::split_wrapping_tables(content).expect("two tables");
+        assert_eq!(parts.len(), 3);
         assert!(matches!(parts[0], super::ContentPart::Table(_)));
-        // The short second table is left in the markdown part after it.
-        assert!(matches!(&parts[1], super::ContentPart::Markdown(text) if text.contains("| s |")));
-        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1], super::ContentPart::Markdown("\ntext\n\n".into()));
+        assert!(matches!(parts[2], super::ContentPart::Table(_)));
     }
-    use super::{Emphasis, LineKind, line_prefix, parse_emphasis, word_ranges};
+
+    #[test]
+    fn many_medium_columns_wrap_too() {
+        // No cell is long, the row is: gpui-component cut each one off.
+        let row = (0..6)
+            .map(|n| format!("column {n} text"))
+            .collect::<Vec<_>>();
+        let content = format!(
+            "| {} |\n|{}|\n| {} |\n",
+            row.join(" | "),
+            " --- |".repeat(6),
+            row.join(" | ")
+        );
+        assert!(super::split_wrapping_tables(&content).is_some());
+    }
 
     #[test]
     fn words_keep_the_spaces_after_them() {
