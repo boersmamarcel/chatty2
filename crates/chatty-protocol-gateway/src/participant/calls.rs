@@ -636,6 +636,12 @@ struct Stoppable {
 #[derive(Default)]
 struct Stop {
     reaped: Option<oneshot::Sender<()>>,
+    /// The caller's own task is being cancelled, so this call's result
+    /// reaches no run of the caller: the caller's messages stay waiting
+    /// rather than ride on it (AGE-2227). They go on the caller's next
+    /// `invoke_agent` result, or are dropped with a row when the caller
+    /// ends.
+    caller_cancelled: bool,
 }
 
 /// Take the entries running any of `task_ids` off `stops`.
@@ -669,7 +675,10 @@ async fn stop_subtree(
             .map(|entry| {
                 let (tx, rx) = oneshot::channel();
                 debug!(node = %entry.node, under = %node, "Stopping a run under a cancelled one");
-                let _ = entry.stop.send(Stop { reaped: Some(tx) });
+                let _ = entry.stop.send(Stop {
+                    reaped: Some(tx),
+                    caller_cancelled: true,
+                });
                 rx
             })
             .collect();
@@ -1267,7 +1276,10 @@ impl BrokerCalls {
         for level in levels {
             for entry in take_stops(&self.stops, level) {
                 debug!(node = %entry.node, "Stopping a run whose caller's task was cancelled");
-                let _ = entry.stop.send(Stop::default());
+                let _ = entry.stop.send(Stop {
+                    reaped: None,
+                    caller_cancelled: true,
+                });
             }
         }
     }
@@ -2395,6 +2407,7 @@ impl BrokerCalls {
                 stoppable(&stops, &caller, &agent, running.participant(), running.task_id());
             yield Ok(CallEvent::Progress(WireProgress::Admitted(running.participant().to_string())));
             let mut stopped_by_user = false;
+            let mut caller_cancelled = false;
             let mut cut_off = false;
             let mut reaped = None;
             let reporting = reports_to.map(|(to, chain)| Reporting {
@@ -2438,6 +2451,7 @@ impl BrokerCalls {
                     Ok(stop) = &mut stopped => {
                         stopped_by_user = true;
                         reaped = stop.reaped;
+                        caller_cancelled = stop.caller_cancelled;
                         break;
                     }
                     update = running.updates.recv() => match update {
@@ -2561,7 +2575,9 @@ impl BrokerCalls {
                     response,
                     error: Some(CANCELLED_BY_USER.to_string()),
                     metadata: None,
-                    messages: messages(),
+                    // Taken here, they would be lost with a result no run
+                    // of the caller reads, with no row (AGE-2227).
+                    messages: if caller_cancelled { Vec::new() } else { messages() },
                     cancelled_by_user: true,
                     handle: None,
                     behind_by: None,
