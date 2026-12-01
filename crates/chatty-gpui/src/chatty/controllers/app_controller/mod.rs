@@ -476,6 +476,9 @@ pub struct ChattyApp {
     /// run one turn at a time once it ends (AGE-482).
     mailboxes:
         std::collections::HashMap<String, chatty_core::session::Mailbox<message_ops::QueuedSend>>,
+    /// Conversations whose running turn takes a message in at its next
+    /// step (AGE-2329); a message sent to any other waits for the turn.
+    steering: std::collections::HashSet<String>,
     /// Every live agent across conversations, for the footer chip and its
     /// panel (TB-6, AGE-748).
     pub running_agents: Entity<crate::chatty::views::running_agents::RunningAgentsModel>,
@@ -530,6 +533,7 @@ impl ChattyApp {
             _mcp_notifier: mcp_notifier,
             active_invoke_agent_ids: std::collections::HashSet::new(),
             mailboxes: std::collections::HashMap::new(),
+            steering: std::collections::HashSet::new(),
             hive_sync: hive_sync_ops::HiveSyncState::with_notify_memory(),
             hive_push: hive_push_ops::HivePushState::default(),
         };

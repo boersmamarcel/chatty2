@@ -284,6 +284,11 @@ pub enum StreamManagerEvent {
         conversation_id: String,
         trace: Arc<SwarmTrace>,
     },
+    /// A message the user sent mid-turn reached the model (AGE-2329).
+    SteerDelivered {
+        conversation_id: String,
+        text: String,
+    },
     StreamEnded {
         conversation_id: String,
         /// Epoch of the stream that ended. Subscribers must ignore an event
@@ -762,6 +767,8 @@ impl StreamManager {
                 // Persisted by the conversation model (AGE-247); the UI
                 // renders tool activity from the trace.
             }
+            // Arrives as `SessionEvent::SteerDelivered` (AGE-2329).
+            StreamChunk::SteerDelivered(_) => {}
             StreamChunk::Done => {
                 // Don't finalize yet — caller should call finalize_stream()
             }
@@ -881,6 +888,14 @@ impl StreamManager {
             | SessionEvent::PluginUsage(_) => {}
             // The swarm's batches (TB-1), folded by `fold_swarm` above.
             SessionEvent::SwarmEvent(_) => {}
+            // The reply so far goes to the bubble before the message.
+            SessionEvent::SteerDelivered(text) => {
+                self.flush_text(conv_id, conv_id, cx);
+                cx.emit(StreamManagerEvent::SteerDelivered {
+                    conversation_id: conv_id.to_string(),
+                    text,
+                });
+            }
             SessionEvent::Error(error) => self.handle_chunk(conv_id, StreamChunk::Error(error), cx),
             // A cancelled turn still ends; `stop_stream` already reported a
             // user-pressed Stop, and a flag-only cancel ends as completed.

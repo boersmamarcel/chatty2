@@ -1158,6 +1158,7 @@ mod tests {
             StreamChunk::PluginUsage { .. } => "PluginUsage",
             StreamChunk::TurnUsage(_) => "TokenUsage",
             StreamChunk::TurnMessages(_) => "TurnMessages",
+            StreamChunk::SteerDelivered(_) => "SteerDelivered",
             StreamChunk::Done => "Done",
             StreamChunk::Error(_) => "Error",
         }

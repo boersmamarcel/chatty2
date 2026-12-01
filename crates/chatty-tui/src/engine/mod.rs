@@ -458,6 +458,10 @@ pub struct ChatEngine {
     /// the loop's own follow-ups (AGE-242 / D3) — sent one turn at a time
     /// once the in-flight turn ends (AGE-482).
     mailbox: Mailbox<QueuedSend>,
+    /// Whether the turn in flight takes a message in at its next step
+    /// (AGE-2329): a local turn that asks a model, with the settings'
+    /// `mid_turn_messages` on. Otherwise a message waits for the turn.
+    steering: bool,
     /// How the turn in flight ended, when it ended by `Cancelled` or `Error`.
     /// Those are always followed by the turn's `TurnEnded`, and only that one
     /// tells the mailbox the turn is over: one `TurnEnd` per turn, so a
@@ -921,6 +925,7 @@ impl ChatEngine {
             pending_restore_text: None,
             swarm_trace: chatty_core::services::swarm_trace::SwarmTrace::new(),
             mailbox: Mailbox::new(),
+            steering: false,
             ended_as: None,
             total_input_tokens: 0,
             total_output_tokens: 0,
@@ -1213,12 +1218,83 @@ impl ChatEngine {
     /// Send a message and start streaming the response — or, while a turn
     /// is streaming, queue it in the mailbox to run once that turn ends
     /// (AGE-482).
+    ///
+    /// A message sent while a turn that can take it runs is delivered at
+    /// that turn's next step, after the tool call running then (AGE-2329);
+    /// if the turn ends first it runs on its own, in the order sent.
     pub fn send_message(&mut self, message: String) {
+        let arrival = if self.is_streaming && self.steering {
+            Arrival::Steer {
+                text: self.pastes.expand(&message),
+                message: QueuedSend::message(message.clone()),
+            }
+        } else {
+            Arrival::Message(QueuedSend::message(message.clone()))
+        };
+        let decision = self.mailbox.arrive(arrival, self.is_streaming);
+        self.act_on(decision, &message);
+    }
+
+    /// Send `message` after the running turn only, never into it (Ctrl+X
+    /// Enter, AGE-2329).
+    pub fn send_after_turn(&mut self, message: String) {
         let decision = self.mailbox.arrive(
             Arrival::Message(QueuedSend::message(message.clone())),
             self.is_streaming,
         );
         self.act_on(decision, &message);
+    }
+
+    /// Interrupt the running turn, keeping what it did, and send what is
+    /// queued right away (Esc, and Ctrl+Enter on an empty input; AGE-2329).
+    pub fn send_queued_now(&mut self) {
+        let decision = self.mailbox.arrive(Arrival::Flush, self.is_streaming);
+        match decision {
+            Decision::Cancel => {
+                let what = if self.mailbox.is_empty() {
+                    "Interrupting the turn.".to_string()
+                } else {
+                    format!(
+                        "Interrupting the turn; sending {} queued now.",
+                        self.mailbox.len()
+                    )
+                };
+                self.add_system_message(what);
+                self.cancel_turn();
+            }
+            other => self.act_on(other, ""),
+        }
+    }
+
+    /// Take every queued message that has not reached the agent back for
+    /// editing (Up on an empty input, AGE-2329): their texts, oldest first,
+    /// one per paragraph. `None` when nothing could be taken back.
+    pub fn take_back_queued(&mut self) -> Option<String> {
+        let waiting: Vec<_> = self
+            .mailbox
+            .pending()
+            .filter(|q| !q.follow_up)
+            .map(|q| (q.id, q.message.message.clone()))
+            .collect();
+        let mut texts = Vec::new();
+        for (id, text) in waiting {
+            if let Decision::Withdrawn(_) = self
+                .mailbox
+                .arrive(Arrival::Withdraw(id), self.is_streaming)
+            {
+                texts.push(text);
+            }
+        }
+        (!texts.is_empty()).then(|| texts.join("\n\n"))
+    }
+
+    /// How many queued messages wait for the running turn's next step
+    /// rather than for the turn to end.
+    pub fn steering_count(&self) -> usize {
+        self.mailbox
+            .pending()
+            .filter(|q| self.mailbox.is_steering(q.id))
+            .count()
     }
 
     /// `/agent <name> <prompt>`: a turn of the active conversation handed to
@@ -1253,14 +1329,18 @@ impl ChatEngine {
             self.add_system_message("Nothing is queued.".to_string());
             return;
         };
-        if let Decision::Withdrawn(_) = self
+        match self
             .mailbox
             .arrive(Arrival::Withdraw(id), self.is_streaming)
         {
-            self.add_system_message(format!(
+            Decision::Withdrawn(_) => self.add_system_message(format!(
                 "Took back the last queued message ({} left).",
                 self.mailbox.len()
-            ));
+            )),
+            Decision::Refused(refusal) => {
+                self.add_system_message(format!("Cannot take it back: {refusal}."))
+            }
+            _ => {}
         }
     }
 
@@ -1272,8 +1352,13 @@ impl ChatEngine {
     fn act_on(&mut self, decision: Decision<QueuedSend>, text: &str) {
         match decision {
             Decision::Dispatch(next) => self.send_message_inner(next.message, !next.follow_up),
-            Decision::Queued { position, .. } => {
-                self.add_system_message(format!("Queued #{position}: {text}"));
+            Decision::Queued { id, position } => {
+                let when = if self.mailbox.is_steering(id) {
+                    " (will be sent after the next tool call)"
+                } else {
+                    ""
+                };
+                self.add_system_message(format!("Queued #{position}: {text}{when}"));
             }
             Decision::Cancel => {
                 self.add_system_message(format!("Interrupting the turn; next: {text}"));
@@ -1393,6 +1478,15 @@ impl ChatEngine {
         // expand.
         let expanded = self.pastes.expand(&message);
         let mut input = TurnInput::text(expanded.clone());
+        // A local turn that asks a model takes in what the user sends
+        // meanwhile at its next step (AGE-2329); the session also checks
+        // the setting. A cloud turn and a delegation queue it.
+        self.steering = delegation.is_none()
+            && self.hosted.is_none()
+            && self.execution_settings.mid_turn_messages;
+        if self.steering {
+            input.steer = Some(self.mailbox.steer_inbox());
+        }
         // A small text file the typed text `@`-mentions goes along as its
         // own `<file_context>` part, as in the desktop app (AGE-2192).
         if kind == TurnKind::Human && delegation.is_none() {
@@ -1531,6 +1625,18 @@ impl ChatEngine {
             AppEvent::TurnMessages(messages) => {
                 self.session.set_turn_messages(messages);
                 EngineAction::None
+            }
+            // A message sent mid-turn reached the model (AGE-2329): it
+            // shows where it landed, and leaves the queue.
+            AppEvent::SteerDelivered(text) => {
+                let landed = self.mailbox.take_landed();
+                if landed.is_empty() {
+                    self.transcript.steer_delivered(text);
+                }
+                for queued in landed {
+                    self.transcript.steer_delivered(queued.message.message);
+                }
+                EngineAction::Redraw
             }
             AppEvent::StreamCompleted => {
                 let end = self.ended_as.take().unwrap_or(TurnEnd::Completed);
@@ -1960,6 +2066,7 @@ impl ChatEngine {
 
     fn reset_stream_state(&mut self) {
         self.is_streaming = false;
+        self.steering = false;
         self.current_turn = None;
         self.turn_started_at = None;
         self.pending_approval = None;
@@ -2312,6 +2419,79 @@ mod tests {
         assert_eq!(engine.queued_count(), 0);
         assert_eq!(user_texts(&engine), ["first", "second"]);
         assert!(engine.is_streaming, "the queued message's turn is running");
+    }
+
+    /// AGE-2329: a message sent mid-turn is offered to the running turn,
+    /// shows where the turn took it in, and leaves the queue; from then on
+    /// it cannot be taken back.
+    #[tokio::test]
+    async fn a_message_sent_mid_turn_lands_where_the_turn_took_it_in() {
+        let (mut engine, _event_rx) = test_engine().await;
+        let input = engine
+            .prepare_send(QueuedSend::message("first".to_string()), true)
+            .expect("engine is ready and idle");
+        let inbox = input.steer.clone().expect("a local turn takes messages in");
+
+        engine.send_message("second".to_string());
+        assert_eq!(engine.steering_count(), 1);
+        let last = engine.transcript.messages.last().unwrap();
+        assert!(
+            last.text()
+                .contains("Queued #1: second (will be sent after the next tool call)"),
+            "{:?}",
+            last.text()
+        );
+
+        // The turn takes it in at its next step.
+        assert_eq!(inbox.claim(false), ["second"]);
+        engine.handle_event(AppEvent::TextChunk("Working on it.".to_string()));
+        engine.handle_event(AppEvent::SteerDelivered("second".to_string()));
+        assert_eq!(engine.queued_count(), 0);
+        let rows: Vec<(String, String)> = engine
+            .transcript
+            .messages
+            .iter()
+            .filter(|m| !matches!(m.role, MessageRole::System))
+            .map(|m| (format!("{:?}", m.role), m.text()))
+            .collect();
+        let n = rows.len();
+        assert_eq!(
+            rows[n - 3..],
+            [
+                ("Assistant".to_string(), "Working on it.".to_string()),
+                ("User".to_string(), "second".to_string()),
+                ("Assistant".to_string(), String::new()),
+            ],
+            "{rows:?}"
+        );
+        assert!(engine.transcript.messages.last().unwrap().is_streaming);
+        assert_eq!(engine.take_back_queued(), None, "nothing left to take back");
+    }
+
+    /// AGE-2329: Ctrl+X Enter sends after the turn only; Up takes the queue
+    /// back for editing; with the setting off nothing is offered.
+    #[tokio::test]
+    async fn after_turn_sends_and_taking_the_queue_back() {
+        let (mut engine, _event_rx) = test_engine().await;
+        let _ = engine
+            .prepare_send(QueuedSend::message("first".to_string()), true)
+            .unwrap();
+        engine.send_after_turn("later".to_string());
+        engine.send_message("steer".to_string());
+        assert_eq!(engine.queued_count(), 2);
+        assert_eq!(engine.steering_count(), 1);
+        assert_eq!(engine.take_back_queued().as_deref(), Some("later\n\nsteer"));
+        assert_eq!(engine.queued_count(), 0);
+
+        let (mut engine, _event_rx) = test_engine().await;
+        engine.execution_settings.mid_turn_messages = false;
+        let input = engine
+            .prepare_send(QueuedSend::message("first".to_string()), true)
+            .unwrap();
+        assert!(input.steer.is_none());
+        engine.send_message("second".to_string());
+        assert_eq!(engine.steering_count(), 0);
+        assert_eq!(engine.queued_count(), 1);
     }
 
     /// AGE-482: Stop keeps the queue; the turn's cancelled end fires nothing.

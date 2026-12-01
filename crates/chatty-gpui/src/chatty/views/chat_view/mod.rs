@@ -241,7 +241,13 @@ pub struct ChatView {
     session_review_dismissed: bool,
     /// The conversation's mailbox, front first: messages sent while a reply
     /// was streaming, shown as the next turns below the transcript (AGE-482).
-    queued_messages: Vec<(chatty_core::session::QueuedId, String)>,
+    /// The flag marks a message the running reply takes in at its next
+    /// step, after the tool call running now (AGE-2329).
+    queued_messages: Vec<(chatty_core::session::QueuedId, String, bool)>,
+    /// The activity of the turn's replies before a message the user sent
+    /// mid-turn (AGE-2329): the turn's trace is these items, then the
+    /// streaming reply's own.
+    steered_trace_items: Vec<crate::chatty::views::message_types::TraceItem>,
     /// Why the last send was refused (the queue is full), shown under them.
     queue_notice: Option<String>,
     /// Files a cloud run produced, by the history index of the turn they hang
@@ -746,6 +752,7 @@ impl ChatView {
             stream_started_at: None,
             session_review_dismissed: false,
             queued_messages: Vec::new(),
+            steered_trace_items: Vec::new(),
             queue_notice: None,
             cloud_outputs: Default::default(),
             follow_up: None,
@@ -1090,9 +1097,32 @@ impl ChatView {
         self.activate_sticky_scroll();
     }
 
+    /// A message the user sent mid-turn reached the model (AGE-2329): the
+    /// reply so far settles, the message shows as the user's, and the turn
+    /// goes on in a new reply below it. The settled reply's activity stays
+    /// part of the turn's trace.
+    pub fn steer_delivered(&mut self, text: String, cx: &mut Context<Self>) {
+        let items = self
+            .extract_streaming_trace()
+            .map(|trace| trace.items)
+            .unwrap_or_default();
+        let mut kept = std::mem::take(&mut self.steered_trace_items);
+        // The turn goes on: its elapsed time (the persisted trace's
+        // duration, "Worked for …") counts from the turn's start, not from
+        // the message.
+        let started = self.stream_started_at;
+        self.finalize_assistant_message(cx);
+        self.add_user_message(text, Vec::new(), cx);
+        self.start_assistant_message(cx);
+        self.stream_started_at = started;
+        kept.extend(items);
+        self.steered_trace_items = kept;
+    }
+
     /// Start an assistant message (for streaming)
     pub fn start_assistant_message(&mut self, cx: &mut Context<Self>) {
         debug!("Starting assistant message");
+        self.steered_trace_items.clear();
 
         self.messages.push(DisplayMessage {
             role: MessageRole::Assistant,
@@ -1359,6 +1389,19 @@ impl ChatView {
 
     /// Extract the current trace before finalizing (for persistence)
     pub fn extract_current_trace(&mut self) -> Option<SystemTrace> {
+        let trace = self.extract_streaming_trace();
+        if self.steered_trace_items.is_empty() {
+            return trace;
+        }
+        // A turn a mid-turn message split (AGE-2329) keeps one trace.
+        let mut whole = trace.unwrap_or_default();
+        let mut items = self.steered_trace_items.clone();
+        items.append(&mut whole.items);
+        whole.items = items;
+        Some(whole)
+    }
+
+    fn extract_streaming_trace(&mut self) -> Option<SystemTrace> {
         self.stamp_trace_duration();
         // Prefer a trace that actually has items. The continuation bubble
         // below a sub-agent card starts with an empty live_trace and must
@@ -2678,7 +2721,7 @@ impl ChatView {
     /// What the controller knows about this conversation's mailbox (AGE-482).
     pub fn set_queued_messages(
         &mut self,
-        queued: Vec<(chatty_core::session::QueuedId, String)>,
+        queued: Vec<(chatty_core::session::QueuedId, String, bool)>,
         notice: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -2700,19 +2743,18 @@ impl ChatView {
         let caption = cx.theme().muted_foreground;
         let action = cx.theme().primary;
         let danger = cx.theme().danger;
-        let strip = div()
-            .w_full()
-            .px_4()
-            .pb(TURN_GAP)
-            .flex()
-            .flex_col()
-            .gap(TURN_GAP)
-            .children(
-                self.queued_messages
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, (id, text))| {
+        let strip =
+            div()
+                .w_full()
+                .px_4()
+                .pb(TURN_GAP)
+                .flex()
+                .flex_col()
+                .gap(TURN_GAP)
+                .children(self.queued_messages.iter().enumerate().map(
+                    |(ix, (id, text, next_step))| {
                         let id = *id;
+                        let next_step = *next_step;
                         let run = entity.clone();
                         let remove = entity.clone();
                         // The same bubble as a sent user message, with its two
@@ -2759,12 +2801,27 @@ impl ChatView {
                                         });
                                     }),
                             )
-                            .child(div().flex_1().min_w_0().child(text.clone()))
-                    }),
-            )
-            .when_some(self.queue_notice.clone(), |strip, notice| {
-                strip.child(div().text_sm().text_color(danger).child(notice))
-            });
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(text.clone())
+                                    .when(next_step, |body| {
+                                        body.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(caption)
+                                                .child("Will be sent after the next tool call"),
+                                        )
+                                    }),
+                            )
+                    },
+                ))
+                .when_some(self.queue_notice.clone(), |strip, notice| {
+                    strip.child(div().text_sm().text_color(danger).child(notice))
+                });
         Some(strip.into_any_element())
     }
 

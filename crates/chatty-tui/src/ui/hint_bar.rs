@@ -27,7 +27,7 @@ pub fn render_hint_bar(frame: &mut Frame, area: Rect, engine: &ChatEngine) {
     };
     let right_text = if engine.is_streaming {
         format!(
-            "{tool_detail}  ·  Enter queues  ·  /now <text> interrupts  ·  Ctrl+C stop  ·  Ctrl+Q quit"
+            "{tool_detail}  ·  Enter queues  ·  Esc sends now  ·  Ctrl+X Enter after this reply  ·  Ctrl+C stop  ·  Ctrl+Q quit"
         )
     } else {
         format!("{tool_detail}  ·  Ctrl+Q quit")

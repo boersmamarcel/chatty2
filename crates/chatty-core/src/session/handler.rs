@@ -247,6 +247,13 @@ impl SeenRoundTrips {
         self.results.push((id, content));
     }
 
+    /// A user message the turn took in after its last tool round
+    /// (AGE-2329): it follows that round's results.
+    fn steer(&mut self, text: String) {
+        self.flush();
+        self.messages.push(Message::user(text));
+    }
+
     /// Close the current model call: its answered calls and their results.
     fn flush(&mut self) {
         let results = std::mem::take(&mut self.results);
@@ -624,6 +631,10 @@ impl<F: FnMut(SessionEvent)> StreamChunkHandler for SessionStreamHandler<F> {
             StreamChunk::TurnMessages(messages) => {
                 self.turn_messages_seen = true;
                 (self.emit)(SessionEvent::TurnMessages(messages));
+            }
+            StreamChunk::SteerDelivered(text) => {
+                self.seen.steer(text.clone());
+                (self.emit)(SessionEvent::SteerDelivered(text));
             }
             StreamChunk::Done => {
                 if self.final_completion_is_empty() {

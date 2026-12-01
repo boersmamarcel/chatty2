@@ -21,6 +21,7 @@ use crate::services::agent_task_controller::TodoReminder;
 use crate::services::budget_stop::{BUDGET_STOP, StopOnBudgetExhausted, endpoint_refusal};
 use crate::services::cut_off_tool_call::{ArgumentTail, CutOffCalls, MAX_CUT_OFF_RECOVERIES};
 use crate::services::round_limit::RoundLimit;
+use crate::services::steer::{STEER_STOP, Steer, SteerHook};
 use crate::services::stream_processor::{StreamError, StreamErrorKind};
 use crate::services::turn_budget::{TurnBudget, WRAP_UP_TOOL_CALL_STOP};
 use crate::services::worker_start::{StopOnWorkerStartFailure, WORKER_START_STOP};
@@ -99,6 +100,9 @@ pub enum StreamChunk {
     /// holding what its last model call was sending (see
     /// `failed_run_messages`).
     TurnMessages(Vec<Message>),
+    /// A message the user sent while the turn ran, delivered to the model
+    /// at this point of the turn, as a user message (AGE-2329).
+    SteerDelivered(String),
     Done,
     Error(crate::services::stream_processor::StreamError),
 }
@@ -453,13 +457,20 @@ fn start_run(
     rounds: RoundLimit,
     cut_offs: &CutOffCalls,
     todos: &TodoReminder,
+    steer: Option<&SteerHook>,
 ) -> rig_agent::agent::StreamingResult {
     // A delegation whose worker never started ends the run (AGE-822), and
     // so does one that came back with a spent budget (AGE-903). A tool call
     // whose arguments never parsed ends it too, for `stream_prompt` to
     // answer (AGE-983).
-    budget
-        .apply(agent.prompt(prompt).history(history))
+    let runner = budget.apply(agent.prompt(prompt).history(history));
+    // A message the user sends meanwhile lands at the next step (AGE-2329);
+    // a turn without an inbox keeps it queued for after the turn.
+    let runner = match steer {
+        Some(hook) => runner.add_hook(hook.clone()),
+        None => runner,
+    };
+    runner
         .tool_concurrency(concurrency)
         .add_hook(StopOnWorkerStartFailure)
         .add_hook(StopOnBudgetExhausted)
@@ -554,7 +565,7 @@ fn budget_spent_end(
     warn!(error = %err, "Budget spent on a call that asked for a tool; ending the run normally");
     let mut chunks = Vec::new();
     if let Some(messages) = history.get(history_len..).filter(|m| !m.is_empty()) {
-        chunks.push(StreamChunk::TurnMessages(messages.to_vec()));
+        chunks.push(StreamChunk::TurnMessages(split_steered(messages.to_vec())));
     }
     if !text_in_last_call {
         chunks.push(StreamChunk::Text(BUDGET_SPENT_NOTE.to_string()));
@@ -584,7 +595,7 @@ fn worker_start_end(
     let card = reason.strip_prefix(WORKER_START_STOP)?;
     let mut chunks = Vec::new();
     if let Some(messages) = chat_history.get(history_len..).filter(|m| !m.is_empty()) {
-        chunks.push(StreamChunk::TurnMessages(messages.to_vec()));
+        chunks.push(StreamChunk::TurnMessages(split_steered(messages.to_vec())));
     }
     let separator = if text_in_last_call { "\n\n" } else { "" };
     chunks.push(StreamChunk::Text(format!("{separator}{card}")));
@@ -610,12 +621,44 @@ fn budget_stop_end(
     let message = reason.strip_prefix(BUDGET_STOP)?;
     let mut chunks = Vec::new();
     if let Some(messages) = chat_history.get(history_len..).filter(|m| !m.is_empty()) {
-        chunks.push(StreamChunk::TurnMessages(messages.to_vec()));
+        chunks.push(StreamChunk::TurnMessages(split_steered(messages.to_vec())));
     }
     let separator = if text_in_last_call { "\n\n" } else { "" };
     chunks.push(StreamChunk::Text(format!("{separator}{message}")));
     chunks.push(StreamChunk::Done);
     Some(chunks)
+}
+
+/// rig's record with every user message that holds tool results *and*
+/// other content split in two: the results, then the rest. A run restarted
+/// with a steered message as its prompt (AGE-2329) hands back a record in
+/// which rig merged that prompt into the round's tool-result message; kept
+/// merged, the round is no longer a tool round-trip to the readers that
+/// render, export and count turns (`is_tool_result_message`). The wire is
+/// the same either way: OpenAI-compatible requests send the results as
+/// `tool` messages and the text as a user message after them.
+fn split_steered(messages: Vec<Message>) -> Vec<Message> {
+    let mut out = Vec::with_capacity(messages.len());
+    for message in messages {
+        match message {
+            Message::User { content }
+                if content
+                    .iter()
+                    .any(|c| matches!(c, UserContent::ToolResult(_)))
+                    && content
+                        .iter()
+                        .any(|c| !matches!(c, UserContent::ToolResult(_))) =>
+            {
+                let (results, rest): (Vec<_>, Vec<_>) = content
+                    .into_iter()
+                    .partition(|c| matches!(c, UserContent::ToolResult(_)));
+                out.push(Message::User { content: results });
+                out.push(Message::User { content: rest });
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The messages of a run that failed with a provider error (transport, HTTP
@@ -637,7 +680,7 @@ fn failed_run_messages(
     }
     let recorded = recorder.take()?;
     let messages = recorded.get(history_len..).filter(|m| !m.is_empty())?;
-    Some(StreamChunk::TurnMessages(messages.to_vec()))
+    Some(StreamChunk::TurnMessages(split_steered(messages.to_vec())))
 }
 
 /// The text a dropped image is replaced with, so the model knows content
@@ -803,6 +846,35 @@ pub async fn stream_prompt(
     clarification_rx: Option<mpsc::UnboundedReceiver<ClarificationNotification>>,
     turn_budget: TurnBudget,
 ) -> Result<ResponseStream> {
+    stream_prompt_steered(
+        agent,
+        history,
+        contents,
+        approval_rx,
+        resolution_rx,
+        clarification_rx,
+        turn_budget,
+        None,
+    )
+    .await
+}
+
+/// [`stream_prompt`] for a turn that takes in the messages the user sends
+/// while it runs (AGE-2329): `steer`'s inbox is read at each step, and a
+/// message waiting there is sent before the next model call, as a user
+/// message, announced by [`StreamChunk::SteerDelivered`]. `None` is
+/// [`stream_prompt`]: such messages wait for the turn to end.
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_prompt_steered(
+    agent: &AgentClient,
+    history: Vec<Message>,
+    contents: Vec<UserContent>,
+    approval_rx: Option<mpsc::UnboundedReceiver<ApprovalNotification>>,
+    resolution_rx: Option<mpsc::UnboundedReceiver<ApprovalResolution>>,
+    clarification_rx: Option<mpsc::UnboundedReceiver<ClarificationNotification>>,
+    turn_budget: TurnBudget,
+    steer: Option<Steer>,
+) -> Result<ResponseStream> {
     // A model switch mid-conversation (history built for a vision model, now
     // sent to a text-only one) or an image-producing tool result would
     // otherwise reach a model configured as text-only as-is and come back as
@@ -836,6 +908,7 @@ pub async fn stream_prompt(
     let concurrency = tool_concurrency(agent);
     let cut_offs = CutOffCalls::default();
     let todo_reminder = TodoReminder(agent.task_controller());
+    let mut steer_hook = steer.clone().map(SteerHook::new);
     let mut agent_stream = start_run(
         &rig_agent,
         concurrency,
@@ -845,6 +918,7 @@ pub async fn stream_prompt(
         round_limit.clone(),
         &cut_offs,
         &todo_reminder,
+        steer_hook.as_ref(),
     );
 
     // A caller that does not wire a channel is treated the same as one whose
@@ -934,8 +1008,9 @@ pub async fn stream_prompt(
                                     let mut history = sent;
                                     history.push(call);
                                     let budget = turn_budget.continued(calls);
+                                    steer_hook = steer.clone().map(SteerHook::new);
                                     agent_stream =
-                                        start_run(&rig_agent, concurrency, history, result, budget, round_limit.clone(), &cut_offs, &todo_reminder);
+                                        start_run(&rig_agent, concurrency, history, result, budget, round_limit.clone(), &cut_offs, &todo_reminder, steer_hook.as_ref());
                                     continue;
                                 }
                                 cut_unanswered = true;
@@ -964,8 +1039,9 @@ pub async fn stream_prompt(
                                         arguments.clear();
                                         earlier_runs = history.get(history_len..).unwrap_or_default().to_vec();
                                         let budget = turn_budget.continued(calls);
+                                        steer_hook = steer.clone().map(SteerHook::new);
                                         agent_stream =
-                                            start_run(&rig_agent, concurrency, history, prompt, budget, round_limit.clone(), &cut_offs, &todo_reminder);
+                                            start_run(&rig_agent, concurrency, history, prompt, budget, round_limit.clone(), &cut_offs, &todo_reminder, steer_hook.as_ref());
                                         continue;
                                     }
                                     // Not about this request's images: keep
@@ -973,6 +1049,36 @@ pub async fn stream_prompt(
                                     Err(sent) => request_recorder
                                         .record(sent.into_iter().map(std::sync::Arc::new).collect()),
                                 }
+                            }
+                            // A user message is waiting (AGE-2329): the run
+                            // stopped before its next model call, with every
+                            // tool call answered. The turn goes on in a new
+                            // run on the whole history, the message its
+                            // prompt.
+                            if let Err(PromptError::Cancelled { chat_history, reason }) = &result
+                                && reason == STEER_STOP
+                                && let Some(texts) = steer_hook
+                                    .as_ref()
+                                    .map(SteerHook::take_claimed)
+                                    .filter(|texts| !texts.is_empty())
+                            {
+                                let history = split_steered(chat_history.to_vec());
+                                earlier_runs = history.get(history_len..).unwrap_or_default().to_vec();
+                                for text in &texts {
+                                    yield Ok(StreamChunk::SteerDelivered(text.clone()));
+                                }
+                                let prompt = Message::User {
+                                    content: texts.into_iter().map(UserContent::text).collect(),
+                                };
+                                text_in_last_call = false;
+                                last_call_cut_off = false;
+                                said.clear();
+                                arguments.clear();
+                                let budget = turn_budget.continued(calls);
+                                steer_hook = steer.clone().map(SteerHook::new);
+                                agent_stream =
+                                    start_run(&rig_agent, concurrency, history, prompt, budget, round_limit.clone(), &cut_offs, &todo_reminder, steer_hook.as_ref());
+                                continue;
                             }
                             if let Err(e) = &result
                                 && let Some(chunks) = budget_spent_end(e, history_len, text_in_last_call)
@@ -1018,10 +1124,11 @@ pub async fn stream_prompt(
                                 // A continued run's record starts at the
                                 // cut-off call's result: the runs before it
                                 // go first, so the turn is persisted whole.
-                                if let StreamChunk::TurnMessages(messages) = &mut chunk
-                                    && !earlier_runs.is_empty()
-                                {
-                                    messages.splice(0..0, earlier_runs.iter().cloned());
+                                if let StreamChunk::TurnMessages(messages) = &mut chunk {
+                                    if !earlier_runs.is_empty() {
+                                        messages.splice(0..0, earlier_runs.iter().cloned());
+                                    }
+                                    *messages = split_steered(std::mem::take(messages));
                                 }
                                 if let StreamChunk::Error(error) = &mut chunk
                                     && cut_unanswered
@@ -1941,6 +2048,33 @@ mod tests {
             "the model call keeps only its own ~50ms: {}",
             call.duration_ms
         );
+    }
+
+    /// A tool-result message rig merged a steered prompt into (AGE-2329)
+    /// is split back: the results, then the user's text; every other
+    /// message is left as it was.
+    #[test]
+    fn a_merged_steer_is_split_from_its_tool_results() {
+        use rig_core::message::{ToolResultContent, UserContent};
+        let result = UserContent::tool_result(
+            rig_core::message::CallId::from(
+                rig_core::message::ProviderCallId::new("call_0".to_string()).unwrap(),
+            ),
+            rig_core::message::ToolName::new("calculate").unwrap(),
+            vec![ToolResultContent::text("2")],
+        );
+        let merged = Message::User {
+            content: vec![result.clone(), UserContent::text("steer one")],
+        };
+        let split = super::split_steered(vec![
+            Message::user("task"),
+            merged,
+            Message::assistant("done"),
+        ]);
+        assert_eq!(split.len(), 4);
+        assert!(crate::services::is_tool_result_message(&split[1]));
+        assert_eq!(split[2], Message::user("steer one"));
+        assert_eq!(split[0], Message::user("task"));
     }
 
     /// rig 0.46's stream semantics chatty depends on (AGE-1151), against rig's

@@ -114,6 +114,8 @@ pub mod spec_goldens;
 /// implements it) and a task's own dollar budget, `LocalSpendGate` (DP-3).
 pub mod spend_gate;
 pub mod ssrf_guard;
+/// Steering a running turn with a message the user sends meanwhile (AGE-2329).
+pub mod steer;
 /// Scripted stream fixtures for the frontends' characterization tests (AGE-191).
 /// Test-only: enable `chatty-core/test-support` from a dev-dependency.
 #[cfg(any(test, feature = "test-support"))]
@@ -162,7 +164,7 @@ pub use context_shaper::{ContextShaper, ContextShaperSettings, ContextShaperStag
 pub use embedding_service::EmbeddingService;
 pub use error_collector_layer::ErrorCollectorLayer;
 pub use lazy_broker::LazyBroker;
-pub use llm_service::{StreamChunk, stream_prompt};
+pub use llm_service::{StreamChunk, stream_prompt, stream_prompt_steered};
 #[cfg(feature = "math-render")]
 pub use math_renderer_service::MathRendererService;
 pub use mcp_service::McpService;

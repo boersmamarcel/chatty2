@@ -280,6 +280,28 @@ pub fn toggle_terminal_access(cx: &mut App) {
     save_async(settings, cx);
 }
 
+/// Toggle whether a message sent mid-reply reaches the agent at its next
+/// step (AGE-2329), and persist to disk. Read when a turn starts.
+pub fn toggle_mid_turn_messages(cx: &mut App) {
+    let new_enabled = !cx.global::<ExecutionSettingsModel>().mid_turn_messages;
+    info!(new = new_enabled, "Toggling mid-turn messages");
+    cx.global_mut::<ExecutionSettingsModel>().mid_turn_messages = new_enabled;
+    let settings = cx.global::<ExecutionSettingsModel>().clone();
+    cx.refresh_windows();
+    save_async(settings, cx);
+}
+
+/// Toggle handing every waiting mid-turn message over at one step
+/// (AGE-2329), and persist to disk.
+pub fn toggle_steer_all_at_once(cx: &mut App) {
+    let new_enabled = !cx.global::<ExecutionSettingsModel>().steer_all_at_once;
+    info!(new = new_enabled, "Toggling all-at-once mid-turn messages");
+    cx.global_mut::<ExecutionSettingsModel>().steer_all_at_once = new_enabled;
+    let settings = cx.global::<ExecutionSettingsModel>().clone();
+    cx.refresh_windows();
+    save_async(settings, cx);
+}
+
 /// Update the shell timeout in seconds and persist to disk.
 /// Clamps the value to 1–600 seconds.
 pub fn set_timeout_seconds(seconds: u32, cx: &mut App) {

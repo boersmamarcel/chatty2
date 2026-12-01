@@ -292,6 +292,35 @@ pub fn execution_settings_page() -> SettingPage {
                          0 means no limit (stop a response at any time with Stop). \
                          Applies to all agentic interactions, including code execution and MCP tool calls.",
                     ),
+                    SettingItem::new(
+                        "Read messages while working",
+                        SettingField::switch(
+                            |cx: &App| cx.global::<ExecutionSettingsModel>().mid_turn_messages,
+                            |_val: bool, cx: &mut App| {
+                                execution_settings_controller::toggle_mid_turn_messages(cx);
+                            },
+                        )
+                        .default_value(true),
+                    )
+                    .description(
+                        "A message you send while the agent is working reaches it after the \
+                         step it is on, and it carries on with your message in mind. Off, \
+                         your message waits until the whole reply is done.",
+                    ),
+                    SettingItem::new(
+                        "Hand over all waiting messages at once",
+                        SettingField::switch(
+                            |cx: &App| cx.global::<ExecutionSettingsModel>().steer_all_at_once,
+                            |_val: bool, cx: &mut App| {
+                                execution_settings_controller::toggle_steer_all_at_once(cx);
+                            },
+                        )
+                        .default_value(false),
+                    )
+                    .description(
+                        "When several messages wait, give them to the agent together at its \
+                         next step instead of one per step.",
+                    ),
                 ]),
             SettingGroup::new()
                 .title("Execution Limits")
