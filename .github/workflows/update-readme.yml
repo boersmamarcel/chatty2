@@ -50,7 +50,7 @@ jobs:
           echo "author=$SAFE_AUTHOR" >> $GITHUB_OUTPUT
 
       - name: Update user docs with Claude
-        uses: anthropics/claude-code-action@8a29bc6f0ae11a363721054b6739feba6adabe57 # v1
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ steps.meta.outputs.title }}
