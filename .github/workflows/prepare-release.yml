@@ -51,8 +51,29 @@ permissions:
 
 # Serialize release runs — a second merge must wait for the first to finish
 # (cancel-in-progress: false) to avoid partial version bumps or duplicate tags.
+#
+# Only runs that can release share the group. This workflow also starts for
+# every other merged PR (docs PRs, PRs with no release label); their jobs skip,
+# but GitHub keeps one pending run per group, so such a run replaced the
+# pending run of a real release and cancelled it (AGE-2333: #1571 was merged
+# green and never released). A run that cannot release gets a group of its own.
+# KEEP THIS CONDITION IN STEP WITH THE `if:` OF THE `prepare` JOB BELOW.
+# If a later release run replaces an earlier pending one, it still bumps from
+# `main`, so the earlier PR's changes ship in it.
 concurrency:
-  group: prepare-release
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'pull_request' &&
+          github.event.pull_request.merged == true &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          !startsWith(github.event.pull_request.head.ref, 'docs/') &&
+          !contains(github.event.pull_request.labels.*.name, 'documentation') &&
+          (contains(github.event.pull_request.labels.*.name, 'release:patch') ||
+           contains(github.event.pull_request.labels.*.name, 'release:minor') ||
+           contains(github.event.pull_request.labels.*.name, 'release:major') ||
+           contains(github.event.pull_request.labels.*.name, 'cut-release'))))
+        && 'prepare-release'
+        || format('prepare-release-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
