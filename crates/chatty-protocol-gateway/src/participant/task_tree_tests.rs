@@ -562,3 +562,92 @@ async fn stopping_one_branch_leaves_its_siblings_running() {
     assert!(registry.is_registered("research-0"));
     until_result.abort();
 }
+
+/// AGE-2227: a caller's hang-up stops the runs under its callee before the
+/// callee's own connection has closed. The call the callee made ends
+/// "cancelled" then, and what waits for the callee must not ride on that
+/// result, which no run of it reads: it stays waiting and is dropped, with
+/// a row, when the callee ends.
+#[tokio::test]
+async fn a_message_to_a_cancelled_caller_is_dropped_with_it_not_lost() {
+    const TEXT: &str = "still working on it";
+    let data = tempfile::tempdir().unwrap();
+    let edges = EdgeLog::open(data.path()).unwrap();
+    let path = edges.path();
+    let (calls, registry, _log) = broker(
+        &[
+            ("research", Behaviour::StepsThenHang(&[&["coding"]])),
+            ("coding", Behaviour::Hang),
+        ],
+        Some(Arc::new(Mutex::new(edges))),
+    );
+    let rows = || -> Vec<EdgeRow> {
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let stream = calls.call(Peer::Root, invoke("research", Remaining::default()));
+    let polling = tokio::spawn(async move {
+        let mut stream = stream;
+        while stream.next().await.is_some() {}
+    });
+    until_open(&registry, 2).await;
+
+    let mut post = calls.call(
+        Peer::Node("coding-0".to_string()),
+        CallRequest::SendMessage(SendMessageParams {
+            to: "research-0".to_string(),
+            text: TEXT.to_string(),
+            run: None,
+        }),
+    );
+    assert!(
+        matches!(
+            post.next().await,
+            Some(Ok(CallEvent::Result(CallResult::Posted(
+                MessageStatus::Pending { .. }
+            ))))
+        ),
+        "the message waits for research-0"
+    );
+
+    // What `cancel_task` does for a caller that hung up, before the
+    // worker is killed and its socket closes: research-0 is still
+    // connected while its call to coding-0 is stopped and reports its end.
+    let (_, runs) = registry.open_runs_of("research-0").unwrap();
+    calls.stop_now(&registry.begin_cancel("research-0", &runs[0].name));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !rows()
+            .iter()
+            .any(|row| row.kind == EdgeKind::Task && row.outcome == "cancelled")
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("research-0's call to coding-0 ends cancelled");
+    assert!(
+        registry.is_registered("research-0"),
+        "research-0 outlives its stopped call"
+    );
+
+    polling.abort();
+    let _ = polling.await;
+    until_gone(&registry).await;
+    let messages: Vec<_> = rows()
+        .into_iter()
+        .filter(|row| row.kind == EdgeKind::Message)
+        .map(|row| (row.from, row.to, row.bytes, row.outcome))
+        .collect();
+    let row = |outcome: &str| {
+        (
+            "coding-0".to_string(),
+            "research-0".to_string(),
+            TEXT.len() as u64,
+            outcome.to_string(),
+        )
+    };
+    assert_eq!(messages, [row("pending"), row("dropped")]);
+}
