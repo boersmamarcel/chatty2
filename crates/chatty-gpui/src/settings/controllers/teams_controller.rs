@@ -177,6 +177,22 @@ pub fn uninstall_team(leader: String, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// A team picked in the composer's Team chip (AGE-2359): when the settings
+/// declare a roster, which serves exactly what it names, add the team's
+/// leader and members to it, as installing a team does. Without it
+/// `/agent <leader>` is not a name on the roster and falls through to
+/// `local-agent`, which a declared roster does not name either.
+pub fn serve_team(team: &chatty_core::services::team_choices::TeamChoice, cx: &mut App) {
+    let mut roster = cx.global::<ModuleSettingsModel>().virtual_agents.clone();
+    let missing = team.missing_from_roster(&roster, None, dirs::data_dir().as_deref());
+    if missing.is_empty() {
+        return;
+    }
+    info!(team = %team.id, added = ?missing, "Adding a picked team to the declared roster");
+    roster.extend(missing);
+    after_change(roster, cx);
+}
+
 /// Persist what an install or uninstall changed and let the roster see it.
 fn after_change(roster: Vec<String>, cx: &mut App) {
     let extensions = cx.global::<ExtensionsModel>().clone();

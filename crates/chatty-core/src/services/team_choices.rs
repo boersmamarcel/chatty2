@@ -37,6 +37,27 @@ impl TeamChoice {
         1 + self.members.len()
     }
 
+    /// The agents of this team a declared roster does not name yet, and that
+    /// load as a spec: what has to be added for the leader and its members to
+    /// be reachable. A roster that declares nothing serves every exposed spec
+    /// already, so it needs nothing (`declared` empty gives none).
+    pub fn missing_from_roster(
+        &self,
+        declared: &[String],
+        workspace: Option<&Path>,
+        data_dir: Option<&Path>,
+    ) -> Vec<String> {
+        if declared.is_empty() {
+            return Vec::new();
+        }
+        std::iter::once(&self.leader)
+            .chain(self.members.iter())
+            .filter(|name| !declared.contains(name))
+            .filter(|name| load_agent_spec_from(name, workspace, data_dir).is_ok())
+            .cloned()
+            .collect()
+    }
+
     /// The text a message to this team is sent as: the `/agent` command the
     /// desktop already runs.
     pub fn command_for(&self, prompt: &str) -> String {
@@ -202,6 +223,25 @@ mod tests {
         assert_eq!(legal.name, "Legal");
         assert_eq!(legal.members, vec!["legal-reader".to_string()]);
         assert_eq!(choices.len(), PRESETS.len() + 1);
+    }
+
+    #[test]
+    fn a_declared_roster_is_missing_the_teams_agents() {
+        let choices = team_choices(None, None);
+        let video = choices.iter().find(|c| c.id == "video").unwrap();
+        // Nothing declared: the default roster serves every exposed spec.
+        assert!(video.missing_from_roster(&[], None, None).is_empty());
+        // A roster naming other agents lacks all five.
+        let declared = vec!["coding-lead".to_string(), "video-recorder".to_string()];
+        let missing = video.missing_from_roster(&declared, None, None);
+        assert_eq!(missing.first().map(String::as_str), Some("video-lead"));
+        assert!(!missing.contains(&"video-recorder".to_string()));
+        assert_eq!(missing.len(), video.agent_count() - 1);
+        // A roster that names them all lacks none.
+        let all: Vec<String> = std::iter::once(video.leader.clone())
+            .chain(video.members.clone())
+            .collect();
+        assert!(video.missing_from_roster(&all, None, None).is_empty());
     }
 
     #[test]
