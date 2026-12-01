@@ -728,6 +728,25 @@ pub fn fill_film_engine(spec: &mut AgentSpec, data_dir: Option<&Path>) {
     *preamble = preamble.replace(FILM_ENGINE_TOKEN, &command);
 }
 
+/// `spec` with [`TODAY_TOKEN`] and [`FILM_ENGINE_TOKEN`] replaced in its
+/// preamble: the same words [`load_team`] gives a team member, for a spec run
+/// without a team (the desktop's `/agent <leader>`). A spec with neither token
+/// is returned as it is and installs nothing.
+pub fn with_tokens_filled(spec: &AgentSpec, data_dir: Option<&Path>) -> AgentSpec {
+    let has_token = spec
+        .agent
+        .preamble
+        .as_deref()
+        .is_some_and(|text| text.contains(TODAY_TOKEN) || text.contains(FILM_ENGINE_TOKEN));
+    if !has_token {
+        return spec.clone();
+    }
+    let mut filled = spec.clone();
+    fill_today(&mut filled, chrono::Local::now().date_naive());
+    fill_film_engine(&mut filled, data_dir);
+    filled
+}
+
 /// Refuse to start agents whose pinned model cannot run, naming each agent,
 /// its pin, the provider it needs when that is known, and the override that
 /// fixes it (AGE-808), rather than letting each worker fail on its own the
@@ -2657,5 +2676,37 @@ mod tests {
         narrowed.agents.truncate(1);
         narrowed.file.verification = None;
         assert!(narrowed.tool_gap_warnings(&off).is_empty());
+    }
+
+    /// AGE-2359: a spec run on its own, as the desktop's `/agent <member>`
+    /// does, gets the film engine's command and today's date, not the tokens.
+    #[test]
+    fn a_spec_run_without_a_team_has_its_tokens_filled() {
+        let data = tempfile::tempdir().unwrap();
+        let loaded = load_agent_spec_from("motion-designer", None, None).expect("a preset spec");
+        let raw = loaded.spec.agent.preamble.clone().unwrap();
+        assert!(raw.contains(TODAY_TOKEN) || raw.contains(FILM_ENGINE_TOKEN));
+        let filled = with_tokens_filled(&loaded.spec, Some(data.path()));
+        let preamble = filled.agent.preamble.as_deref().unwrap();
+        assert!(!preamble.contains(TODAY_TOKEN), "the date is filled in");
+        assert!(
+            !preamble.contains(FILM_ENGINE_TOKEN),
+            "the engine is filled in"
+        );
+        let script = data
+            .path()
+            .join("chatty")
+            .join("tools")
+            .join("film")
+            .join("chatty-film");
+        assert!(script.is_file(), "the engine was installed for the run");
+    }
+
+    #[test]
+    fn a_spec_without_tokens_is_left_alone_and_installs_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let spec = AgentSpec::named("plain");
+        assert_eq!(with_tokens_filled(&spec, Some(data.path())), spec);
+        assert!(!data.path().join("chatty").exists());
     }
 }

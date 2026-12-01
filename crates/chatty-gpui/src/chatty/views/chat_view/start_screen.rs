@@ -17,7 +17,9 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Sizable};
+use gpui_component::{ActiveTheme, Icon, Sizable};
+
+use crate::assets::CustomIcon;
 use std::path::{Path, PathBuf};
 
 use crate::settings::models::agent_specs::served_names;
@@ -216,6 +218,75 @@ impl ChatView {
             "Ask for a task, and add a workspace when you want project-aware file tools and local capabilities."
         };
 
+        // "Try a team": the teams to start from (AGE-2359). A tile picks the
+        // team in the composer and offers its example prompt.
+        let team_tiles: Vec<AnyElement> = {
+            let data_dir = dirs::data_dir();
+            let choices = chatty_core::services::team_choices::team_choices(
+                workspace_dir.as_deref(),
+                data_dir.as_deref(),
+            );
+            ["video", "deep-research", "deck"]
+                .into_iter()
+                .filter_map(|id| choices.iter().find(|choice| choice.id == id).cloned())
+                .map(|team| {
+                    let state = self.chat_input_state.clone();
+                    let pick = team.clone();
+                    div()
+                        .id(SharedString::from(format!("try-team-{}", team.id)))
+                        .flex_1()
+                        .min_w(px(180.))
+                        .p_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().background)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(cx.theme().secondary))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(match team.id.as_str() {
+                                        "video" => CustomIcon::Clapperboard,
+                                        "deep-research" => CustomIcon::Telescope,
+                                        _ => CustomIcon::Presentation,
+                                    })
+                                    .size_4(),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(team.name.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(team.description.clone()),
+                        )
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |s, cx| {
+                                if let Some(example) = pick.example_prompt.clone()
+                                    && s.input.read(cx).text().len() == 0
+                                {
+                                    s.restore_draft_text(example, cx);
+                                }
+                                s.select_team(Some(pick.clone()), cx);
+                            });
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        };
+
         div().w_full().flex().justify_center().items_center().child(
             div()
                 .w_full()
@@ -290,7 +361,32 @@ impl ChatView {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(ideas.to_string()),
                         ),
-                ),
+                )
+                .when(!team_tiles.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child("Try a team"),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .children(team_tiles),
+                            ),
+                    )
+                }),
         )
         .into_any_element()
     }

@@ -43,7 +43,7 @@ pub use slash::{SlashMenuItem, agent_menu_items, slash_menu_items, slash_menu_it
 
 use gpui::*;
 use gpui_component::input::InputState;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{debug, warn};
 
@@ -54,6 +54,8 @@ use chatty_core::at_mention::{AtFiles, mention_blocks};
 use chatty_core::services::composer_context::{
     BlockKind, ContextBlock, OpenArtifact, display_path, split_composer_context,
 };
+use chatty_core::services::recent_folders::FolderInfo;
+use chatty_core::services::team_choices::TeamChoice;
 use chatty_core::services::terminal::context::{TerminalContext, split_terminal_context};
 use chatty_core::token_budget::counter::TokenCounter;
 use std::collections::HashMap;
@@ -183,6 +185,33 @@ pub struct ChatInputState {
     /// The open artifact × was pressed on: left out until the viewer shows
     /// something else.
     open_artifact_dismissed: Option<OpenArtifact>,
+    /// The team picked in the Team chip; a message is sent to its leader
+    /// (AGE-2359). `None`: one agent, as before.
+    selected_team: Option<TeamChoice>,
+    /// The teams the Team chip lists, read when the composer first draws and
+    /// again when the working folder changes.
+    team_choices: Vec<TeamChoice>,
+    /// The folders the Project chip lists: recent ones, each with its branch.
+    recent_folders: Vec<FolderInfo>,
+    /// The branch of the folder this chat works in, for the chip's label.
+    folder_branch: Option<String>,
+    /// The chip lists need reading again.
+    choices_stale: bool,
+    /// The folder the lists were last read for: the global one may load
+    /// after the first frame.
+    choices_dir: Option<PathBuf>,
+}
+
+/// What the text sent from the composer is, with `team` picked: a message to
+/// the team's leader, as `/agent <leader> <prompt>`. A slash command, or
+/// nothing, goes as typed.
+pub fn message_for_team(team: Option<&TeamChoice>, message: &str) -> String {
+    match team {
+        Some(team) if !message.trim().is_empty() && !message.trim_start().starts_with('/') => {
+            team.command_for(message)
+        }
+        _ => message.to_string(),
+    }
 }
 
 impl ChatInputState {
@@ -222,7 +251,78 @@ impl ChatInputState {
             context_paths: Vec::new(),
             open_artifact: None,
             open_artifact_dismissed: None,
+            selected_team: None,
+            team_choices: Vec::new(),
+            recent_folders: Vec::new(),
+            folder_branch: None,
+            choices_stale: true,
+            choices_dir: None,
         }
+    }
+
+    /// The team the next message goes to, if one is picked.
+    pub fn selected_team(&self) -> Option<&TeamChoice> {
+        self.selected_team.as_ref()
+    }
+
+    /// Pick a team (or `None` for one agent) from the Team chip or a tile on
+    /// the start screen.
+    pub fn select_team(&mut self, team: Option<TeamChoice>, cx: &mut Context<Self>) {
+        self.selected_team = team;
+        cx.notify();
+    }
+
+    /// The teams the Team chip lists.
+    pub fn team_choices(&self) -> &[TeamChoice] {
+        &self.team_choices
+    }
+
+    /// The folders the Project chip lists, the current one first.
+    pub fn recent_folders(&self) -> &[FolderInfo] {
+        &self.recent_folders
+    }
+
+    /// The branch of the folder this chat works in.
+    pub fn folder_branch(&self) -> Option<&str> {
+        self.folder_branch.as_deref()
+    }
+
+    /// Whether the lists should be read again for `current`.
+    pub(super) fn choices_outdated(&self, current: Option<&Path>) -> bool {
+        self.choices_stale || self.choices_dir.as_deref() != current
+    }
+
+    /// Read the teams, the recent folders and the current folder's branch.
+    /// `current` is the folder this chat works in (its own, else the global
+    /// one). Called when the composer first draws and when the folder
+    /// changes, not on every frame.
+    pub fn refresh_choices(&mut self, current: Option<&Path>) {
+        let data_dir = dirs::data_dir();
+        self.team_choices =
+            chatty_core::services::team_choices::team_choices(current, data_dir.as_deref());
+        let mut folders: Vec<PathBuf> = Vec::new();
+        if let Some(current) = current {
+            folders.push(current.to_path_buf());
+        }
+        if let Some(data_dir) = data_dir.as_deref() {
+            for path in chatty_core::services::recent_folders::load_recent(data_dir) {
+                if !folders.contains(&path) {
+                    folders.push(path);
+                }
+            }
+        }
+        self.recent_folders = folders
+            .iter()
+            .map(|path| chatty_core::services::recent_folders::folder_info(path))
+            .collect();
+        self.folder_branch = self
+            .recent_folders
+            .first()
+            .zip(current)
+            .filter(|(first, current)| first.path == *current)
+            .and_then(|(first, _)| first.branch.clone());
+        self.choices_stale = false;
+        self.choices_dir = current.map(Path::to_path_buf);
     }
 
     /// Files and folders dropped on the composer from the file tree. An
@@ -427,6 +527,10 @@ impl ChatInputState {
     /// Set the per-conversation working directory override and emit event
     pub fn set_working_dir(&mut self, dir: Option<PathBuf>, cx: &mut Context<Self>) {
         self.working_dir = dir.clone();
+        self.choices_stale = true;
+        if let (Some(dir), Some(data_dir)) = (dir.as_deref(), dirs::data_dir()) {
+            let _ = chatty_core::services::recent_folders::note_recent(&data_dir, dir);
+        }
         // Invalidate the cached file list so it is reloaded from the new dir.
         self.at_menu_files = AtFiles::default();
         self.at_menu_load = None;
@@ -438,6 +542,7 @@ impl ChatInputState {
     /// Set the working directory without emitting an event (for restoring state on conversation load)
     pub fn set_working_dir_silent(&mut self, dir: Option<PathBuf>) {
         self.working_dir = dir;
+        self.choices_stale = true;
     }
 
     /// Add file attachments with validation
@@ -547,6 +652,12 @@ impl ChatInputState {
         }
 
         let context_blocks = self.take_context_blocks(&message, cx);
+
+        // A picked team gets the message: its leader runs it (AGE-2359).
+        let message = message_for_team(self.selected_team.as_ref(), &message);
+        if let (Some(dir), Some(data_dir)) = (self.working_dir.as_deref(), dirs::data_dir()) {
+            let _ = chatty_core::services::recent_folders::note_recent(&data_dir, dir);
+        }
 
         debug!("Emitting ChatInputEvent::Send");
         cx.emit(ChatInputEvent::Send {

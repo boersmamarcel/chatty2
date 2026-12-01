@@ -1168,7 +1168,9 @@ colour sweeps, a whip blur or a zoom, keeps one type size, refuses lines too lon
 too short, and masters to -14 LUFS with true peak under -1.5 dB. It needs ffmpeg 6.1 or
 later and Python 3 with numpy and Pillow; `chatty-film doctor` checks them and prints the
 install command for the user's system, which the team passes on when something is
-missing. In a Hive worker the same engine is `hive-film`.
+missing. In a Hive worker the same engine is `hive-film`. A spec run on its own
+(the desktop's `/agent video-lead`, or the Team chip) gets the same fill: `AgentBuildContext::from_spec`
+calls `team::with_tokens_filled`, so `{{today}}` and `{{film_engine}}` are replaced without `load_team` (AGE-2359).
 
 `deck` turns a brief and `numbers.json` into a checked slide deck, on the video team's
 pattern (AGE-2220). `deck-lead` (`coder+coordinator` without shell, git or code execution;

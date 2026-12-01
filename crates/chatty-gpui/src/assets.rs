@@ -67,6 +67,11 @@ pub enum CustomIcon {
     GitPr,         // git-pull-request.svg - PR status bar, open pull request
     MessageSquare, // message-square.svg - Sidebar Chats/Files mode toggle (AGE-480)
     FolderTree,    // folder-tree.svg - Sidebar Chats/Files mode toggle, Files icon (AGE-480)
+    Clapperboard,  // clapperboard.svg - Team chip: the video team (AGE-2359)
+    Telescope,     // telescope.svg - Team chip: the deep-research team
+    Presentation,  // presentation.svg - Team chip: the deck team
+    Users,         // users.svg - Team chip: any other team
+    Bot,           // bot.svg - Team chip: no team, one agent
 }
 
 impl IconNamed for CustomIcon {
@@ -100,6 +105,11 @@ impl IconNamed for CustomIcon {
             CustomIcon::GitPr => "icons/git-pull-request.svg",
             CustomIcon::MessageSquare => "icons/message-square.svg",
             CustomIcon::FolderTree => "icons/folder-tree.svg",
+            CustomIcon::Clapperboard => "icons/clapperboard.svg",
+            CustomIcon::Telescope => "icons/telescope.svg",
+            CustomIcon::Presentation => "icons/presentation.svg",
+            CustomIcon::Users => "icons/users.svg",
+            CustomIcon::Bot => "icons/bot.svg",
         }
         .into()
     }
