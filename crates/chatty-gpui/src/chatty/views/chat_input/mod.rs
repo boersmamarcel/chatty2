@@ -268,6 +268,10 @@ impl ChatInputState {
     /// Pick a team (or `None` for one agent) from the Team chip or a tile on
     /// the start screen.
     pub fn select_team(&mut self, team: Option<TeamChoice>, cx: &mut Context<Self>) {
+        // A roster declared in Settings must serve the team's agents.
+        if let Some(team) = &team {
+            crate::settings::controllers::teams_controller::serve_team(team, cx);
+        }
         self.selected_team = team;
         cx.notify();
     }
