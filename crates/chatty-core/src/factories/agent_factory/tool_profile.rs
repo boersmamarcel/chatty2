@@ -63,6 +63,17 @@ const FS_WRITE: &[&str] = &[
 /// The persistent shell session — how a reviewer runs the tests.
 const SHELL: &[&str] = &["shell_execute", "shell_cd", "shell_set_env", "shell_status"];
 
+/// Every tool the shell group registers: [`SHELL`] and `background_task`
+/// (AGE-2363), which no profile names — a profiled worker runs unattended,
+/// where commands stay in the foreground.
+const SHELL_GROUP: &[&str] = &[
+    "shell_execute",
+    "shell_cd",
+    "shell_set_env",
+    "shell_status",
+    "background_task",
+];
+
 /// The writing half of the git tool.
 const GIT_WRITE: &[&str] = &[
     "git_add",
@@ -206,7 +217,7 @@ pub(super) fn narrow_availability(
         fs_write: keep(tools.fs_write, FS_WRITE),
         list_mcp: keep(tools.list_mcp, &["list_mcp_services"]),
         fetch: keep(tools.fetch, &["fetch"]),
-        shell: keep(tools.shell, SHELL),
+        shell: keep(tools.shell, SHELL_GROUP),
         git: keep(
             tools.git,
             &[

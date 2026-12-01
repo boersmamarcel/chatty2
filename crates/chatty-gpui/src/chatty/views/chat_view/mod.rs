@@ -41,6 +41,7 @@
 
 #![allow(clippy::collapsible_if)]
 
+mod background_strip;
 mod delegation;
 mod handlers;
 mod history;
@@ -244,6 +245,8 @@ pub struct ChatView {
     /// The flag marks a message the running reply takes in at its next
     /// step, after the tool call running now (AGE-2329).
     queued_messages: Vec<(chatty_core::session::QueuedId, String, bool)>,
+    /// A redraw is scheduled for the background tasks' clocks (AGE-2363).
+    background_tick: bool,
     /// The activity of the turn's replies before a message the user sent
     /// mid-turn (AGE-2329): the turn's trace is these items, then the
     /// streaming reply's own.
@@ -320,6 +323,10 @@ pub enum ChatViewEvent {
     SendQueuedNow(chatty_core::session::QueuedId),
     /// "Remove" on a queued message.
     WithdrawQueued(chatty_core::session::QueuedId),
+    /// "Move to background" on the agent's running shell command (AGE-2363).
+    MoveToBackground,
+    /// "Stop" on a background shell task (AGE-2363).
+    StopBackgroundTask(String),
     /// "Continue here" on the take-it-back banner (HX-22).
     ContinueHere,
     /// "Resume" on an interrupted cloud turn (HX-22).
@@ -752,6 +759,7 @@ impl ChatView {
             stream_started_at: None,
             session_review_dismissed: false,
             queued_messages: Vec::new(),
+            background_tick: false,
             steered_trace_items: Vec::new(),
             queue_notice: None,
             cloud_outputs: Default::default(),
@@ -2420,6 +2428,7 @@ impl ChatView {
         let entity = cx.entity();
         let session_entity = entity.clone();
         let session_bar_expanded = self.session_bar_expanded;
+        let background_strip = self.render_background_strip(cx);
         let queued_strip = self.render_queued_strip(cx);
         let follow_up_strip = self.render_follow_up(cx);
         let session_changes = if self.session_review_dismissed {
@@ -2637,6 +2646,7 @@ impl ChatView {
             })
             .when(thinking_visible, |this| this.child(thinking_indicator))
             // After the reply in progress: these are the turns that follow it.
+            .children(background_strip)
             .children(queued_strip)
             .children(follow_up_strip)
     }

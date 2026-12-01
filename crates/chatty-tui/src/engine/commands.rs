@@ -154,6 +154,9 @@ pub enum Command {
     Now(Option<String>),
     /// /unqueue — take back the message queued last (AGE-482)
     Unqueue,
+    /// /bg [list] | /bg stop <id> — the agent's background shell commands
+    /// (AGE-2363)
+    Bg(Option<String>),
     /// /export [path] — export the conversation as ATIF (AGE-860)
     Export(Option<String>),
     /// /conversations — list saved and cloud conversations (HX-19)
@@ -210,6 +213,7 @@ impl ChatEngine {
             "/paste" => Some(Command::Paste(arg)),
             "/now" => Some(Command::Now(arg)),
             "/unqueue" => Some(Command::Unqueue),
+            "/bg" => Some(Command::Bg(arg)),
             "/export" => Some(Command::Export(arg)),
             "/conversations" => Some(Command::Conversations),
             "/open" => Some(Command::Open(arg)),

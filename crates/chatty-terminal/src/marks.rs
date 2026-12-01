@@ -222,6 +222,14 @@ impl CleanText {
         text
     }
 
+    /// Return the lines that can no longer change and keep the rest (the
+    /// lines the cursor can still reach, the cursor with them): what a
+    /// reader that drains a long-running command's output piece by piece
+    /// takes without cutting a line that may still be redrawn.
+    pub fn take_settled(&mut self) -> String {
+        std::mem::take(&mut self.done)
+    }
+
     /// Put the cursor at column `col` of its line, as when the text is kept
     /// from partway along a line (a command line after its prompt), so that
     /// later cursor movement by column lands where the terminal's does.
@@ -358,6 +366,21 @@ mod tests {
         scanner.text_mut().set_enabled(true);
         scanner.feed(bytes, |_, _| {});
         scanner.text_mut().take()
+    }
+
+    #[test]
+    fn take_settled_leaves_the_lines_the_cursor_can_reach() {
+        let mut scanner = MarkScanner::new();
+        scanner.text_mut().set_enabled(true);
+        let lines: String = (0..LIVE_LINES + 3).map(|i| format!("{i}\r\n")).collect();
+        scanner.feed(lines.as_bytes(), |_, _| {});
+        let settled = scanner.text_mut().take_settled();
+        assert_eq!(settled, "0\n1\n2\n");
+        assert!(scanner.text_mut().take_settled().is_empty());
+        // The rest is still there, and the whole is what it was.
+        let rest = scanner.text_mut().take();
+        assert!(rest.starts_with("3\n"), "{rest}");
+        assert_eq!(format!("{settled}{rest}"), lines.replace("\r\n", "\n"));
     }
 
     #[test]

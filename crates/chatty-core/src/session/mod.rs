@@ -102,7 +102,9 @@ pub use hosted::{
     AnswerOutcome, AttachOutcome, BrokerRequest, FrameSink, HostedFrame, HostedSession,
     InputAnswer, InputOutcome, PendingInput, connector_settings_url,
 };
-pub use mailbox::{Arrival, Decision, Mailbox, Queued, QueuedId, Refusal, SteerInbox, TurnEnd};
+pub use mailbox::{
+    Arrival, Decision, MAX_NOTICE_TURNS, Mailbox, Queued, QueuedId, Refusal, SteerInbox, TurnEnd,
+};
 pub use transport as turn_transport;
 
 /// Everything a session needs from settings, by value. Loading is the
@@ -1366,6 +1368,8 @@ pub async fn replay_scenario(
 
 #[cfg(test)]
 mod append_only_prefix;
+#[cfg(test)]
+mod background_turn;
 #[cfg(test)]
 mod failed_turn_history;
 #[cfg(test)]

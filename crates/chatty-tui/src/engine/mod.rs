@@ -462,6 +462,12 @@ pub struct ChatEngine {
     /// (AGE-2329): a local turn that asks a model, with the settings'
     /// `mid_turn_messages` on. Otherwise a message waits for the turn.
     steering: bool,
+    /// Whether the agent's shell commands may run in the background
+    /// (AGE-2363): on in the interactive TUI only, which delivers their
+    /// notes; headless, `--pipe` and worker runs stay foreground-only.
+    background_tasks: bool,
+    /// The shell session whose background events reach this engine.
+    background_shell: Option<std::sync::Weak<chatty_core::services::shell_service::ShellSession>>,
     /// How the turn in flight ended, when it ended by `Cancelled` or `Error`.
     /// Those are always followed by the turn's `TurnEnded`, and only that one
     /// tells the mailbox the turn is over: one `TurnEnd` per turn, so a
@@ -800,6 +806,46 @@ pub(crate) fn load_agent_roster(
         })
 }
 
+/// The first line of a background task's note, for the transcript.
+fn notice_line(note: &str) -> String {
+    note.lines().next().unwrap_or(note).to_string()
+}
+
+/// Said when a background task's note waits for the user (AGE-2363).
+fn notice_waiting_line() -> String {
+    format!(
+        "Waiting for your next message: background commands already started {} replies in \
+         a row on their own, so their results reach the agent when you send something.",
+        chatty_core::session::MAX_NOTICE_TURNS
+    )
+}
+
+/// One background task as `/bg` lists it.
+fn task_line(task: &chatty_core::services::shell_service::TaskInfo) -> String {
+    use chatty_core::services::shell_service::TaskStatus;
+    let status = match task.status {
+        TaskStatus::Running => "running".to_string(),
+        TaskStatus::Exited { exit_code } => format!("exited {exit_code}"),
+        TaskStatus::Stopped => "stopped".to_string(),
+    };
+    format!(
+        "  {} · {status} · {} · {}",
+        task.id,
+        format_seconds(task.seconds),
+        task.command
+    )
+}
+
+/// `m:ss`, or `h:mm:ss` past an hour.
+pub fn format_seconds(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
 /// `event` reconstructed as the [`SessionEvent`](chatty_core::session::SessionEvent)
 /// [`SwarmTrace::apply`](chatty_core::services::swarm_trace::SwarmTrace::apply)
 /// acts on, so the tree `/swarm` renders stays live (TB-1/TB-5, AGE-667).
@@ -926,6 +972,8 @@ impl ChatEngine {
             swarm_trace: chatty_core::services::swarm_trace::SwarmTrace::new(),
             mailbox: Mailbox::new(),
             steering: false,
+            background_tasks: false,
+            background_shell: None,
             ended_as: None,
             total_input_tokens: 0,
             total_output_tokens: 0,
@@ -1251,6 +1299,9 @@ impl ChatEngine {
         let decision = self.mailbox.arrive(Arrival::Flush, self.is_streaming);
         match decision {
             Decision::Cancel => {
+                // A running shell command goes on in the background rather
+                // than being cut off (AGE-2363).
+                self.move_running_command_to_background();
                 let what = if self.mailbox.is_empty() {
                     "Interrupting the turn.".to_string()
                 } else {
@@ -1273,7 +1324,7 @@ impl ChatEngine {
         let waiting: Vec<_> = self
             .mailbox
             .pending()
-            .filter(|q| !q.follow_up)
+            .filter(|q| !q.follow_up && !q.notice)
             .map(|q| (q.id, q.message.message.clone()))
             .collect();
         let mut texts = Vec::new();
@@ -1351,7 +1402,7 @@ impl ChatEngine {
 
     fn act_on(&mut self, decision: Decision<QueuedSend>, text: &str) {
         match decision {
-            Decision::Dispatch(next) => self.send_message_inner(next.message, !next.follow_up),
+            Decision::Dispatch(next) => self.dispatch(next),
             Decision::Queued { id, position } => {
                 let when = if self.mailbox.is_steering(id) {
                     " (will be sent after the next tool call)"
@@ -1361,6 +1412,7 @@ impl ChatEngine {
                 self.add_system_message(format!("Queued #{position}: {text}{when}"));
             }
             Decision::Cancel => {
+                self.move_running_command_to_background();
                 self.add_system_message(format!("Interrupting the turn; next: {text}"));
                 self.cancel_turn();
             }
@@ -1373,8 +1425,173 @@ impl ChatEngine {
 
     /// The turn ended; run whatever the mailbox says is next.
     fn drain_mailbox(&mut self, end: TurnEnd) {
-        if let Some(next) = self.mailbox.turn_ended(end) {
-            self.send_message_inner(next.message, !next.follow_up);
+        match self.mailbox.turn_ended(end) {
+            Some(next) => self.dispatch(next),
+            None if self.mailbox.notice_waits_for_user() => {
+                self.add_system_message(notice_waiting_line())
+            }
+            None => {}
+        }
+    }
+
+    /// Start the turn a queued entry asks for: a background task's note
+    /// (AGE-2363) as a line of its own, the user's message as their bubble.
+    fn dispatch(&mut self, next: chatty_core::session::Queued<QueuedSend>) {
+        if next.notice {
+            self.add_system_message(notice_line(&next.message.message));
+        }
+        self.send_message_inner(next.message, !next.follow_up && !next.notice);
+    }
+
+    // ── Background shell commands (AGE-2363) ─────────────────────────────
+
+    /// Let the agent run shell commands in the background: the interactive
+    /// TUI delivers their notes. Headless and worker runs never call this.
+    pub fn enable_background_tasks(&mut self) {
+        self.background_tasks = true;
+    }
+
+    /// The conversation's shell, when its background events reach this
+    /// engine.
+    fn background_shell(&self) -> Option<Arc<chatty_core::services::shell_service::ShellSession>> {
+        let wired = self.background_shell.as_ref()?.upgrade()?;
+        let current = self.session.conversation()?.shell_session()?;
+        Arc::ptr_eq(&wired, &current).then_some(current)
+    }
+
+    /// Have the conversation's shell report its background tasks here.
+    fn wire_background(&mut self) {
+        if !self.background_tasks || self.hosted.is_some() || self.background_shell().is_some() {
+            return;
+        }
+        let Some(shell) = self
+            .session
+            .conversation()
+            .and_then(|conversation| conversation.shell_session())
+        else {
+            return;
+        };
+        let mut events = shell.enable_background();
+        let event_tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if event_tx.send(AppEvent::Background(event)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.background_shell = Some(Arc::downgrade(&shell));
+    }
+
+    /// The background tasks still running, for the status bar.
+    pub fn running_background_tasks(&self) -> Vec<chatty_core::services::shell_service::TaskInfo> {
+        self.background_shell()
+            .map(|shell| {
+                shell
+                    .background_tasks()
+                    .into_iter()
+                    .filter(|t| {
+                        t.status == chatty_core::services::shell_service::TaskStatus::Running
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Ctrl+B: move the agent's running shell command to the background.
+    pub fn move_to_background(&mut self) {
+        if !self.move_running_command_to_background() {
+            self.add_system_message(
+                "No shell command of the agent's is running in the foreground.".to_string(),
+            );
+        }
+    }
+
+    /// Move the agent's running foreground command, if any, to the
+    /// background instead of letting a cancel cut it off ("send now").
+    /// Whether one moved.
+    fn move_running_command_to_background(&mut self) -> bool {
+        let Some(task) = self
+            .background_shell()
+            .and_then(|shell| shell.detach_foreground())
+        else {
+            return false;
+        };
+        self.add_system_message(format!(
+            "Moved `{}` to the background as {}; its result reaches the agent when it ends \
+             (/bg lists the tasks, /bg stop {} stops it).",
+            task.command, task.id, task.id
+        ));
+        true
+    }
+
+    /// `/bg`: list the background tasks; `/bg stop <id>`: stop one.
+    pub fn background_command(&mut self, arg: Option<&str>) {
+        let Some(shell) = self.background_shell() else {
+            self.add_system_message("No background tasks in this conversation.".to_string());
+            return;
+        };
+        let words: Vec<&str> = arg.unwrap_or_default().split_whitespace().collect();
+        match words.as_slice() {
+            [] | ["list"] => {
+                let tasks = shell.background_tasks();
+                if tasks.is_empty() {
+                    self.add_system_message(
+                        "No background tasks in this conversation.".to_string(),
+                    );
+                    return;
+                }
+                let lines: Vec<String> = tasks.iter().map(task_line).collect();
+                self.add_system_message(format!("Background tasks:\n{}", lines.join("\n")));
+            }
+            ["stop", id] => {
+                match shell.stop_background(id, chatty_core::services::shell_service::StopBy::User)
+                {
+                    Ok(task) => self.add_system_message(format!("Stopped {}.", task.id)),
+                    Err(e) => self.add_system_message(format!("Cannot stop it: {e}.")),
+                }
+            }
+            _ => self.add_system_message("Usage: /bg [list] | /bg stop <id>".to_string()),
+        }
+    }
+
+    /// A background task's event: a note goes to the mailbox, which lands it
+    /// at the running turn's next step or starts a turn with it.
+    fn on_background_event(
+        &mut self,
+        event: chatty_core::services::shell_service::BackgroundEvent,
+    ) {
+        let chatty_core::services::shell_service::BackgroundEvent::Finished { note, .. } = event
+        else {
+            return;
+        };
+        let decision = self.mailbox.arrive(
+            Arrival::Notice {
+                message: QueuedSend::message(note.clone()),
+                text: note.clone(),
+            },
+            self.is_streaming,
+        );
+        match decision {
+            Decision::Dispatch(next) => self.dispatch(next),
+            Decision::Queued { .. } if self.mailbox.notice_waits_for_user() => {
+                self.add_system_message(format!(
+                    "{} — {}",
+                    notice_line(&note),
+                    notice_waiting_line()
+                ));
+            }
+            Decision::Queued { id, .. } => {
+                // The mailbox offers it to every running turn; only a turn
+                // that takes messages in mid-turn reads it at its next step.
+                let when = if self.steering && self.mailbox.is_steering(id) {
+                    "the agent reads it at its next step"
+                } else {
+                    "the agent reads it when it can"
+                };
+                self.add_system_message(format!("{} — {when}.", notice_line(&note)));
+            }
+            _ => {}
         }
     }
 
@@ -1487,6 +1704,9 @@ impl ChatEngine {
         if self.steering {
             input.steer = Some(self.mailbox.steer_inbox());
         }
+        // A command the agent runs in the background reports back through
+        // this engine (AGE-2363).
+        self.wire_background();
         // A small text file the typed text `@`-mentions goes along as its
         // own `<file_context>` part, as in the desktop app (AGE-2192).
         if kind == TurnKind::Human && delegation.is_none() {
@@ -1634,8 +1854,21 @@ impl ChatEngine {
                     self.transcript.steer_delivered(text);
                 }
                 for queued in landed {
-                    self.transcript.steer_delivered(queued.message.message);
+                    if queued.notice {
+                        // A background task's note (AGE-2363) is not the
+                        // user's message.
+                        self.add_system_message(format!(
+                            "{} — delivered to the agent.",
+                            notice_line(&queued.message.message)
+                        ));
+                    } else {
+                        self.transcript.steer_delivered(queued.message.message);
+                    }
                 }
+                EngineAction::Redraw
+            }
+            AppEvent::Background(event) => {
+                self.on_background_event(event);
                 EngineAction::Redraw
             }
             AppEvent::StreamCompleted => {
@@ -2466,6 +2699,207 @@ mod tests {
         );
         assert!(engine.transcript.messages.last().unwrap().is_streaming);
         assert_eq!(engine.take_back_queued(), None, "nothing left to take back");
+    }
+
+    fn background_note(id: &str) -> AppEvent {
+        AppEvent::Background(
+            chatty_core::services::shell_service::BackgroundEvent::Finished {
+                task_id: id.to_string(),
+                note: format!("[Background task {id} exited with code 0 after 3s]\nOutput:\nok"),
+            },
+        )
+    }
+
+    /// AGE-2363: a background task's note that arrives mid-turn is offered
+    /// to the turn and shows as a line of its own where it landed, never as
+    /// the user's bubble.
+    #[tokio::test]
+    async fn a_background_note_mid_turn_lands_at_the_next_step_as_a_note() {
+        let (mut engine, _event_rx) = test_engine().await;
+        let input = engine
+            .prepare_send(QueuedSend::message("build it".to_string()), true)
+            .unwrap();
+        let inbox = input.steer.clone().expect("a local turn takes notes in");
+
+        engine.handle_event(background_note("bg-1"));
+        assert_eq!(engine.steering_count(), 1);
+        assert!(
+            engine.transcript.messages.last().unwrap().text().contains(
+                "bg-1 exited with code 0 after 3s] — the agent reads it at its next step"
+            ),
+        );
+        assert_eq!(
+            engine.take_back_queued(),
+            None,
+            "a note is not the user's to take back"
+        );
+
+        let claimed = inbox.claim(false);
+        assert_eq!(claimed.len(), 1);
+        engine.handle_event(AppEvent::SteerDelivered(claimed[0].clone()));
+        assert_eq!(engine.queued_count(), 0);
+        assert!(
+            !engine.transcript.messages.iter().any(
+                |m| matches!(m.role, MessageRole::User) && m.text().contains("Background task")
+            ),
+            "the note is not shown as the user's message"
+        );
+        assert!(
+            engine
+                .transcript
+                .messages
+                .iter()
+                .any(|m| m.text().contains("delivered to the agent"))
+        );
+    }
+
+    /// AGE-2363: a note that arrives after the turn ended starts a
+    /// continuation turn, again without a user bubble.
+    #[tokio::test]
+    async fn a_background_note_while_idle_starts_a_turn() {
+        let (mut engine, _event_rx) = test_engine().await;
+        assert!(!engine.is_streaming);
+        engine.handle_event(background_note("bg-2"));
+        assert!(engine.is_streaming, "a continuation turn runs");
+        assert!(
+            !engine
+                .transcript
+                .messages
+                .iter()
+                .any(|m| matches!(m.role, MessageRole::User)),
+            "no user bubble"
+        );
+        assert!(
+            engine
+                .transcript
+                .messages
+                .iter()
+                .any(|m| m.text().contains("bg-2 exited"))
+        );
+    }
+
+    /// AGE-2363: "send now" (Ctrl+Enter, Esc) moves the agent's running
+    /// shell command to the background instead of cutting it off.
+    #[tokio::test]
+    async fn send_now_moves_a_running_command_to_the_background() {
+        use chatty_core::services::shell_service::ShellSession;
+        let (mut engine, _event_rx) = test_engine().await;
+        let shell = Arc::new(ShellSession::with_secrets(None, 60, 51_200, false, vec![]));
+        engine
+            .session
+            .conversation_mut()
+            .unwrap()
+            .set_shell_session(Some(Arc::clone(&shell)));
+        engine.enable_background_tasks();
+        let _ = engine
+            .prepare_send(QueuedSend::message("run the tests".to_string()), true)
+            .unwrap();
+        assert!(
+            shell.background_available(),
+            "the interactive engine listens"
+        );
+
+        let running = {
+            let shell = Arc::clone(&shell);
+            tokio::spawn(async move { shell.execute("sleep 30; echo late").await })
+        };
+        for _ in 0..100 {
+            if shell.foreground_command().is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(shell.foreground_command().is_some(), "the command runs");
+
+        engine.send_queued_now();
+        let output = tokio::time::timeout(std::time::Duration::from_secs(5), running)
+            .await
+            .expect("the call returns at once")
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.background_task.as_deref(), Some("bg-1"));
+        assert_eq!(engine.running_background_tasks().len(), 1);
+        assert!(engine.transcript.messages.iter().any(|m| {
+            m.text()
+                .contains("Moved `sleep 30; echo late` to the background as bg-1")
+        }));
+        shell.shutdown().await;
+    }
+
+    /// AGE-2363: `/unqueue` takes back the user's message, never a
+    /// background task's note.
+    #[tokio::test]
+    async fn unqueue_never_takes_back_a_background_note() {
+        let (mut engine, _event_rx) = test_engine().await;
+        let _ = engine
+            .prepare_send(QueuedSend::message("build it".to_string()), true)
+            .unwrap();
+        engine.handle_event(background_note("bg-1"));
+        assert_eq!(engine.queued_count(), 1);
+        engine.unqueue();
+        assert_eq!(engine.queued_count(), 1, "the note stays queued");
+        assert!(
+            engine
+                .transcript
+                .messages
+                .last()
+                .unwrap()
+                .text()
+                .contains("Nothing is queued")
+        );
+    }
+
+    /// AGE-2363: notes start at most `MAX_NOTICE_TURNS` replies in a row
+    /// with nobody sending; the next one waits and the transcript says so.
+    #[tokio::test]
+    async fn background_notes_start_a_few_replies_in_a_row_then_wait() {
+        let (mut engine, _event_rx) = test_engine().await;
+        for n in 1..=chatty_core::session::MAX_NOTICE_TURNS {
+            engine.handle_event(background_note(&format!("bg-{n}")));
+            assert!(engine.is_streaming, "note {n} starts a reply");
+            engine.handle_event(AppEvent::StreamCompleted);
+            assert!(!engine.is_streaming);
+        }
+        engine.handle_event(background_note("bg-9"));
+        assert!(!engine.is_streaming, "this note waits for the user");
+        assert_eq!(engine.queued_count(), 1);
+        assert!(
+            engine
+                .transcript
+                .messages
+                .last()
+                .unwrap()
+                .text()
+                .contains("Waiting for your next message")
+        );
+    }
+
+    /// AGE-2363: Ctrl+B with no agent command running says so; `/bg` with
+    /// no tasks too.
+    #[tokio::test]
+    async fn moving_nothing_to_the_background_says_so() {
+        let (mut engine, _event_rx) = test_engine().await;
+        engine.move_to_background();
+        assert!(
+            engine
+                .transcript
+                .messages
+                .last()
+                .unwrap()
+                .text()
+                .contains("No shell command")
+        );
+        engine.background_command(None);
+        assert!(
+            engine
+                .transcript
+                .messages
+                .last()
+                .unwrap()
+                .text()
+                .contains("No background tasks")
+        );
+        assert!(engine.running_background_tasks().is_empty());
     }
 
     /// AGE-2329: Ctrl+X Enter sends after the turn only; Up takes the queue

@@ -267,7 +267,9 @@ pub use search_memory_tool::{
 pub use search_tool::{FindDefinitionTool, FindFilesTool, SearchCodeTool};
 pub use search_web_tool::SearchWebTool;
 pub use send_message_tool::SendMessageTool;
-pub use shell_tool::{ShellCdTool, ShellExecuteTool, ShellSetEnvTool, ShellStatusTool};
+pub use shell_tool::{
+    BackgroundTaskTool, ShellCdTool, ShellExecuteTool, ShellSetEnvTool, ShellStatusTool,
+};
 pub use terminal_read_tool::TerminalReadTool;
 pub use terminal_run_tool::TerminalRunTool;
 #[cfg(feature = "math-render")]

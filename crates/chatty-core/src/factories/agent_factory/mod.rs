@@ -37,15 +37,16 @@ use crate::settings::models::providers_store::ProviderConfig;
 use crate::tools::CompileTypstTool;
 use crate::tools::best_of_tool::BestOfTool;
 use crate::tools::{
-    AddAttachmentTool, ApplyDiffTool, AskUserTool, BrowserUseTool, CreateChartTool,
-    CreateDirectoryTool, DaytonaTool, DeleteFileTool, DocRetrieverTool, ExecuteCodeTool, FetchTool,
-    FinalAnswerTool, FindDefinitionTool, FindFilesTool, GitAddTool, GitCommitTool,
-    GitCreateBranchTool, GitDiffTool, GitLogTool, GitMergeTool, GitStatusTool, GitSwitchBranchTool,
-    GlobSearchTool, InvokeAgentTool, ListAgentsTool, ListDirectoryTool, ListMcpTool, ListToolsTool,
-    MoveFileTool, PublishModuleTool, ReadBinaryTool, ReadFileTool, ReadSkillTool, RememberTool,
-    SaveSkillTool, SearchCodeTool, SearchMemoryTool, SearchWebTool, SendMessageTool, ShellCdTool,
-    ShellExecuteTool, ShellSetEnvTool, ShellStatusTool, TerminalReadTool, TerminalRunTool,
-    VerifyCompletionTool, ViewImageTool, WriteFileTool, WriteTodosTool,
+    AddAttachmentTool, ApplyDiffTool, AskUserTool, BackgroundTaskTool, BrowserUseTool,
+    CreateChartTool, CreateDirectoryTool, DaytonaTool, DeleteFileTool, DocRetrieverTool,
+    ExecuteCodeTool, FetchTool, FinalAnswerTool, FindDefinitionTool, FindFilesTool, GitAddTool,
+    GitCommitTool, GitCreateBranchTool, GitDiffTool, GitLogTool, GitMergeTool, GitStatusTool,
+    GitSwitchBranchTool, GlobSearchTool, InvokeAgentTool, ListAgentsTool, ListDirectoryTool,
+    ListMcpTool, ListToolsTool, MoveFileTool, PublishModuleTool, ReadBinaryTool, ReadFileTool,
+    ReadSkillTool, RememberTool, SaveSkillTool, SearchCodeTool, SearchMemoryTool, SearchWebTool,
+    SendMessageTool, ShellCdTool, ShellExecuteTool, ShellSetEnvTool, ShellStatusTool,
+    TerminalReadTool, TerminalRunTool, VerifyCompletionTool, ViewImageTool, WriteFileTool,
+    WriteTodosTool,
 };
 #[cfg(feature = "duckdb")]
 use crate::tools::{DescribeDataTool, FileStructureTool, ProfileDataTool, QueryDataTool};
@@ -438,6 +439,7 @@ impl AgentClient {
                         ShellSetEnvTool::new(session.clone(), settings.clone()),
                         ShellCdTool::new(session.clone(), settings.clone()),
                         ShellStatusTool::new(session.clone()),
+                        BackgroundTaskTool::new(session.clone(), settings.clone()),
                     ))
                 } else {
                     tracing::info!("Shell session tools skipped: execution disabled");

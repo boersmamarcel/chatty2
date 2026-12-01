@@ -70,10 +70,10 @@ async fn session_on(
     (session, workspace)
 }
 
-type Shared = Rc<RefCell<Mailbox<String>>>;
+pub(super) type Shared = Rc<RefCell<Mailbox<String>>>;
 
 /// The user sends `text` to the running turn, as the frontends do on Enter.
-fn send(mailbox: &Shared, text: &str) -> QueuedId {
+pub(super) fn send(mailbox: &Shared, text: &str) -> QueuedId {
     match mailbox.borrow_mut().arrive(
         Arrival::Steer {
             message: text.to_string(),
@@ -98,7 +98,7 @@ async fn run_turn(
     run_turn_with(session, mailbox, TurnInput::text(text), on_event).await
 }
 
-async fn run_turn_with(
+pub(super) async fn run_turn_with(
     session: &mut AgentSession,
     mailbox: &Shared,
     mut input: TurnInput,
@@ -128,7 +128,7 @@ async fn run_turn_with(
 }
 
 /// A request's `messages`, without the system prompt.
-fn messages(request: &RecordedRequest) -> Vec<serde_json::Value> {
+pub(super) fn messages(request: &RecordedRequest) -> Vec<serde_json::Value> {
     request.json()["messages"]
         .as_array()
         .expect("the request carries messages")
@@ -138,7 +138,7 @@ fn messages(request: &RecordedRequest) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn content_text(message: &serde_json::Value) -> String {
+pub(super) fn content_text(message: &serde_json::Value) -> String {
     match &message["content"] {
         serde_json::Value::String(text) => text.clone(),
         serde_json::Value::Array(parts) => parts
@@ -152,7 +152,7 @@ fn content_text(message: &serde_json::Value) -> String {
 
 /// `(role, text)` of each message, the tool messages' text being their
 /// result.
-fn shape(request: &RecordedRequest) -> Vec<(String, String)> {
+pub(super) fn shape(request: &RecordedRequest) -> Vec<(String, String)> {
     messages(request)
         .iter()
         .map(|m| {
@@ -166,7 +166,7 @@ fn shape(request: &RecordedRequest) -> Vec<(String, String)> {
 
 /// Every tool call is answered by the tool messages straight after it, and
 /// every tool message answers such a call.
-fn assert_calls_paired(messages: &[serde_json::Value]) {
+pub(super) fn assert_calls_paired(messages: &[serde_json::Value]) {
     let dump = || serde_json::to_string_pretty(messages).unwrap();
     let mut open: Vec<String> = Vec::new();
     for message in messages {
@@ -198,7 +198,7 @@ fn user_text(message: &Message) -> String {
     }
 }
 
-fn position(events: &[SessionEvent], want: impl Fn(&SessionEvent) -> bool) -> usize {
+pub(super) fn position(events: &[SessionEvent], want: impl Fn(&SessionEvent) -> bool) -> usize {
     events
         .iter()
         .position(want)

@@ -1856,6 +1856,7 @@ async fn an_unsandboxed_command_on_an_unattended_run_is_denied_at_once() {
     let args = ShellExecuteArgs {
         command: "echo sandbox-ok".into(),
         timeout_seconds: None,
+        background: false,
     };
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -2198,4 +2199,400 @@ fn a_worktree_sandbox_binds_its_git_after_the_workspace() {
     let commondir = pos("--ro-bind", &common.join("worktrees/w/commondir"));
     assert!(ws < common_ro && common_ro < objects && objects < git_dir);
     assert!(git_dir < commondir && ws < dot_git);
+}
+
+// ── Background tasks (AGE-2363) ─────────────────────────────────────────────
+
+/// A session whose shells are plain bash on the host, so a test can see
+/// their processes by pid.
+fn host_shell_session() -> ShellSession {
+    let mut session = ShellSession::with_secrets(None, 60, 51200, false, vec![]);
+    session.test_shell = Some(Box::new(|_| TerminalConfig {
+        shell: Some("/bin/bash".into()),
+        args: bash_args(),
+        ..TerminalConfig::default()
+    }));
+    session
+}
+
+/// Whether `pid` runs (a zombie does not).
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            stat.rsplit(')')
+                .next()
+                .and_then(|rest| rest.split_whitespace().next())
+                .map(|state| state != "Z" && state != "X")
+        })
+        .unwrap_or(false)
+}
+
+/// Wait up to 10s for `check`.
+async fn eventually(mut check: impl FnMut() -> bool) -> bool {
+    for _ in 0..100 {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    check()
+}
+
+/// The pid a command wrote to `path`, once it did.
+async fn pid_in(path: &std::path::Path) -> u32 {
+    assert!(
+        eventually(|| std::fs::read_to_string(path).is_ok_and(|s| s.trim().parse::<u32>().is_ok()))
+            .await,
+        "the command never wrote its child's pid"
+    );
+    std::fs::read_to_string(path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// A command with a child in its process group: the child's pid goes to
+/// `pidfile`.
+fn command_with_child(pidfile: &std::path::Path) -> String {
+    format!(
+        "sleep 300 & echo $! > {}; echo started; wait",
+        shell_escape(&pidfile.to_string_lossy())
+    )
+}
+
+/// Without an owner listening, nothing runs in the background.
+#[tokio::test]
+async fn background_tasks_are_off_until_an_owner_listens() {
+    let session = host_shell_session();
+    assert!(!session.background_available());
+    assert!(session.start_background("true", false).await.is_err());
+    assert!(session.detach_foreground().is_none());
+    let events = session.enable_background();
+    assert!(session.background_available());
+    drop(events);
+    assert!(
+        !session.background_available(),
+        "a closed channel turns it off"
+    );
+}
+
+/// AC5: the user moves a running foreground command to the background: its
+/// call returns at once with the task id, the next command runs in a new
+/// shell, the command keeps running, and stopping the task kills its
+/// process group; the agent hears of the stop.
+#[tokio::test]
+async fn a_running_command_moves_to_the_background_and_stop_kills_its_group() {
+    let session = Arc::new(host_shell_session());
+    let mut events = session.enable_background();
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("child.pid");
+    let command = command_with_child(&pidfile);
+
+    let running = {
+        let session = Arc::clone(&session);
+        let command = command.clone();
+        tokio::spawn(async move { session.execute(&command).await })
+    };
+    let child = pid_in(&pidfile).await;
+    assert_eq!(
+        session.foreground_command().as_deref(),
+        Some(command.as_str())
+    );
+
+    let task = session.detach_foreground().expect("the command moves");
+    let output = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("the call returns at once")
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.background_task.as_deref(), Some(task.id.as_str()));
+    assert!(
+        output
+            .stdout
+            .contains("moved this command to the background")
+    );
+    assert!(session.foreground_command().is_none());
+
+    // The persistent shell is free again; the task still runs.
+    let next = session.execute("echo next-command").await.unwrap();
+    assert!(next.stdout.contains("next-command"), "{}", next.stdout);
+    assert!(alive(child), "the moved command keeps running");
+    assert!(
+        eventually(|| session
+            .background_output(&task.id, None)
+            .is_ok_and(|o| o.output.contains("started")))
+        .await
+    );
+
+    let stopped = session.stop_background(&task.id, StopBy::User).unwrap();
+    assert_eq!(stopped.status, TaskStatus::Stopped);
+    assert!(eventually(|| !alive(child)).await, "the group is killed");
+
+    let note = loop {
+        match tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("an event")
+            .expect("open")
+        {
+            BackgroundEvent::Finished { note, .. } => break note,
+            BackgroundEvent::Changed => {}
+        }
+    };
+    assert!(note.contains("was stopped by the user"), "{note}");
+}
+
+/// The agent stopping its own task gets the answer in the tool result: no
+/// note follows.
+#[tokio::test]
+async fn a_task_the_agent_stops_sends_no_note() {
+    let session = host_shell_session();
+    let mut events = session.enable_background();
+    let task = session.start_background("sleep 300", false).await.unwrap();
+    session.stop_background(&task.id, StopBy::Agent).unwrap();
+    let ended = session.wait_background(&task.id, 10).await.unwrap();
+    assert_eq!(ended.status, TaskStatus::Stopped);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    while let Ok(event) = events.try_recv() {
+        assert_eq!(event, BackgroundEvent::Changed);
+    }
+}
+
+/// AC6: closing the conversation (its shell session goes) stops every task.
+#[tokio::test]
+async fn closing_the_session_stops_every_task() {
+    let session = host_shell_session();
+    let _events = session.enable_background();
+    let dir = tempfile::tempdir().unwrap();
+    let pidfiles = [dir.path().join("a.pid"), dir.path().join("b.pid")];
+    let mut children = Vec::new();
+    for pidfile in &pidfiles {
+        session
+            .start_background(&command_with_child(pidfile), false)
+            .await
+            .unwrap();
+        children.push(pid_in(pidfile).await);
+    }
+    assert!(children.iter().all(|pid| alive(*pid)));
+    drop(session);
+    assert!(
+        eventually(|| children.iter().all(|pid| !alive(*pid))).await,
+        "every task's processes die with the conversation"
+    );
+}
+
+/// The cap on running tasks per conversation.
+#[tokio::test]
+async fn no_more_than_the_cap_run_at_once() {
+    let session = host_shell_session();
+    let _events = session.enable_background();
+    for _ in 0..MAX_RUNNING_TASKS {
+        session.start_background("sleep 300", false).await.unwrap();
+    }
+    let refused = session
+        .start_background("sleep 300", false)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("already running"), "{refused}");
+    session.shutdown().await;
+    assert!(
+        session
+            .background_tasks()
+            .iter()
+            .all(|t| t.status == TaskStatus::Stopped)
+    );
+}
+
+/// AC7: output over the cap is cut in the note, and kept in full on disk,
+/// where `output` pages through it.
+#[tokio::test]
+async fn long_output_is_cut_in_the_note_and_kept_whole_on_disk() {
+    let session = host_shell_session();
+    let mut events = session.enable_background();
+    let task = session
+        .start_background("seq 1 20000", false)
+        .await
+        .unwrap();
+    let note = loop {
+        match tokio::time::timeout(Duration::from_secs(20), events.recv())
+            .await
+            .expect("the task ends")
+            .expect("open")
+        {
+            BackgroundEvent::Finished { note, .. } => break note,
+            BackgroundEvent::Changed => {}
+        }
+    };
+    let expected: String = (1..=20000).map(|n| format!("{n}\n")).collect();
+    assert!(note.contains("exited with code 0"), "{note}");
+    assert!(note.trim_end().ends_with("20000"), "the note keeps the end");
+    assert!(note.contains("earlier bytes cut"), "{note}");
+    assert!(
+        note.len() < NOTE_TAIL_BYTES + 1_000,
+        "the note is short: {} bytes",
+        note.len()
+    );
+
+    let info = session.background_tasks().pop().unwrap();
+    assert_eq!(info.id, task.id);
+    let on_disk = std::fs::read_to_string(&info.output_file).unwrap();
+    assert_eq!(
+        on_disk.trim_end(),
+        expected.trim_end(),
+        "the whole output is on disk"
+    );
+    assert!(note.contains(&info.output_file));
+
+    let first = session.background_output(&task.id, Some(0)).unwrap();
+    assert!(first.output.starts_with("1\n2\n3\n"));
+    assert_eq!(first.output.len(), READ_CAP_BYTES);
+    assert!(first.more);
+    let last = session.background_output(&task.id, None).unwrap();
+    assert!(!last.more);
+    assert!(last.output.trim_end().ends_with("20000"));
+}
+
+/// The next `Finished` note, within `seconds`.
+async fn finished_note(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<BackgroundEvent>,
+    seconds: u64,
+) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    loop {
+        match tokio::time::timeout_at(deadline, events.recv()).await {
+            Ok(Some(BackgroundEvent::Finished { note, .. })) => return Some(note),
+            Ok(Some(BackgroundEvent::Changed)) => {}
+            Ok(None) | Err(_) => return None,
+        }
+    }
+}
+
+/// A `background_task wait` that is dropped (the turn was cancelled) hands
+/// the report back: the task's end still sends its note.
+#[tokio::test]
+async fn a_dropped_wait_still_lets_the_note_through() {
+    let session = host_shell_session();
+    let mut events = session.enable_background();
+    let task = session
+        .start_background("sleep 2; echo probe-done", false)
+        .await
+        .unwrap();
+    let wait = session.wait_background(&task.id, 60);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), wait)
+            .await
+            .is_err(),
+        "the task still runs"
+    );
+    let note = finished_note(&mut events, 20)
+        .await
+        .expect("the task ended but no note was sent");
+    assert!(note.contains("probe-done"), "{note}");
+}
+
+/// A wait that times out reports the task running, and the end then sends
+/// its note.
+#[tokio::test]
+async fn a_wait_that_times_out_lets_the_note_through() {
+    let session = host_shell_session();
+    let mut events = session.enable_background();
+    let task = session
+        .start_background("sleep 2; echo after-wait", false)
+        .await
+        .unwrap();
+    let info = session.wait_background(&task.id, 1).await.unwrap();
+    assert_eq!(info.status, TaskStatus::Running);
+    let note = finished_note(&mut events, 20)
+        .await
+        .expect("the task ended but no note was sent");
+    assert!(note.contains("after-wait"), "{note}");
+}
+
+/// A wait that sees the end reports it itself: no note follows.
+#[tokio::test]
+async fn a_wait_that_sees_the_end_sends_no_note() {
+    let session = host_shell_session();
+    let mut events = session.enable_background();
+    let task = session
+        .start_background("sleep 1; echo seen", false)
+        .await
+        .unwrap();
+    let info = session.wait_background(&task.id, 20).await.unwrap();
+    assert_eq!(info.status, TaskStatus::Exited { exit_code: 0 });
+    assert!(finished_note(&mut events, 1).await.is_none());
+}
+
+/// A command approved for a sandboxed shell never runs in a background
+/// shell that came up outside the sandbox.
+#[tokio::test]
+async fn a_sandboxed_approval_does_not_run_on_an_unsandboxed_background_shell() {
+    // The test shell is plain bash on the host: unsandboxed.
+    let session = host_shell_session();
+    let _events = session.enable_background();
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let command = format!("touch {}", shell_escape(&marker.to_string_lossy()));
+    let refused = session.start_background(&command, true).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("outside the sandbox"),
+        "{refused}"
+    );
+    assert!(session.background_tasks().is_empty());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!marker.exists(), "the command did not run");
+    // Approved for the host as it is, it runs.
+    let task = session.start_background(&command, false).await.unwrap();
+    assert!(eventually(|| marker.exists()).await, "{task:?}");
+}
+
+/// Output past the file's cap: the file keeps its start, a `[N bytes cut]`
+/// line and its end; the note and `output` read the end, and pages are
+/// read from the file without loading it whole.
+#[tokio::test]
+async fn output_over_the_file_cap_keeps_its_start_and_end() {
+    const CAP: u64 = 64 * 1024;
+    let session = host_shell_session();
+    session.set_background_log_cap(CAP);
+    let mut events = session.enable_background();
+    let task = session
+        .start_background("seq 1 60000", false)
+        .await
+        .unwrap();
+    let note = finished_note(&mut events, 60).await.expect("a note");
+    assert!(note.trim_end().ends_with("60000"), "{note}");
+    assert!(note.contains("earlier bytes cut"), "{note}");
+
+    let info = session.background_tasks().pop().unwrap();
+    assert_eq!(info.id, task.id);
+    let on_disk = std::fs::read_to_string(&info.output_file).unwrap();
+    let produced: usize = (1..=60000).map(|n| format!("{n}\n").len()).sum();
+    let counted = info.output_bytes as usize;
+    assert!(counted >= produced && counted < produced + 16, "{counted}");
+    assert!(
+        on_disk.len() < CAP as usize + OVERFLOW_TAIL_BYTES + 100,
+        "the file is capped: {} bytes",
+        on_disk.len()
+    );
+    assert!(on_disk.starts_with("1\n2\n3\n"));
+    assert!(on_disk.trim_end().ends_with("\n59999\n60000"));
+    let cut_line = on_disk
+        .lines()
+        .find(|l| l.ends_with(" bytes cut]"))
+        .expect("a cut line");
+    let cut: usize = cut_line
+        .trim_start_matches('[')
+        .trim_end_matches(" bytes cut]")
+        .parse()
+        .unwrap();
+    assert!(cut > 0 && cut < produced, "{cut_line}");
+
+    let first = session.background_output(&task.id, Some(0)).unwrap();
+    assert!(first.output.starts_with("1\n2\n"));
+    assert_eq!(first.output.len(), READ_CAP_BYTES);
+    assert!(first.more);
+    let last = session.background_output(&task.id, None).unwrap();
+    assert!(!last.more);
+    assert!(last.output.trim_end().ends_with("60000"));
+    assert_eq!(last.offset as usize + last.output.len(), on_disk.len());
 }

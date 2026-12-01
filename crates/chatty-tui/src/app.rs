@@ -51,6 +51,9 @@ pub async fn run(
         tracing::warn!(error = ?e, "Failed to enable bracketed paste; long pastes will arrive as key events");
     }
 
+    // Only the interactive TUI takes background commands' notes in
+    // (AGE-2363); headless, `--pipe` and worker runs stay foreground-only.
+    engine.enable_background_tasks();
     let result = run_loop(&mut terminal, &mut engine, &mut event_rx).await;
 
     // Best-effort teardown — ignore errors since we're restoring anyway.
@@ -287,7 +290,14 @@ fn run_clock_advanced(engine: &ChatEngine, shown: &mut Option<u64>) -> bool {
     let second = engine
         .is_streaming
         .then(|| engine.turn_elapsed().map(|d| d.as_secs()))
-        .flatten();
+        .flatten()
+        // A background task's clock on the status bar ticks too (AGE-2363).
+        .or_else(|| {
+            engine
+                .running_background_tasks()
+                .first()
+                .map(|task| task.seconds)
+        });
     let advanced = second.is_some() && second != *shown;
     *shown = second;
     advanced
@@ -649,6 +659,12 @@ fn handle_key_event(
             }
             KeyAction::None
         }
+        // Ctrl+B: move the agent's running shell command to the background
+        // (AGE-2363).
+        KeyCode::Char('b') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            engine.move_to_background();
+            KeyAction::None
+        }
         // Ctrl+C: stop stream or quit
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             if engine.is_streaming {
@@ -700,7 +716,7 @@ fn handle_key_event(
                 // two commands that address the running turn (AGE-482).
                 match engine.try_handle_command(&text) {
                     Some(Command::Quit) => return KeyAction::Quit,
-                    Some(cmd @ (Command::Now(_) | Command::Unqueue)) => {
+                    Some(cmd @ (Command::Now(_) | Command::Unqueue | Command::Bg(_))) => {
                         input_state.take_input();
                         return map_command_to_action(cmd, engine).unwrap_or(KeyAction::None);
                     }
@@ -866,6 +882,10 @@ fn map_command_to_action(cmd: Command, engine: &mut ChatEngine) -> Option<KeyAct
         }
         Command::Unqueue => {
             engine.unqueue();
+            None
+        }
+        Command::Bg(arg) => {
+            engine.background_command(arg.as_deref());
             None
         }
         Command::Conversations => Some(KeyAction::ListConversations),

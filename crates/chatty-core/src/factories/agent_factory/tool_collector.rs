@@ -6,15 +6,15 @@ use crate::tools::CompileTypstTool;
 #[cfg(feature = "browser")]
 use crate::tools::browser_tools::BrowserTools;
 use crate::tools::{
-    AddAttachmentTool, ApplyDiffTool, AskUserTool, BrowserUseTool, CreateChartTool,
-    CreateDirectoryTool, DaytonaTool, DeleteFileTool, DocRetrieverTool, ExecuteCodeTool, FetchTool,
-    FinalAnswerTool, FindDefinitionTool, FindFilesTool, GitAddTool, GitCommitTool,
-    GitCreateBranchTool, GitDiffTool, GitLogTool, GitMergeTool, GitStatusTool, GitSwitchBranchTool,
-    GlobSearchTool, InvokeAgentTool, ListAgentsTool, ListDirectoryTool, ListToolsTool,
-    MoveFileTool, PublishModuleTool, ReadBinaryTool, ReadFileTool, ReadSkillTool, RememberTool,
-    SaveSkillTool, SearchCodeTool, SearchMemoryTool, SearchWebTool, SendMessageTool, ShellCdTool,
-    ShellExecuteTool, ShellSetEnvTool, ShellStatusTool, TerminalReadTool, TerminalRunTool,
-    VerifyCompletionTool, ViewImageTool, WriteFileTool, WriteTodosTool,
+    AddAttachmentTool, ApplyDiffTool, AskUserTool, BackgroundTaskTool, BrowserUseTool,
+    CreateChartTool, CreateDirectoryTool, DaytonaTool, DeleteFileTool, DocRetrieverTool,
+    ExecuteCodeTool, FetchTool, FinalAnswerTool, FindDefinitionTool, FindFilesTool, GitAddTool,
+    GitCommitTool, GitCreateBranchTool, GitDiffTool, GitLogTool, GitMergeTool, GitStatusTool,
+    GitSwitchBranchTool, GlobSearchTool, InvokeAgentTool, ListAgentsTool, ListDirectoryTool,
+    ListToolsTool, MoveFileTool, PublishModuleTool, ReadBinaryTool, ReadFileTool, ReadSkillTool,
+    RememberTool, SaveSkillTool, SearchCodeTool, SearchMemoryTool, SearchWebTool, SendMessageTool,
+    ShellCdTool, ShellExecuteTool, ShellSetEnvTool, ShellStatusTool, TerminalReadTool,
+    TerminalRunTool, VerifyCompletionTool, ViewImageTool, WriteFileTool, WriteTodosTool,
 };
 #[cfg(feature = "duckdb")]
 use crate::tools::{DescribeDataTool, FileStructureTool, ProfileDataTool, QueryDataTool};
@@ -51,12 +51,13 @@ pub(super) type FsWriteTools = (
     ApplyDiffTool,
 );
 
-/// Shell session tool set (all four shell tools)
+/// Shell session tool set (the four shell tools and `background_task`)
 pub(super) type ShellTools = (
     ShellExecuteTool,
     ShellSetEnvTool,
     ShellCdTool,
     ShellStatusTool,
+    BackgroundTaskTool,
 );
 
 /// Git integration tool set (eight git tools)
@@ -256,11 +257,12 @@ impl NativeTools {
         if let Some(t) = self.fetch_tool {
             b = add(b, profile, t);
         }
-        if let Some((exec, set_env, cd, status)) = self.shell_tools {
+        if let Some((exec, set_env, cd, status, background)) = self.shell_tools {
             b = add(b, profile, exec);
             b = add(b, profile, set_env);
             b = add(b, profile, cd);
             b = add(b, profile, status);
+            b = add(b, profile, background);
         }
         if let Some((status, diff, log, add_tool, create_branch, switch_branch, commit, merge)) =
             self.git_tools
