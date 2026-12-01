@@ -891,3 +891,19 @@ fn chat_input_restores_dragged_files_after_a_rollback(cx: &mut gpui::TestAppCont
         });
     });
 }
+
+// AGE-2359: the Team chip sends a message to the team's leader.
+#[test]
+fn a_message_goes_to_the_picked_teams_leader() {
+    use super::message_for_team;
+    let teams = chatty_core::services::team_choices::team_choices(None, None);
+    let video = teams.iter().find(|team| team.id == "video").unwrap();
+    assert_eq!(
+        message_for_team(Some(video), "make the film"),
+        "/agent video-lead make the film"
+    );
+    // No team: as typed. A slash command: as typed. Nothing: nothing.
+    assert_eq!(message_for_team(None, "make the film"), "make the film");
+    assert_eq!(message_for_team(Some(video), "/clear"), "/clear");
+    assert_eq!(message_for_team(Some(video), "   "), "   ");
+}

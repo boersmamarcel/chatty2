@@ -17,7 +17,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::ActiveTheme;
 use gpui_component::Icon;
-use gpui_component::button::Button;
+use gpui_component::Sizable;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
 use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement;
@@ -38,6 +39,8 @@ use crate::settings::models::execution_settings::ExecutionSettingsModel;
 use chatty_core::services::composer_context::{
     BlockKind, ContextBlock, OpenArtifact, display_path,
 };
+use chatty_core::services::recent_folders::FolderInfo;
+use chatty_core::services::team_choices::TeamChoice;
 
 // ---------------------------------------------------------------------------
 // Path / type helpers
@@ -240,6 +243,295 @@ fn render_file_chip(
 }
 
 // ---------------------------------------------------------------------------
+// Team and Project chips (AGE-2359)
+// ---------------------------------------------------------------------------
+
+fn team_icon(id: &str) -> CustomIcon {
+    match id {
+        "video" => CustomIcon::Clapperboard,
+        "deep-research" => CustomIcon::Telescope,
+        "deck" => CustomIcon::Presentation,
+        _ => CustomIcon::Users,
+    }
+}
+
+/// The folder dialog: the folder this chat works in.
+fn choose_folder(state: Entity<ChatInputState>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let receiver = cx
+            .update(|cx| {
+                cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("Select Working Directory".into()),
+                })
+            })
+            .ok()?;
+        if let Ok(Some(paths)) = receiver.await.ok()?
+            && let Some(path) = paths.into_iter().next()
+        {
+            state
+                .update(cx, |state, cx| state.set_working_dir(Some(path), cx))
+                .ok()?;
+        }
+        Some(())
+    })
+    .detach();
+}
+
+/// One row of a chip's list.
+fn chip_row(id: SharedString, selected: bool, cx: &App) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_3()
+        .py_2()
+        .rounded_sm()
+        .cursor_pointer()
+        .when(selected, |d| d.bg(cx.theme().secondary))
+        .hover(|style| style.bg(cx.theme().secondary))
+}
+
+/// The Team chip: who works on the next message. Picking one sends it to
+/// that team's leader.
+fn render_team_chip(
+    state: &Entity<ChatInputState>,
+    selected: Option<TeamChoice>,
+    choices: Vec<TeamChoice>,
+) -> impl IntoElement + use<> {
+    let (label, icon) = match &selected {
+        Some(team) => (
+            format!("{} \u{b7} {} agents", team.name, team.agent_count()),
+            team_icon(&team.id),
+        ),
+        None => ("No team".to_string(), CustomIcon::Bot),
+    };
+    let button = Button::new("team-chip")
+        .ghost()
+        .small()
+        .label(label)
+        .icon(Icon::new(icon).size_3())
+        .tooltip("Run the next message with a team of agents");
+    let state = state.clone();
+    Popover::new("team-menu")
+        .anchor(Corner::BottomLeft)
+        .trigger(button)
+        .appearance(false)
+        .content(move |_popover, _window, cx| {
+            let popover_entity = cx.entity();
+            let selected_id = selected.as_ref().map(|team| team.id.clone());
+            let none_state = state.clone();
+            let none_popover = popover_entity.clone();
+            div()
+                .flex()
+                .flex_col()
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded_md()
+                .shadow_md()
+                .p_1()
+                .w(px(460.0))
+                .max_h(px(420.0))
+                .overflow_y_scrollbar()
+                .child(
+                    chip_row("team-none".into(), selected_id.is_none(), cx)
+                        .child(div().text_sm().child("No team"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("One agent, the model you picked"),
+                        )
+                        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                            none_state.update(cx, |s, cx| s.select_team(None, cx));
+                            none_popover.update(cx, |p, cx| p.dismiss(window, cx));
+                        }),
+                )
+                .children(choices.iter().map(|team| {
+                    let pick = team.clone();
+                    let state = state.clone();
+                    let popover_entity = popover_entity.clone();
+                    let members = team.members.join(" \u{b7} ");
+                    chip_row(
+                        SharedString::from(format!("team-{}", team.id)),
+                        selected_id.as_deref() == Some(team.id.as_str()),
+                        cx,
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(team_icon(&team.id)).size_4())
+                            .child(div().text_sm().child(team.name.clone()))
+                            .when(team.experimental, |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .px_1()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(cx.theme().border)
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("experimental"),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(team.description.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{} \u{b7} {members}", team.leader)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        move |_event, window, cx| {
+                            state.update(cx, |s, cx| {
+                                // An empty box gets the team's example prompt to edit.
+                                if let Some(example) = pick.example_prompt.clone()
+                                    && s.input.read(cx).text().len() == 0
+                                {
+                                    s.restore_draft_text(example, cx);
+                                }
+                                s.select_team(Some(pick.clone()), cx);
+                            });
+                            popover_entity.update(cx, |p, cx| p.dismiss(window, cx));
+                        },
+                    )
+                }))
+        })
+}
+
+/// The Project chip: the folder this chat works in and its branch; opens
+/// the recent folders and the folder dialog.
+fn render_project_chip(
+    state: &Entity<ChatInputState>,
+    current: Option<&Path>,
+    branch: Option<String>,
+    folders: Vec<FolderInfo>,
+) -> impl IntoElement + use<> {
+    let (label, tooltip) = match current {
+        // A folder that no longer exists says so, rather than looking ready (AGE-2129).
+        Some(dir) if !dir.is_dir() => (
+            format!(
+                "{} (missing)",
+                dir.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| dir.to_string_lossy().to_string())
+            ),
+            format!("{} no longer exists: choose another folder", dir.display()),
+        ),
+        Some(dir) => {
+            let name = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| dir.to_string_lossy().to_string());
+            (
+                match &branch {
+                    Some(branch) => format!("{name} \u{b7} {branch}"),
+                    None => name,
+                },
+                dir.display().to_string(),
+            )
+        }
+        // Without a folder the chip still shows, as the place to pick one:
+        // `/agent` refuses to start a team without it (AGE-822).
+        None => (
+            "Choose folder".to_string(),
+            "No folder: choose the one this chat and its agents work in".to_string(),
+        ),
+    };
+    let current = current.map(Path::to_path_buf);
+    let button = Button::new("working-dir-selector")
+        .ghost()
+        .small()
+        .label(label)
+        .icon(Icon::new(CustomIcon::FolderOpen).size_3())
+        .tooltip(tooltip);
+    let state = state.clone();
+    Popover::new("project-menu")
+        .anchor(Corner::BottomLeft)
+        .trigger(button)
+        .appearance(false)
+        .content(move |_popover, _window, cx| {
+            let popover_entity = cx.entity();
+            let choose_state = state.clone();
+            let choose_popover = popover_entity.clone();
+            div()
+                .flex()
+                .flex_col()
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded_md()
+                .shadow_md()
+                .p_1()
+                .w(px(420.0))
+                .max_h(px(360.0))
+                .overflow_y_scrollbar()
+                .children(folders.iter().enumerate().map(|(index, folder)| {
+                    let path = folder.path.clone();
+                    let state = state.clone();
+                    let popover_entity = popover_entity.clone();
+                    let is_current = current.as_deref() == Some(folder.path.as_path());
+                    chip_row(
+                        SharedString::from(format!("folder-{index}")),
+                        is_current,
+                        cx,
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(CustomIcon::FolderOpen).size_4())
+                            .child(div().text_sm().child(folder.name.clone()))
+                            .when_some(folder.branch.clone(), |d, branch| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .px_1()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(cx.theme().border)
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(branch),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(folder.path.display().to_string()),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        move |_event, window, cx| {
+                            state.update(cx, |s, cx| s.set_working_dir(Some(path.clone()), cx));
+                            popover_entity.update(cx, |p, cx| p.dismiss(window, cx));
+                        },
+                    )
+                }))
+                .child(
+                    chip_row("folder-choose".into(), false, cx)
+                        .child(div().text_sm().child("Choose another folder\u{2026}"))
+                        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                            choose_popover.update(cx, |p, cx| p.dismiss(window, cx));
+                            choose_folder(choose_state.clone(), cx);
+                        }),
+                )
+        })
+}
+
+// ---------------------------------------------------------------------------
 // RenderOnce impl
 // ---------------------------------------------------------------------------
 
@@ -251,7 +543,6 @@ impl RenderOnce for ChatInput {
         let state_for_model = self.state.clone();
         let state_for_image = self.state.clone();
         let state_for_pdf = self.state.clone();
-        let state_for_dir = self.state.clone();
         let state_for_dir_reset = self.state.clone();
         let input_entity = self.state.read(cx).input.clone();
 
@@ -278,6 +569,29 @@ impl RenderOnce for ChatInput {
         let effective_working_dir = per_chat_working_dir.clone().or(global_workspace_dir);
         let context_root = effective_working_dir.clone();
         let has_working_dir_override = per_chat_working_dir.is_some();
+
+        // The Team and Project chips' lists are read when the composer first
+        // draws and when the folder changes, not on every frame (AGE-2359).
+        if self
+            .state
+            .read(cx)
+            .choices_outdated(effective_working_dir.as_deref())
+        {
+            let current = effective_working_dir.clone();
+            self.state
+                .update(cx, |state, _| state.refresh_choices(current.as_deref()));
+        }
+        let selected_team = self.state.read(cx).selected_team().cloned();
+        let team_choices = self.state.read(cx).team_choices().to_vec();
+        let recent_folders = self.state.read(cx).recent_folders().to_vec();
+        let folder_branch = self.state.read(cx).folder_branch().map(str::to_string);
+        let team_chip = render_team_chip(&self.state, selected_team, team_choices);
+        let project_chip = render_project_chip(
+            &self.state,
+            effective_working_dir.as_deref(),
+            folder_branch,
+            recent_folders,
+        );
 
         // Model display name: full text for the tooltip, elided text for the
         // button label (AGE-184).
@@ -605,343 +919,224 @@ impl RenderOnce for ChatInput {
                         }
                     })
                     .child(
-                        div()
-                            .w_full()
-                            .px_3()
-                            .py_3()
-                            .bg(cx.theme().secondary)
-                            .child(
-                        div()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .child(Input::new(&input_entity).appearance(false)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .w_full()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap_2()
-                                    .when_some(attachment_popover, |d, popover| {
-                                        // Attach reserves its space like Send.
-                                        d.child(div().flex_shrink_0().child(popover))
-                                    })
-                                    .map(|d| {
-                                        // Display name: last path component or full path.
-                                        // Without a folder the chip still shows, as the
-                                        // place to pick one: `/agent` refuses to start a
-                                        // team without it and points here (AGE-822).
-                                        let (dir_name, full_path_for_tooltip) =
-                                            match effective_working_dir {
-                                                // A folder that no longer exists says so,
-                                                // rather than looking ready (AGE-2129).
-                                                Some(dir) if !dir.is_dir() => (
-                                                    format!(
-                                                        "{} (missing)",
-                                                        dir.file_name()
-                                                            .map(|n| n.to_string_lossy().to_string())
-                                                            .unwrap_or_else(|| {
-                                                                dir.to_string_lossy().to_string()
-                                                            })
-                                                    ),
-                                                    format!(
-                                                        "{} no longer exists: choose another folder",
-                                                        dir.to_string_lossy()
-                                                    ),
-                                                ),
-                                                Some(dir) => (
-                                                    dir.file_name()
-                                                        .map(|n| n.to_string_lossy().to_string())
-                                                        .unwrap_or_else(|| {
-                                                            dir.to_string_lossy().to_string()
-                                                        }),
-                                                    dir.to_string_lossy().to_string(),
-                                                ),
-                                                None => (
-                                                    "Choose folder".to_string(),
-                                                    "No folder: choose the one this chat and \
-                                                     its agents work in"
-                                                        .to_string(),
-                                                ),
-                                            };
-                                        d.child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .min_w_0()
-                                                .flex_shrink()
-                                                .overflow_hidden()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .id("working-dir-selector")
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .px_2()
-                                                        .py_1()
-                                                        .rounded_sm()
-                                                        .cursor_pointer()
-                                                        .text_xs()
-                                                        .text_color(rgb(0x6b7280))
-                                                        .hover(|s| s.bg(rgb(0xe5e7eb)))
-                                                        .tooltip(move |window, cx| {
-                                                            Tooltip::new(
-                                                                full_path_for_tooltip.clone(),
-                                                            )
-                                                            .build(window, cx)
-                                                        })
-                                                        .child(
-                                                            Icon::new(CustomIcon::FolderOpen)
-                                                                .size_3(),
-                                                        )
-                                                        .child(dir_name)
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            move |_event, _window, cx| {
-                                                                let state =
-                                                                    state_for_dir.clone();
-                                                                cx.spawn(async move |cx| {
-                                                                    let receiver = cx
-                                                                        .update(|cx| {
-                                                                            cx.prompt_for_paths(
-                                                                                PathPromptOptions {
-                                                                                    files: false,
-                                                                                    directories:
-                                                                                        true,
-                                                                                    multiple: false,
-                                                                                    prompt: Some(
-                                                                                        "Select Working Directory".into(),
-                                                                                    ),
-                                                                                },
-                                                                            )
-                                                                        })
-                                                                        .ok()?;
-
-                                                                    if let Ok(Some(paths)) =
-                                                                        receiver.await.ok()?
-                                                                        && let Some(path) =
-                                                                            paths.into_iter().next()
-                                                                        {
-                                                                            state
-                                                                                .update(
-                                                                                    cx,
-                                                                                    |state, cx| {
-                                                                                        state.set_working_dir(
-                                                                                            Some(
-                                                                                                path,
-                                                                                            ),
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                )
-                                                                                .ok()?;
-                                                                        }
-                                                                    Some(())
-                                                                })
-                                                                .detach();
-                                                            },
-                                                        ),
-                                                )
-                                                .when(has_working_dir_override, |d| {
-                                                    d.child(
-                                                        div()
-                                                            .id("working-dir-reset")
-                                                            .px_1()
-                                                            .py_1()
-                                                            .rounded_sm()
-                                                            .cursor_pointer()
-                                                            .text_xs()
-                                                            .text_color(rgb(0x9ca3af))
-                                                            .hover(|s| s.bg(rgb(0xe5e7eb)))
-                                                            .tooltip(|window, cx| {
-                                                                Tooltip::new(
-                                                                    "Reset to global working directory",
-                                                                )
-                                                                .build(window, cx)
-                                                            })
-                                                            .child("×")
-                                                            .on_mouse_down(
-                                                                MouseButton::Left,
-                                                                move |_event, _window, cx| {
-                                                                    state_for_dir_reset
-                                                                        .update(
-                                                                            cx,
-                                                                            |state, cx| {
-                                                                                state.set_working_dir(
-                                                                                    None,
-                                                                                    cx,
-                                                                                );
-                                                                            },
-                                                                        );
-                                                                },
-                                                            ),
-                                                    )
-                                                }),
-                                        )
-                                    })
-                                    .child(div().flex_grow())
-                                    .child(
-                                        // The model selector is the flexible
-                                        // element: it shrinks and clips before
-                                        // Send ever loses space (AGE-184).
-                                        div()
-                                            .id("model-selector-slot")
-                                            .flex()
-                                            .min_w_0()
-                                            .flex_shrink()
-                                            .overflow_hidden()
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(model_tooltip.clone()).build(window, cx)
-                                            })
-                                            .child(if local_picker_offered {
-                                                model_popover.into_any_element()
-                                            } else {
-                                                // Hosted: the server's model, a label and not a
-                                                // picker (AGE-849).
+                        div().w_full().px_3().py_3().bg(cx.theme().secondary).child(
+                            div()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .child(Input::new(&input_entity).appearance(false)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap_2()
+                                        .when_some(attachment_popover, |d, popover| {
+                                            // Attach reserves its space like Send.
+                                            d.child(div().flex_shrink_0().child(popover))
+                                        })
+                                        .child(team_chip)
+                                        .child(project_chip)
+                                        .when(has_working_dir_override, |d| {
+                                            d.child(
                                                 div()
-                                                    .id("model-hosted")
-                                                    .px_2()
-                                                    .text_sm()
-                                                    .truncate()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(model_display.clone())
-                                                    .into_any_element()
-                                            }),
-                                    )
-                                    .when(is_streaming, |row| {
-                                        // Send stays while a reply streams: the
-                                        // message waits in the conversation's
-                                        // mailbox and runs when the reply ends
-                                        // (AGE-482). Enter does the same.
-                                        row.child(
-                                            div()
-                                                .id("send-queued")
-                                                .flex_shrink_0()
-                                                .px_3()
-                                                .py_1()
-                                                .rounded_sm()
-                                                .text_color(cx.theme().primary_foreground)
-                                                .cursor_pointer()
-                                                .bg(cx.theme().primary)
-                                                .hover(|style| style.bg(cx.theme().primary_hover))
-                                                .tooltip(|window, cx| {
-                                                    Tooltip::new(
-                                                        "Sent after the current reply finishes",
-                                                    )
-                                                    .build(window, cx)
-                                                })
-                                                .child("Send")
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    move |_event, _window, cx| {
-                                                        state_for_queue.update(cx, |state, cx| {
-                                                            state.send_message(cx);
-                                                        });
-                                                    },
-                                                ),
-                                        )
-                                    })
-                                    .child(
-                                        // Send/Stop button (conditional based on streaming state).
-                                        // Fixed size, never shrinks: it must stay
-                                        // fully rendered and hit-testable.
-                                        div()
-                                            .flex_shrink_0()
-                                            .px_3()
-                                            .py_1()
-                                            .rounded_sm()
-                                            .text_color(cx.theme().primary_foreground)
-                                            .cursor_pointer()
-                                            .when(is_streaming, |div| {
-                                                // Stop button when streaming
-                                                div.bg(cx.theme().danger)
-                                                    .hover(|style| style.bg(cx.theme().danger_hover))
-                                                    .child("Stop")
+                                                    .id("working-dir-reset")
+                                                    .px_1()
+                                                    .py_1()
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .text_color(rgb(0x9ca3af))
+                                                    .hover(|s| s.bg(rgb(0xe5e7eb)))
+                                                    .tooltip(|window, cx| {
+                                                        Tooltip::new(
+                                                            "Reset to global working directory",
+                                                        )
+                                                        .build(window, cx)
+                                                    })
+                                                    .child("\u{d7}")
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         move |_event, _window, cx| {
-                                                            state_for_stop.update(
+                                                            state_for_dir_reset.update(
                                                                 cx,
                                                                 |state, cx| {
-                                                                    state.stop_stream(cx);
+                                                                    state.set_working_dir(None, cx);
                                                                 },
                                                             );
                                                         },
-                                                    )
-                                            })
-                                            .when(!is_streaming, |div| {
-                                                // Send button when not streaming
-                                                div.bg(cx.theme().primary)
+                                                    ),
+                                            )
+                                        })
+                                        .child(div().flex_grow())
+                                        .child(
+                                            // The model selector is the flexible
+                                            // element: it shrinks and clips before
+                                            // Send ever loses space (AGE-184).
+                                            div()
+                                                .id("model-selector-slot")
+                                                .flex()
+                                                .min_w_0()
+                                                .flex_shrink()
+                                                .overflow_hidden()
+                                                .tooltip(move |window, cx| {
+                                                    Tooltip::new(model_tooltip.clone())
+                                                        .build(window, cx)
+                                                })
+                                                .child(if local_picker_offered {
+                                                    model_popover.into_any_element()
+                                                } else {
+                                                    // Hosted: the server's model, a label and not a
+                                                    // picker (AGE-849).
+                                                    div()
+                                                        .id("model-hosted")
+                                                        .px_2()
+                                                        .text_sm()
+                                                        .truncate()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(model_display.clone())
+                                                        .into_any_element()
+                                                }),
+                                        )
+                                        .when(is_streaming, |row| {
+                                            // Send stays while a reply streams: the
+                                            // message waits in the conversation's
+                                            // mailbox and runs when the reply ends
+                                            // (AGE-482). Enter does the same.
+                                            row.child(
+                                                div()
+                                                    .id("send-queued")
+                                                    .flex_shrink_0()
+                                                    .px_3()
+                                                    .py_1()
+                                                    .rounded_sm()
+                                                    .text_color(cx.theme().primary_foreground)
+                                                    .cursor_pointer()
+                                                    .bg(cx.theme().primary)
                                                     .hover(|style| {
                                                         style.bg(cx.theme().primary_hover)
+                                                    })
+                                                    .tooltip(|window, cx| {
+                                                        Tooltip::new(
+                                                            "Sent after the current reply finishes",
+                                                        )
+                                                        .build(window, cx)
                                                     })
                                                     .child("Send")
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         move |_event, _window, cx| {
-                                                            state_for_send.update(
+                                                            state_for_queue.update(
                                                                 cx,
                                                                 |state, cx| {
                                                                     state.send_message(cx);
                                                                 },
                                                             );
                                                         },
-                                                    )
-                                            }),
-                                    ),
-                            )
-                            .when(!attachments.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .gap_2()
-                                        .p_2()
-                                        .mt_2()
-                                        .rounded_lg()
-                                        .children(attachments.iter().enumerate().map(
-                                            |(index, path)| {
-                                                render_file_chip(
-                                                    path,
-                                                    index,
-                                                    &self.state,
-                                                    &thumbnail_cache,
-                                                )
-                                            },
-                                        )),
+                                                    ),
+                                            )
+                                        })
+                                        .child(
+                                            // Send/Stop button (conditional based on streaming state).
+                                            // Fixed size, never shrinks: it must stay
+                                            // fully rendered and hit-testable.
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_3()
+                                                .py_1()
+                                                .rounded_sm()
+                                                .text_color(cx.theme().primary_foreground)
+                                                .cursor_pointer()
+                                                .when(is_streaming, |div| {
+                                                    // Stop button when streaming
+                                                    div.bg(cx.theme().danger)
+                                                        .hover(|style| {
+                                                            style.bg(cx.theme().danger_hover)
+                                                        })
+                                                        .child("Stop")
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            move |_event, _window, cx| {
+                                                                state_for_stop.update(
+                                                                    cx,
+                                                                    |state, cx| {
+                                                                        state.stop_stream(cx);
+                                                                    },
+                                                                );
+                                                            },
+                                                        )
+                                                })
+                                                .when(!is_streaming, |div| {
+                                                    // Send button when not streaming
+                                                    div.bg(cx.theme().primary)
+                                                        .hover(|style| {
+                                                            style.bg(cx.theme().primary_hover)
+                                                        })
+                                                        .child("Send")
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            move |_event, _window, cx| {
+                                                                state_for_send.update(
+                                                                    cx,
+                                                                    |state, cx| {
+                                                                        state.send_message(cx);
+                                                                    },
+                                                                );
+                                                            },
+                                                        )
+                                                }),
+                                        ),
                                 )
-                            })
-                            .when(!context_paths.is_empty() || open_artifact.is_some(), |d| {
-                                d.child(render_composer_context_chips(
-                                    &self.state,
-                                    &context_paths,
-                                    open_artifact.as_ref(),
-                                    context_root.as_deref(),
-                                    cx,
-                                ))
-                            })
-                            .when_some(terminal_context, |d, context| {
-                                let state = state_for_terminal_context.clone();
-                                d.child(div().flex().flex_row().px_2().mt_2().child(
-                                    render_context_chip(
-                                        "composer-terminal-context",
-                                        &context,
-                                        Some(std::rc::Rc::new(move |cx: &mut App| {
-                                            state.update(cx, |state, cx| {
-                                                state.remove_terminal_context(cx)
-                                            });
-                                        })),
+                                .when(!attachments.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap_2()
+                                            .p_2()
+                                            .mt_2()
+                                            .rounded_lg()
+                                            .children(attachments.iter().enumerate().map(
+                                                |(index, path)| {
+                                                    render_file_chip(
+                                                        path,
+                                                        index,
+                                                        &self.state,
+                                                        &thumbnail_cache,
+                                                    )
+                                                },
+                                            )),
+                                    )
+                                })
+                                .when(!context_paths.is_empty() || open_artifact.is_some(), |d| {
+                                    d.child(render_composer_context_chips(
+                                        &self.state,
+                                        &context_paths,
+                                        open_artifact.as_ref(),
+                                        context_root.as_deref(),
                                         cx,
-                                    ),
-                                ))
-                            }),
-                    ),
+                                    ))
+                                })
+                                .when_some(terminal_context, |d, context| {
+                                    let state = state_for_terminal_context.clone();
+                                    d.child(div().flex().flex_row().px_2().mt_2().child(
+                                        render_context_chip(
+                                            "composer-terminal-context",
+                                            &context,
+                                            Some(std::rc::Rc::new(move |cx: &mut App| {
+                                                state.update(cx, |state, cx| {
+                                                    state.remove_terminal_context(cx)
+                                                });
+                                            })),
+                                            cx,
+                                        ),
+                                    ))
+                                }),
+                        ),
                     ),
             )
     }

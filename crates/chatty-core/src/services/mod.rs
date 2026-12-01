@@ -79,6 +79,9 @@ pub mod plugin_llm;
 #[cfg(feature = "pptx")]
 pub mod pptx_render;
 pub mod project_instructions;
+/// The folders the desktop composer's Project chip offers, with their git
+/// branch (AGE-2359).
+pub mod recent_folders;
 /// Researchers' notes kept in the workspace, a lead's results carrying a
 /// reference to each (AGE-1295).
 pub mod research_notes;
@@ -120,6 +123,9 @@ pub mod swarm_trace;
 /// The team directory: roster, leader role, verification, skill and turn
 /// budget in one place, with the presets compiled in (ADR-0011 C13 / AGE-407).
 pub mod team;
+/// The teams the desktop composer's Team chip lists: the presets and the
+/// installed teams, with who works in each (AGE-2359).
+pub mod team_choices;
 /// A team's report file: the citation check and the cost footer the host
 /// appends when the run ends (AGE-910).
 pub mod team_report;

@@ -402,6 +402,10 @@ impl AgentBuildContext {
     /// delegation tools (DP-1).
     pub fn from_spec(spec: &AgentSpec, services: AgentServices) -> Result<SpecBuild, SpecErrors> {
         spec.validate(None)?;
+        // A spec run on its own (`/agent video-lead`) gets the same words a
+        // team run gives it: today's date and the film engine's command in
+        // place of their tokens, not the tokens themselves (AGE-2359).
+        let spec = &crate::services::team::with_tokens_filled(spec, dirs::data_dir().as_deref());
         let mut services = services;
         let settings = services.exec_settings.take().map(|mut settings| {
             if let Some(turns) = spec.budget.max_agent_turns {
