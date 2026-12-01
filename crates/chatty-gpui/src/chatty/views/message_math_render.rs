@@ -53,8 +53,123 @@ impl RenderOnce for MarkdownContent {
 
         // Links in model output open only http(s)/mailto (AGE-1262).
         let content = super::safe_links::neuter_unsafe_links(&self.content).into_owned();
-        TextView::markdown(id, content, window, cx).selectable(true)
+        // gpui-component draws a table cell on one line, cut off with "…",
+        // so a table with long text could not be read. Such a table is drawn
+        // as a grid whose cells wrap; the rest of the text stays markdown.
+        if let Some(parts) = split_wrapping_tables(&content) {
+            let message_index = self.message_index;
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .children(parts.into_iter().map(|part| {
+                    match part {
+                        ContentPart::Markdown(text) => MarkdownContent {
+                            content: text,
+                            message_index,
+                        }
+                        .into_any_element(),
+                        ContentPart::Table(lines) => render_wrapping_table(&lines),
+                    }
+                }))
+                .into_any_element();
+        }
+        TextView::markdown(id, content, window, cx)
+            .selectable(true)
+            .into_any_element()
     }
+}
+
+/// A cell longer than this (in characters) does not fit one line of a chat.
+const LONG_CELL_CHARS: usize = 40;
+
+/// A run of message text, or a table drawn by [`render_wrapping_table`].
+#[derive(Debug, PartialEq, Eq)]
+enum ContentPart {
+    Markdown(String),
+    Table(Vec<String>),
+}
+
+/// Whether `line` is a table's `|---|---|` separator row.
+fn is_separator_row(line: &str) -> bool {
+    let text = line.trim();
+    text.starts_with('|')
+        && text.contains("---")
+        && text.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+}
+
+/// Split `content` around its tables with a long cell, leaving every other
+/// table, and everything in a code fence, in the markdown parts. `None` when
+/// there is no such table, so the common message is parsed as before.
+///
+/// A table with a link or an image in it stays markdown: its cells would
+/// show the link's source otherwise.
+fn split_wrapping_tables(content: &str) -> Option<Vec<ContentPart>> {
+    if !content.contains('|') {
+        return None;
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    let mut parts: Vec<ContentPart> = Vec::new();
+    let mut markdown = String::new();
+    let mut in_fence = false;
+    let mut found = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+        }
+        let starts_table = !in_fence
+            && trimmed.starts_with('|')
+            && lines.get(i + 1).is_some_and(|next| is_separator_row(next));
+        if starts_table {
+            let end = i + lines[i..]
+                .iter()
+                .take_while(|row| row.trim_start().starts_with('|'))
+                .count();
+            let block = &lines[i..end];
+            let long = block
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| *n != 1)
+                .flat_map(|(_, row)| row.split('|'))
+                .any(|cell| cell.trim().chars().count() > LONG_CELL_CHARS);
+            let linked = block.iter().any(|row| row.contains("]("));
+            if long && !linked {
+                found = true;
+                if !markdown.trim().is_empty() {
+                    parts.push(ContentPart::Markdown(std::mem::take(&mut markdown)));
+                } else {
+                    markdown.clear();
+                }
+                parts.push(ContentPart::Table(
+                    block.iter().map(|row| (*row).to_string()).collect(),
+                ));
+                i = end;
+                continue;
+            }
+        }
+        markdown.push_str(line);
+        markdown.push('\n');
+        i += 1;
+    }
+    if !found {
+        return None;
+    }
+    if !markdown.trim().is_empty() {
+        parts.push(ContentPart::Markdown(markdown));
+    }
+    Some(parts)
+}
+
+/// A table of text, each cell wrapping inside its column.
+fn render_wrapping_table(lines: &[String]) -> AnyElement {
+    let block: Vec<Vec<Piece>> = lines
+        .iter()
+        .map(|line| vec![Piece::Text(line.clone())])
+        .collect();
+    render_math_table(&block)
 }
 
 fn content_key(content: &str) -> u64 {
@@ -674,6 +789,51 @@ fn split_cells<'a>(line: &[Piece<'a>]) -> Vec<Vec<Piece<'a>>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_table_with_a_long_cell_is_split_out_of_the_markdown() {
+        let long = "x".repeat(60);
+        let content = format!("Intro\n\n| a | b |\n| --- | --- |\n| 1 | {long} |\n\nAfter\n");
+        let parts = super::split_wrapping_tables(&content).expect("a long cell");
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], super::ContentPart::Markdown("Intro\n\n".into()));
+        assert_eq!(
+            parts[1],
+            super::ContentPart::Table(vec![
+                "| a | b |".into(),
+                "| --- | --- |".into(),
+                format!("| 1 | {long} |"),
+            ])
+        );
+        assert_eq!(parts[2], super::ContentPart::Markdown("\nAfter\n".into()));
+    }
+
+    #[test]
+    fn a_table_of_short_cells_stays_markdown() {
+        let content = "| a | b |\n| --- | --- |\n| 1 | 2 |\n";
+        assert!(super::split_wrapping_tables(content).is_none());
+        assert!(super::split_wrapping_tables("no table here").is_none());
+    }
+
+    #[test]
+    fn a_table_with_a_link_or_in_a_code_fence_stays_markdown() {
+        let long = "y".repeat(60);
+        let linked = format!("| a |\n| --- |\n| [{long}](https://example.com) |\n");
+        assert!(super::split_wrapping_tables(&linked).is_none());
+        let fenced = format!("```\n| a |\n| --- |\n| {long} |\n```\n");
+        assert!(super::split_wrapping_tables(&fenced).is_none());
+    }
+
+    #[test]
+    fn a_long_cell_in_the_header_counts_and_two_tables_split_separately() {
+        let long = "z".repeat(50);
+        let content = format!("| {long} |\n| --- |\n| 1 |\n\ntext\n\n| s |\n| --- |\n| t |\n");
+        let parts = super::split_wrapping_tables(&content).expect("a long header");
+        assert!(matches!(parts[0], super::ContentPart::Table(_)));
+        // The short second table is left in the markdown part after it.
+        assert!(matches!(&parts[1], super::ContentPart::Markdown(text) if text.contains("| s |")));
+        assert_eq!(parts.len(), 2);
+    }
     use super::{Emphasis, LineKind, line_prefix, parse_emphasis, word_ranges};
 
     #[test]
