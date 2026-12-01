@@ -175,16 +175,52 @@ DMG_STAGING=$(mktemp -d)
 cp -r "${APP_BUNDLE}" "${DMG_STAGING}/"
 ln -s /Applications "${DMG_STAGING}/Applications"
 
-hdiutil create -volname "${APP_NAME}" -srcfolder "${DMG_STAGING}" -ov -format UDZO "${DMG_NAME}" 2>/dev/null || {
-    echo "Note: DMG creation skipped (hdiutil not available or failed)"
+# `hdiutil create` fails or hangs now and then on CI runners (the release of
+# v0.9.15 lost its macOS build to it, twice). Show its own error, give each
+# try five minutes, and try three times before giving up.
+create_dmg() {
+    hdiutil create -volname "${APP_NAME}" -srcfolder "${DMG_STAGING}" -ov -format UDZO "${DMG_NAME}" &
+    local pid=$!
+    ( sleep "${DMG_TIMEOUT:-300}"; kill -9 "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+    local watchdog=$!
+    local status=0
+    wait "$pid" || status=$?
+    # The watchdog's own `sleep` too, or it holds the step's output open.
+    pkill -P "$watchdog" 2>/dev/null || true
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+    return "$status"
+}
+
+dmg_created=0
+for attempt in 1 2 3; do
+    rm -f "${DMG_NAME}"
+    if create_dmg && [ -f "${DMG_NAME}" ]; then
+        dmg_created=1
+        break
+    fi
+    echo "hdiutil create failed (attempt ${attempt} of 3)" >&2
+    hdiutil info 2>&1 | tail -20 >&2 || true
+    sleep 15
+done
+
+if [ "$dmg_created" != 1 ]; then
+    # A release cannot be notarized or published without the DMG: stop here
+    # rather than submit a file that is not there.
+    if [ "$SIGNING_IDENTITY" != "-" ] && [ -n "$NOTARIZE_APPLE_ID" ] && [ -n "$NOTARIZE_TEAM_ID" ]; then
+        echo "Error: could not create ${DMG_NAME}" >&2
+        rm -rf "${DMG_STAGING}"
+        exit 1
+    fi
+    echo "Note: DMG creation skipped (hdiutil failed)"
     echo "You can create a DMG manually with:"
     echo "  hdiutil create -volname ${APP_NAME} -srcfolder ${APP_BUNDLE} -ov -format UDZO ${DMG_NAME}"
-}
+fi
 
 rm -rf "${DMG_STAGING}"
 
 # Optional: Notarization (requires NOTARIZE_APPLE_ID and NOTARIZE_TEAM_ID env vars)
-if [ "$SIGNING_IDENTITY" != "-" ] && [ -n "$NOTARIZE_APPLE_ID" ] && [ -n "$NOTARIZE_TEAM_ID" ]; then
+if [ "$dmg_created" = 1 ] && [ "$SIGNING_IDENTITY" != "-" ] && [ -n "$NOTARIZE_APPLE_ID" ] && [ -n "$NOTARIZE_TEAM_ID" ]; then
     echo "Submitting for notarization..."
     # Sign the DMG as well
     codesign --sign "${SIGNING_IDENTITY}" --timestamp "${DMG_NAME}"
