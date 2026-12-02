@@ -1064,12 +1064,28 @@ impl AgentClient {
             None
         };
 
-        // Memory tools
+        // Memory tools. Step 2 replaces this wrapping with a store chosen on
+        // the build context.
+        let memory_store: Option<std::sync::Arc<dyn crate::memory::MemoryStore>> =
+            memory_service.as_ref().and_then(|mem_svc| {
+                #[cfg(feature = "memory")]
+                {
+                    Some(std::sync::Arc::new(crate::memory::mv2::Mv2MemoryStore::new(
+                        mem_svc.clone(),
+                    ))
+                        as std::sync::Arc<dyn crate::memory::MemoryStore>)
+                }
+                #[cfg(not(feature = "memory"))]
+                {
+                    let _ = mem_svc;
+                    None
+                }
+            });
         let (remember_tool, save_skill_tool, search_memory_tool): (
             Option<RememberTool>,
             Option<SaveSkillTool>,
             Option<SearchMemoryTool>,
-        ) = if let Some(ref mem_svc) = memory_service {
+        ) = if let Some(store) = memory_store {
             let has_embeddings = embedding_service.is_some();
             tracing::info!(semantic_search = has_embeddings, "Memory tools enabled");
             let workspace_dir = exec_settings
@@ -1078,22 +1094,21 @@ impl AgentClient {
                 .map(std::path::PathBuf::from);
             (
                 Some(RememberTool::new(
-                    mem_svc.clone(),
+                    store.clone(),
                     embedding_service.clone(),
+                    None,
+                    "agent".to_string(),
                 )),
-                Some(SaveSkillTool::new(
-                    mem_svc.clone(),
-                    embedding_service.clone(),
-                )),
+                Some(SaveSkillTool::new(store.clone(), embedding_service.clone())),
                 Some(SearchMemoryTool::new(
-                    mem_svc.clone(),
+                    store,
                     embedding_service.clone(),
                     skill_service.clone(),
                     workspace_dir,
                 )),
             )
         } else {
-            tracing::info!("Memory tools disabled: no MemoryService provided");
+            tracing::info!("Memory tools disabled: no memory store available");
             (None, None, None)
         };
 

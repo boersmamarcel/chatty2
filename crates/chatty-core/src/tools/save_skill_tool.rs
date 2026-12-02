@@ -1,10 +1,12 @@
 use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tracing::warn;
 
+use crate::memory::{MemoryStore, NewMemory};
 use crate::services::embedding_service::EmbeddingService;
-use crate::services::memory_service::MemoryService;
 use crate::tools::ToolError;
+use crate::tools::search_memory_tool::memory_error_to_tool_error;
 
 /// Title prefix used to mark skill entries in memory.
 /// The injection code uses this prefix to partition facts from procedures.
@@ -46,14 +48,14 @@ pub struct SaveSkillArgs {
 /// performed because they may contain different, complementary information.
 #[derive(Clone)]
 pub struct SaveSkillTool {
-    memory_service: MemoryService,
+    store: Arc<dyn MemoryStore>,
     embedding_service: Option<EmbeddingService>,
 }
 
 impl SaveSkillTool {
-    pub fn new(memory_service: MemoryService, embedding_service: Option<EmbeddingService>) -> Self {
+    pub fn new(store: Arc<dyn MemoryStore>, embedding_service: Option<EmbeddingService>) -> Self {
         Self {
-            memory_service,
+            store,
             embedding_service,
         }
     }
@@ -130,28 +132,25 @@ impl Tool for SaveSkillTool {
         let content = format!("Description: {}\n{}", args.description, steps_text);
         let title = format!("{}{}", SKILL_TITLE_PREFIX, args.name);
 
-        if let Some(ref embed_svc) = self.embedding_service {
+        let embedding = if let Some(ref embed_svc) = self.embedding_service {
             match embed_svc.embed(&content).await {
-                Ok(embedding) => {
-                    self.memory_service
-                        .remember_with_embedding(&content, embedding, Some(&title), &[])
-                        .await
-                        .map_err(|e| ToolError::OperationFailed(e.to_string()))?;
-                }
+                Ok(embedding) => Some(embedding),
                 Err(e) => {
                     warn!(error = ?e, "Embedding failed, falling back to BM25-only storage");
-                    self.memory_service
-                        .remember(&content, Some(&title), &[])
-                        .await
-                        .map_err(|e| ToolError::OperationFailed(e.to_string()))?;
+                    None
                 }
             }
         } else {
-            self.memory_service
-                .remember(&content, Some(&title), &[])
-                .await
-                .map_err(|e| ToolError::OperationFailed(e.to_string()))?;
-        }
+            None
+        };
+
+        let mut memory = NewMemory::new(content);
+        memory.title = Some(title);
+        memory.embedding = embedding;
+        self.store
+            .remember(memory)
+            .await
+            .map_err(memory_error_to_tool_error)?;
 
         Ok(format!("Skill saved: \"{}\"", args.name))
     }
