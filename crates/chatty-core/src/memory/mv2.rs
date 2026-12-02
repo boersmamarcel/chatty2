@@ -174,11 +174,18 @@ impl MemoryStore for Mv2MemoryStore {
         let lex = self.service.search(&query.text, Some(query.limit)).await?;
         let hits = match &query.embedding {
             Some(embedding) => {
-                let vec = self
+                // A failed vector search is not fatal: use the keyword hits.
+                match self
                     .service
                     .search_vec(embedding.clone(), Some(query.limit))
-                    .await?;
-                merge_search_results(lex, vec, query.limit)
+                    .await
+                {
+                    Ok(vec) => merge_search_results(lex, vec, query.limit),
+                    Err(error) => {
+                        tracing::warn!(%error, "vector memory search failed, using keyword results");
+                        lex
+                    }
+                }
             }
             None => lex,
         };
@@ -264,6 +271,24 @@ mod tests {
             store
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_vector_search_falls_back_to_keyword_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Mv2MemoryStore::new(open_service(dir.path()));
+        store
+            .remember(NewMemory::new("the zebra sleeps standing up"))
+            .await
+            .unwrap();
+        // Vector search is not enabled on this service, so it fails.
+        let query = SearchQuery {
+            text: "zebra".to_string(),
+            limit: 5,
+            embedding: Some(vec![0.1, 0.2, 0.3]),
+        };
+        let hits = store.search(&query).await.unwrap();
+        assert_eq!(hits.len(), 1);
     }
 
     #[tokio::test]

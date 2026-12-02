@@ -2073,8 +2073,7 @@ mod tests {
     }
 
     /// A store on the build context alone (no `memory_service`) is enough
-    /// for the three memory tools, and `remember` writes the agent's
-    /// provenance to it.
+    /// for the three memory tools.
     #[tokio::test]
     async fn a_memory_store_on_the_context_gives_the_memory_tools() {
         use super::{AgentBuildContext, AgentClient, AgentServices};
