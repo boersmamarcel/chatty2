@@ -1171,7 +1171,7 @@ mod tests {
         assert_eq!(opts.tags, vec!["k1".to_string(), "k2".to_string()]);
 
         let dir = tempfile::tempdir().unwrap();
-        let mut m = Memvid::create(&dir.path().join("t.mv2")).unwrap();
+        let mut m = Memvid::create(dir.path().join("t.mv2")).unwrap();
         m.enable_lex().unwrap();
         let tags = vec![("k1".to_string(), "v1".to_string())];
         handle_remember(&mut m, "raw frame text", None, &tags).unwrap();

@@ -21,3 +21,7 @@
 - mv2.rs tests: conformance over a fresh tempdir per `make` call (service opened on a helper thread because `make` is sync), and a legacy-entry test (scope User, author unknown, not tainted, id `legacy-<n>`, found by search, delete accepts it).
 - docs/agent-memory.md: new section "The MemoryStore trait".
 - `cargo test -p chatty-core --lib memory` (33 pass), `cargo check -p chatty-core --no-default-features --features mcp` and `cargo fmt --check` pass.
+
+## 2026-12-02 step 7 (fix round 1)
+- Failed: `cargo clippy -p chatty-core --all-targets -- -D warnings` flagged clippy::needless-borrows-for-generic-args in the test I added in step 2 (memory_service.rs: `Memvid::create(&dir.path().join("t.mv2"))`). The `&` borrows a temporary PathBuf that already satisfies the generic bound.
+- Fix: dropped the `&`. Clippy (-D warnings, --all-targets) clean, `cargo fmt --check` clean, `cargo test -p chatty-core --lib memory` 33 pass.
