@@ -157,7 +157,31 @@ enum MemoryCommand {
 pub struct MemoryService {
     cmd_tx: mpsc::Sender<MemoryCommand>,
     path: PathBuf,
+    /// Notices recorded while opening (empty on a clean open).
+    notices: Vec<String>,
 }
+
+/// Why a memory file could not be opened, for callers that want to react to
+/// one case (match it, or `downcast_ref` it from an `anyhow::Error`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoryOpenError {
+    /// Another `MemoryService` (a Chatty window or another program) holds the
+    /// file. Nothing was changed.
+    InUse { path: PathBuf },
+}
+
+impl std::fmt::Display for MemoryOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InUse { .. } => write!(
+                f,
+                "Memory is in use by another Chatty window or program. This one runs without memory."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MemoryOpenError {}
 
 impl MemoryService {
     /// Open an existing memory file or create a new one.
@@ -175,7 +199,7 @@ impl MemoryService {
         let path = data_dir.join("memory.mv2");
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<MemoryCommand>(32);
-        let (init_tx, init_rx) = oneshot::channel::<Result<()>>();
+        let (init_tx, init_rx) = oneshot::channel::<Result<Vec<String>>>();
 
         let thread_path = path.clone();
 
@@ -187,12 +211,27 @@ impl MemoryService {
             .context("Failed to spawn memory thread")?;
 
         // Await init (non-blocking: yields to executor while the thread works)
-        init_rx
+        let notices = match init_rx
             .await
             .context("Memory thread panicked during init")?
-            .context("Memory initialization failed")?;
+        {
+            Ok(notices) => notices,
+            // Callers match this one; keep it the outermost error.
+            Err(e) if e.downcast_ref::<MemoryOpenError>().is_some() => return Err(e),
+            Err(e) => return Err(e.context("Memory initialization failed")),
+        };
 
-        Ok(Self { cmd_tx, path })
+        Ok(Self {
+            cmd_tx,
+            path,
+            notices,
+        })
+    }
+
+    /// Notices recorded while opening the memory file, for the UI to show.
+    /// Empty on a clean open.
+    pub fn startup_notices(&self) -> Vec<String> {
+        self.notices.clone()
     }
 
     /// Store a memory entry with an optional title and key-value tags.
@@ -478,12 +517,21 @@ impl MemoryService {
 fn run_memory_thread(
     path: PathBuf,
     mut cmd_rx: mpsc::Receiver<MemoryCommand>,
-    init_tx: oneshot::Sender<Result<()>>,
+    init_tx: oneshot::Sender<Result<Vec<String>>>,
 ) {
     // Phase 1: Open/create + enable lex — all on this thread
-    let mut memvid = match init_memvid(&path) {
+    // Declared first, so it is released last.
+    let _claim = match claim_memory_file(&path) {
+        Ok(claim) => claim,
+        Err(e) => {
+            let _ = init_tx.send(Err(e));
+            return;
+        }
+    };
+    let mut notices = Vec::new();
+    let mut memvid = match init_memvid(&path, &mut notices) {
         Ok(m) => {
-            let _ = init_tx.send(Ok(()));
+            let _ = init_tx.send(Ok(notices));
             m
         }
         Err(e) => {
@@ -761,6 +809,125 @@ fn is_writer_lock_race(err: &anyhow::Error) -> bool {
     })
 }
 
+/// The claim one `MemoryService` holds on a memory file while it runs.
+///
+/// The claim is an exclusive OS lock on a small side file,
+/// `memory.mv2.open-lock`, not on `memory.mv2` itself: memvid replaces the
+/// data file with a new one on every commit, which leaves the lock memvid took
+/// on the old file behind. The side file is never replaced and never holds
+/// data. Dropping the claim releases the lock.
+#[cfg(feature = "memory")]
+struct MemoryClaim {
+    _file: std::fs::File,
+}
+
+/// Take the claim on `path`, or fail with `MemoryOpenError::InUse`. Never
+/// waits long: a holder that is only just closing gets one second to let go,
+/// so the whole check stays well under 2 seconds. It runs before anything
+/// reads, copies or opens the memory file.
+#[cfg(feature = "memory")]
+fn claim_memory_file(path: &Path) -> Result<MemoryClaim> {
+    const GRACE: std::time::Duration = std::time::Duration::from_millis(1000);
+    const STEP: std::time::Duration = std::time::Duration::from_millis(50);
+    let lock_path = path.with_extension("mv2.open-lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("Failed to open {}", lock_path.display()))?;
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(MemoryClaim { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < GRACE => {
+                std::thread::sleep(STEP);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(MemoryOpenError::InUse {
+                    path: path.to_path_buf(),
+                }
+                .into());
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(anyhow::Error::new(e)
+                    .context("Failed to check whether the memory file is in use"));
+            }
+        }
+    }
+}
+
+/// What the startup probe found wrong with the lexical index.
+#[cfg(feature = "memory")]
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeProblem {
+    /// The index was never switched on for this handle.
+    NotEnabled,
+    /// The index itself is damaged.
+    Corrupt,
+    /// Anything else: not a reason to touch the file.
+    Other,
+}
+
+#[cfg(feature = "memory")]
+fn classify_probe_error(err: &MemvidError) -> ProbeProblem {
+    match err {
+        MemvidError::LexNotEnabled => ProbeProblem::NotEnabled,
+        // Writer lock contention is a busy file, not a damaged one.
+        MemvidError::Tantivy { reason }
+            if !(reason.contains("LockBusy") || reason.contains("index writer unavailable")) =>
+        {
+            ProbeProblem::Corrupt
+        }
+        _ => ProbeProblem::Other,
+    }
+}
+
+/// The search the startup health check runs on an existing file.
+#[cfg(feature = "memory")]
+fn probe_search(memvid: &mut Memvid) -> std::result::Result<(), MemvidError> {
+    let probe = SearchRequest {
+        query: "health_check".to_string(),
+        top_k: 1,
+        snippet_chars: 0,
+        uri: None,
+        scope: None,
+        cursor: None,
+        temporal: None,
+        as_of_frame: None,
+        as_of_ts: None,
+        no_sketch: false,
+        acl_context: None,
+        acl_enforcement_mode: Default::default(),
+    };
+    memvid.search(probe).map(|_| ())
+}
+
+/// Move a damaged memory file aside as `memory.mv2.corrupt-<unix seconds>`
+/// (same directory, bytes untouched) and return the new file's name.
+#[cfg(feature = "memory")]
+fn move_corrupt_aside(path: &Path) -> Result<String> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let base = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "memory.mv2".into());
+    let mut name = format!("{base}.corrupt-{secs}");
+    let mut n = 1;
+    while path.with_file_name(&name).exists() {
+        name = format!("{base}.corrupt-{secs}-{n}");
+        n += 1;
+    }
+    let target = path.with_file_name(&name);
+    std::fs::rename(path, &target)
+        .with_context(|| format!("Failed to move damaged memory file to {}", target.display()))?;
+    Ok(name)
+}
+
 /// Open an existing memory file and enable lexical search, restoring the file
 /// from a copy when the open fails.
 ///
@@ -812,12 +979,24 @@ fn contains_new_frame_with_payload(memvid: &mut Memvid, from: usize, content: &s
 /// Opening and creating both commit, so both are retried on the tantivy
 /// writer-lock race (AGE-1637); a retried create truncates the half-made file.
 ///
-/// After opening an existing file, runs a health check to detect a corrupted
-/// lex index. If the index is broken (e.g. empty manifest from a previous bug),
-/// recreates the file to restore working lex search. This is a one-time
-/// self-healing step — data stored with a broken lex index is unrecoverable.
+/// After opening an existing file, a health check searches the lexical index.
+/// Only two findings change anything: "not enabled" switches the index on and
+/// keeps the file; "corrupt" moves the file aside (never deletes it), starts a
+/// new empty one and records a notice in `notices`. Any other error is
+/// returned and the file is left alone.
 #[cfg(feature = "memory")]
-fn init_memvid(path: &Path) -> Result<Memvid> {
+fn init_memvid(path: &Path, notices: &mut Vec<String>) -> Result<Memvid> {
+    init_memvid_with(path, notices, probe_search)
+}
+
+/// `init_memvid` with the health check as a parameter, so tests can inject a
+/// probe error that cannot be produced from file bytes.
+#[cfg(feature = "memory")]
+fn init_memvid_with(
+    path: &Path,
+    notices: &mut Vec<String>,
+    probe: impl FnOnce(&mut Memvid) -> std::result::Result<(), MemvidError>,
+) -> Result<Memvid> {
     let existed = path.exists();
     if existed {
         info!(path = %path.display(), "Opening existing memory file");
@@ -835,42 +1014,42 @@ fn init_memvid(path: &Path) -> Result<Memvid> {
         Ok(memvid)
     })?;
 
-    // Health check: verify lex search actually works on existing files.
-    // A previous bug could have corrupted the lex manifest (bytes_length=0),
-    // making all data unsearchable. Detect and auto-recover.
-    if existed {
-        let probe = SearchRequest {
-            query: "health_check".to_string(),
-            top_k: 1,
-            snippet_chars: 0,
-            uri: None,
-            scope: None,
-            cursor: None,
-            temporal: None,
-            as_of_frame: None,
-            as_of_ts: None,
-            no_sketch: false,
-            acl_context: None,
-            acl_enforcement_mode: Default::default(),
-        };
-        if let Err(e) = memvid.search(probe) {
-            let err_msg = format!("{e}");
-            if err_msg.contains("LexNotEnabled") || err_msg.contains("lex") {
-                warn!(
-                    path = %path.display(),
-                    error = %err_msg,
-                    "Lex index is corrupted — recreating memory file to restore search"
-                );
-                let mut fresh = Memvid::create(path).context("Failed to recreate memory file")?;
-                fresh
-                    .enable_lex()
-                    .context("Failed to enable lex on recreated file")?;
-                return Ok(fresh);
-            }
+    if !existed {
+        return Ok(memvid);
+    }
+    let Err(e) = probe(&mut memvid) else {
+        return Ok(memvid);
+    };
+    match classify_probe_error(&e) {
+        ProbeProblem::NotEnabled => {
+            info!(path = %path.display(), "Lexical index was not enabled — enabling it");
+            memvid
+                .enable_lex()
+                .context("Failed to enable lexical search on memory file")?;
+            Ok(memvid)
+        }
+        ProbeProblem::Corrupt => {
+            warn!(
+                path = %path.display(),
+                error = %e,
+                "Lexical index is corrupt — moving the memory file aside and starting a new one"
+            );
+            // Release the file (and its lock) before it is renamed.
+            drop(memvid);
+            let kept_as = move_corrupt_aside(path)?;
+            let mut fresh = Memvid::create(path).context("Failed to create a new memory file")?;
+            fresh
+                .enable_lex()
+                .context("Failed to enable lexical search on the new memory file")?;
+            notices.push(format!(
+                "Your memory file was damaged. It was kept as {kept_as} and a new, empty memory was started."
+            ));
+            Ok(fresh)
+        }
+        ProbeProblem::Other => {
+            Err(anyhow::Error::new(e).context("Memory health check failed; memory file left as is"))
         }
     }
-
-    Ok(memvid)
 }
 
 #[cfg(feature = "memory")]
@@ -1440,7 +1619,7 @@ fn make_search_request(query: &str, top_k: usize, snippet_chars: usize) -> Searc
 fn run_memory_thread(
     _path: PathBuf,
     _cmd_rx: mpsc::Receiver<MemoryCommand>,
-    init_tx: oneshot::Sender<Result<()>>,
+    init_tx: oneshot::Sender<Result<Vec<String>>>,
 ) {
     let _ = init_tx.send(Err(anyhow::anyhow!(
         "agent memory is not compiled in (feature `memory`)"
@@ -1459,6 +1638,161 @@ mod tests {
     /// Serialize memory-service tests to avoid Tantivy file-lock contention
     /// when multiple `MemoryService` instances run in parallel test threads.
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn corrupt_files(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".corrupt-"))
+            .collect()
+    }
+
+    /// Opens the service again; the claim wait covers a thread still closing.
+    async fn reopen(dir: &Path) -> MemoryService {
+        MemoryService::open_or_create(dir).await.unwrap()
+    }
+
+    /// AGE-2308 (a): a healthy file survives close and reopen untouched.
+    #[tokio::test]
+    async fn test_healthy_file_survives_reopen() {
+        let _guard = SERIAL.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open_or_create(dir.path()).await.unwrap();
+        assert!(svc.startup_notices().is_empty());
+        svc.remember("alpha apples are red", None, &[])
+            .await
+            .unwrap();
+        svc.remember("bravo bananas are yellow", None, &[])
+            .await
+            .unwrap();
+        drop(svc);
+
+        let svc = reopen(dir.path()).await;
+        assert!(svc.startup_notices().is_empty());
+        assert!(corrupt_files(dir.path()).is_empty());
+        assert!(!svc.search("apples", None).await.unwrap().is_empty());
+        assert!(!svc.search("bananas", None).await.unwrap().is_empty());
+    }
+
+    fn make_file_with_entries(path: &Path) {
+        let mut m = Memvid::create(path).unwrap();
+        m.enable_lex().unwrap();
+        handle_remember(&mut m, "kept entry one", None, &[]).unwrap();
+        handle_remember(&mut m, "kept entry two", None, &[]).unwrap();
+    }
+
+    /// AGE-2308 (b): a corrupt-index probe error moves the file aside intact,
+    /// starts a new one and records the notice. The error cannot be produced
+    /// from file bytes (memvid rebuilds a damaged index by itself), so it is
+    /// injected through the probe seam.
+    #[test]
+    fn test_corrupt_index_moves_file_aside() {
+        let _guard = SERIAL.blocking_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.mv2");
+        make_file_with_entries(&path);
+        let before = std::fs::read(&path).unwrap();
+
+        let mut notices = Vec::new();
+        let memvid = init_memvid_with(&path, &mut notices, |_| {
+            Err(MemvidError::Tantivy {
+                reason: "index is corrupt".into(),
+            })
+        })
+        .unwrap();
+        drop(memvid);
+
+        let moved = corrupt_files(dir.path());
+        assert_eq!(moved.len(), 1, "found {moved:?}");
+        assert!(moved[0].starts_with("memory.mv2.corrupt-"));
+        assert_eq!(std::fs::read(dir.path().join(&moved[0])).unwrap(), before);
+        assert_eq!(
+            notices,
+            vec![format!(
+                "Your memory file was damaged. It was kept as {} and a new, empty memory was started.",
+                moved[0]
+            )]
+        );
+        assert_ne!(std::fs::read(&path).unwrap(), before);
+        let mut fresh = Memvid::open(&path).unwrap();
+        fresh.enable_lex().unwrap();
+        assert!(handle_list_all(&mut fresh, 10).unwrap().is_empty());
+    }
+
+    /// "Lexical index not enabled" keeps the file and switches the index on.
+    #[test]
+    fn test_lex_not_enabled_keeps_file() {
+        let _guard = SERIAL.blocking_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.mv2");
+        make_file_with_entries(&path);
+
+        let mut notices = Vec::new();
+        let memvid =
+            init_memvid_with(&path, &mut notices, |_| Err(MemvidError::LexNotEnabled)).unwrap();
+        drop(memvid);
+        assert!(notices.is_empty());
+        assert!(corrupt_files(dir.path()).is_empty());
+    }
+
+    /// AGE-2308 (c): a probe error that is not about the index leaves the file
+    /// where it is and is returned.
+    #[test]
+    fn test_other_probe_error_leaves_file_alone() {
+        let _guard = SERIAL.blocking_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.mv2");
+        make_file_with_entries(&path);
+        let before = std::fs::read(&path).unwrap();
+
+        let mut notices = Vec::new();
+        let result = init_memvid_with(&path, &mut notices, |_| {
+            Err(MemvidError::InvalidQuery {
+                reason: "unrelated to the index; mentions lex on purpose".into(),
+            })
+        });
+        assert!(result.is_err());
+        assert!(notices.is_empty());
+        assert!(corrupt_files(dir.path()).is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    /// AGE-2308 (d): a second open fails fast with `InUse`, touches nothing,
+    /// and the first holder keeps working.
+    #[tokio::test]
+    async fn test_second_open_is_refused_and_first_keeps_working() {
+        let _guard = SERIAL.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let first = MemoryService::open_or_create(dir.path()).await.unwrap();
+        first
+            .remember("held by the first window", None, &[])
+            .await
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        let err = MemoryService::open_or_create(dir.path())
+            .await
+            .err()
+            .expect("second open must fail");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(matches!(
+            err.downcast_ref::<MemoryOpenError>(),
+            Some(MemoryOpenError::InUse { path }) if path == &dir.path().join("memory.mv2")
+        ));
+        assert_eq!(
+            err.to_string(),
+            "Memory is in use by another Chatty window or program. This one runs without memory."
+        );
+        assert!(!dir.path().join("memory.mv2.open-backup").exists());
+
+        first
+            .remember("after the refused open", None, &[])
+            .await
+            .unwrap();
+        assert!(!first.search("first window", None).await.unwrap().is_empty());
+        assert!(!first.search("refused", None).await.unwrap().is_empty());
+    }
 
     /// `PutOptions::tag(key, value)` fills `Frame.extra_metadata[key] = value`
     /// and pushes only `key` into `Frame.tags` (checked here on the raw frame).
@@ -1863,7 +2197,7 @@ mod tests {
         let _guard = SERIAL.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("memory.mv2");
-        let mut memvid = init_memvid(&path).unwrap();
+        let mut memvid = init_memvid(&path, &mut Vec::new()).unwrap();
 
         // Writes one memory; reports whether it was stored and whether it left
         // the handle stuck. Any other failure must be the lock race (forks of

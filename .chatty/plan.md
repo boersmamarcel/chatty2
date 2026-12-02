@@ -9,9 +9,9 @@
 - docs/agent-memory.md: "A damaged memory file", "Two programs, one memory file".
 
 ## Steps
-1. [ ] Write plan and progress files
-2. [ ] Typed probe classification, corrupt move-aside, notices, startup_notices
-3. [ ] Non-blocking in-use check before open/backup copy, MemoryOpenError::InUse
-4. [ ] Tests (a)-(d)
-5. [ ] Docs
-6. [ ] fmt, clippy, 20x run
+1. [x] Write plan and progress files
+2. [x] Typed probe classification, corrupt move-aside, notices, startup_notices
+3. [x] Non-blocking in-use check before open/backup copy, MemoryOpenError::InUse
+4. [x] Tests (a)-(d)
+5. [x] Docs
+6. [x] fmt, clippy, 20x run
