@@ -7,3 +7,13 @@
 - Ruled out: (b) the hyphen query matched in the failing runs; (c) open_service is the same in passing runs, and the pre-delete search worked. (a) as written (reader not reloaded after remember) is also out: remember commits, and the failing search comes after the rewritten file was reopened.
 - Cause (not fully proven, no instrumentation inside memvid-core): the failing search is the first one on the file `rewrite_store` built (batch put with extract_triplets=false, then commit, rename, reopen). The new file's lexical index for the first entry does not answer the single term "otters" even though its other terms and a multi-term query find it. memvid-core 2.0.139 search (memvid/search/tantivy.rs) falls back to the embedded lex index only when tantivy returns no hits, and runs a sketch pre-filter (memvid/search/mod.rs) first. The nondeterminism is in how the rewritten file's tantivy index is built or snapshotted, not in the query.
 - Proposed fix: in build_rewrite (services/memory_service.rs), build the new file with plain puts and a commit instead of the begin_batch/end_batch path (or call a lex rebuild before the final commit), then check the 200-iteration regression test. Next run should first confirm by printing, after reopen, the tantivy hit count vs the sketch candidate filter for "otters" (set no_sketch: true in the probe).
+
+## Run 3: step B (cause confirmed)
+- Freed disk first (rm target/debug/incremental, stale chatty_core test binaries and .o files): 416M -> 6.8G free. CARGO_INCREMENTAL=0.
+- Temporary probe in handle_search (not committed): per search, ran the query with and without `no_sketch`, and printed `find_sketch_candidates`.
+- 60 runs of delete_leaves_no_bytes_of_the_entry: failures printed
+  `q="otters" with_sketch=0 no_sketch=1 cands=[(1, 32)] frames=2 sketches=2` and `cands=[(1, 29)]`.
+  So the sketch pre-filter returned only frame 1 (the falcons entry, hamming 29-32 of 64) and not frame 0 (the otters entry), and the search without the sketch finds it.
+- Cause: memvid-core search first narrows the candidates with the sketch track (a 64-bit simhash, hamming threshold 32, which is close to chance level for a one-word query), and when that set is non-empty it limits tantivy to it, so a true match left out of the set gives 0 hits. The sketch of an entry differs from process to process (its term counting uses a std HashMap with a random seed), which is why the same file passes or fails by run.
+- Not caused by the rewrite itself: any store-then-search can hit it, the delete test only has 2-3 tiny entries so a wrong candidate set is likely.
+- Fix (next commit): make_search_request sets `no_sketch: true` in services/memory_service.rs.
