@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 #[cfg(feature = "memory")]
-use memvid_core::{DocMetadata, FrameStatus, Memvid, MemvidError, PutOptions, SearchRequest};
+use memvid_core::{
+    DocMetadata, FrameStatus, Memvid, MemvidError, PutManyOpts, PutOptions, SearchRequest,
+};
 use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, oneshot};
 #[cfg(feature = "memory")]
@@ -46,6 +48,17 @@ pub struct MemoryStats {
 
 /// Tag key under which the `MemoryStore` backend stores an entry's id.
 pub const ID_TAG: &str = "chatty.id";
+/// Provenance tag keys written by the `MemoryStore` backend (all `chatty.`).
+#[cfg_attr(not(feature = "memory"), allow(dead_code))]
+pub(crate) const SCOPE_TAG: &str = "chatty.scope";
+#[cfg_attr(not(feature = "memory"), allow(dead_code))]
+pub(crate) const SOURCE_TAG: &str = "chatty.source_conversation";
+#[cfg_attr(not(feature = "memory"), allow(dead_code))]
+pub(crate) const AUTHOR_TAG: &str = "chatty.author";
+#[cfg_attr(not(feature = "memory"), allow(dead_code))]
+pub(crate) const TAINTED_TAG: &str = "chatty.tainted";
+#[cfg_attr(not(feature = "memory"), allow(dead_code))]
+pub(crate) const CREATED_TAG: &str = "chatty.created_at";
 
 /// One live frame of the memory file, read back whole (text, title, tags).
 ///
@@ -108,6 +121,12 @@ enum MemoryCommand {
     Delete {
         frame_id: u64,
         reply: oneshot::Sender<Result<()>>,
+    },
+    /// Delete the entry tagged `chatty.id = id`, resolved and rewritten in one
+    /// step on the memory thread. The reply is `false` for an unknown id.
+    DeleteByEntryId {
+        id: String,
+        reply: oneshot::Sender<Result<bool>>,
     },
     ListFrames {
         offset: usize,
@@ -254,6 +273,25 @@ impl MemoryService {
         self.cmd_tx
             .send(MemoryCommand::Delete {
                 frame_id,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("Memory thread stopped"))?;
+
+        reply_rx
+            .await
+            .context("Memory thread dropped reply channel")?
+    }
+
+    /// Delete the entry whose `chatty.id` tag is `id`. The tag is resolved and
+    /// the store rewritten in one command, so a delete in between cannot make
+    /// it remove another entry (frame ids shift on every delete). Returns
+    /// `false` when no entry has that id.
+    pub async fn delete_by_entry_id(&self, id: &str) -> Result<bool> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(MemoryCommand::DeleteByEntryId {
+                id: id.to_string(),
                 reply: reply_tx,
             })
             .await
@@ -454,6 +492,9 @@ fn run_memory_thread(
         }
     };
 
+    // What a rewrite (delete, purge) has to restore on the new file.
+    let mut vec_state = VecState::default();
+
     // Phase 2: Process commands until all senders are dropped
     while let Some(cmd) = cmd_rx.blocking_recv() {
         match cmd {
@@ -506,12 +547,18 @@ fn run_memory_thread(
                 let result = memvid
                     .enable_vec()
                     .context("Failed to enable vector search");
+                if result.is_ok() {
+                    vec_state.enabled = true;
+                }
                 let _ = reply.send(result);
             }
             MemoryCommand::SetVecModel { model, reply } => {
                 let result = memvid
                     .set_vec_model(&model)
                     .context("Failed to set vector model");
+                if result.is_ok() {
+                    vec_state.model = Some(model);
+                }
                 let _ = reply.send(result);
             }
             MemoryCommand::SearchVec {
@@ -523,8 +570,12 @@ fn run_memory_thread(
                 let _ = reply.send(result);
             }
             MemoryCommand::Clear { reply } => {
-                let result = handle_clear(&mut memvid, &path);
+                let (store, result) = rewrite_store(memvid, &path, Rewrite::Empty, &mut vec_state);
                 let _ = reply.send(result);
+                match store {
+                    Some(m) => memvid = m,
+                    None => break,
+                }
             }
             MemoryCommand::Stats { reply } => {
                 let result = handle_stats(&mut memvid, &path);
@@ -543,8 +594,36 @@ fn run_memory_thread(
                 let _ = reply.send(result);
             }
             MemoryCommand::Delete { frame_id, reply } => {
-                let result = handle_delete(&mut memvid, frame_id);
+                let (store, result) =
+                    rewrite_store(memvid, &path, Rewrite::Without(frame_id), &mut vec_state);
                 let _ = reply.send(result);
+                match store {
+                    Some(m) => memvid = m,
+                    None => break,
+                }
+            }
+            MemoryCommand::DeleteByEntryId { id, reply } => {
+                match handle_find_by_tag(&mut memvid, ID_TAG, &id) {
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                    Ok(None) => {
+                        let _ = reply.send(Ok(false));
+                    }
+                    Ok(Some(frame)) => {
+                        let (store, result) = rewrite_store(
+                            memvid,
+                            &path,
+                            Rewrite::Without(frame.frame_id),
+                            &mut vec_state,
+                        );
+                        let _ = reply.send(result.map(|()| true));
+                        match store {
+                            Some(m) => memvid = m,
+                            None => break,
+                        }
+                    }
+                }
             }
             MemoryCommand::ListFrames {
                 offset,
@@ -1015,28 +1094,257 @@ fn handle_search_vec(
     Ok(results)
 }
 
+/// Vector-index state of the open store, kept so a rewrite can restore it.
 #[cfg(feature = "memory")]
-fn handle_clear(memvid: &mut Memvid, path: &Path) -> Result<()> {
-    warn!(path = %path.display(), "Clearing all agent memory");
+#[derive(Debug, Default)]
+struct VecState {
+    enabled: bool,
+    model: Option<String>,
+}
 
-    let mut fresh = Memvid::create(path).context("Failed to recreate memory file")?;
-    fresh
-        .enable_lex()
-        .context("Failed to enable lexical search on cleared memory file")?;
-    *memvid = fresh;
+/// What a rewrite of the store keeps.
+#[cfg(feature = "memory")]
+enum Rewrite {
+    /// Every live entry except this frame.
+    Without(u64),
+    /// Nothing: a fresh empty store.
+    Empty,
+}
 
+/// Where the new store is built, next to the real one so the final rename
+/// stays on one filesystem.
+#[cfg(feature = "memory")]
+fn rewrite_path(path: &Path) -> PathBuf {
+    path.with_extension("mv2.rewrite")
+}
+
+/// Replace the store by a new file that holds `mode`'s entries, so the dropped
+/// entries leave no bytes behind (delete and purge, AGE-2307).
+///
+/// memvid's `delete_frame` appends a tombstone that copies the title, and its
+/// `vacuum` does not shrink the file, so neither forgets. Instead a new `.mv2`
+/// is built next to the old one from every kept entry (text, title, tags
+/// including the `chatty.` ones, timestamp and embedding), flushed, and
+/// renamed over the old file. An old entry without a `chatty.id` tag (written
+/// before the `MemoryStore` trait) gets a new UUID and the default `chatty.`
+/// tags on the way.
+///
+/// On failure before the rename, the old file is untouched and its handle is
+/// returned. Returns `None` for the handle only when no store could be opened
+/// at all; the memory thread then stops.
+#[cfg(feature = "memory")]
+fn rewrite_store(
+    mut memvid: Memvid,
+    path: &Path,
+    mode: Rewrite,
+    vec: &mut VecState,
+) -> (Option<Memvid>, Result<()>) {
+    let tmp = rewrite_path(path);
+    // Building commits a new file, so it can lose the tantivy lock race too
+    // (AGE-1637); a retry starts from a clean temporary file.
+    let built = retry_on_writer_lock_race(path, || build_rewrite(&mut memvid, &tmp, &mode, vec));
+    if let Err(e) = built {
+        let _ = std::fs::remove_file(&tmp);
+        return (Some(memvid), Err(e));
+    }
+    // Release the old handle (and, on Windows, its hold on the file) first.
+    drop(memvid);
+
+    let swapped = std::fs::rename(&tmp, path)
+        .with_context(|| format!("Failed to move {} over {}", tmp.display(), path.display()))
+        .and_then(|()| sync_dir(path));
+    if let Err(e) = swapped {
+        let _ = std::fs::remove_file(&tmp);
+        // If the rename failed, this reopens the old file; if only the
+        // directory sync failed, the rename went through and it is the new
+        // file. Either way the vector index must be enabled again.
+        return match retry_on_writer_lock_race(path, || open_memvid(path)) {
+            Ok(mut m) => {
+                let e = match restore_vec(&mut m, vec) {
+                    Ok(()) => e,
+                    Err(r) => e.context(format!("and restoring vector search failed: {r:#}")),
+                };
+                (Some(m), Err(e))
+            }
+            Err(reopen) => (
+                None,
+                Err(e.context(format!("and reopening failed: {reopen:#}"))),
+            ),
+        };
+    }
+
+    // A copy left by an interrupted open still holds the old content.
+    let _ = std::fs::remove_file(path.with_extension("mv2.open-backup"));
+
+    match retry_on_writer_lock_race(path, || open_memvid(path)) {
+        Ok(mut m) => {
+            if let Rewrite::Empty = mode {
+                // A purge also lets the user switch embedding models.
+                vec.model = None;
+            }
+            let restored = restore_vec(&mut m, vec);
+            (Some(m), restored)
+        }
+        Err(e) => (
+            None,
+            Err(e.context("Rewritten memory store could not be reopened")),
+        ),
+    }
+}
+
+/// Enable the vector index again on a reopened file, and bind its model.
+#[cfg(feature = "memory")]
+fn restore_vec(memvid: &mut Memvid, vec: &VecState) -> Result<()> {
+    if vec.enabled {
+        memvid
+            .enable_vec()
+            .context("Failed to enable vector search")?;
+        if let Some(model) = &vec.model {
+            memvid
+                .set_vec_model(model)
+                .context("Failed to set vector model")?;
+        }
+    }
     Ok(())
 }
 
+/// Flush the directory entry of a renamed file (a no-op where unsupported).
 #[cfg(feature = "memory")]
-fn handle_delete(memvid: &mut Memvid, frame_id: u64) -> Result<()> {
-    memvid
-        .delete_frame(frame_id)
-        .context("Failed to delete memory frame")?;
-    memvid.commit().context("Failed to commit after delete")?;
-
-    info!(frame_id = frame_id, "Deleted memory entry");
+fn sync_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .context("Failed to flush the memory directory")?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
+}
+
+/// Build the new store at `tmp` from `old`, committed and flushed.
+#[cfg(feature = "memory")]
+fn build_rewrite(old: &mut Memvid, tmp: &Path, mode: &Rewrite, vec: &VecState) -> Result<()> {
+    if let Rewrite::Without(frame_id) = mode
+        && read_live_frame(old, *frame_id).is_none()
+    {
+        anyhow::bail!("No live memory frame {frame_id}");
+    }
+    if tmp.exists() {
+        std::fs::remove_file(tmp).context("Failed to remove a stale temporary memory file")?;
+    }
+
+    let mut fresh = Memvid::create(tmp).context("Failed to create the new memory file")?;
+    fresh
+        .enable_lex()
+        .context("Failed to enable lexical search on the new memory file")?;
+    let mut vec_on = false;
+    let mut enable_vec = |fresh: &mut Memvid| -> Result<()> {
+        if !vec_on {
+            let state = VecState {
+                enabled: true,
+                model: match mode {
+                    Rewrite::Without(_) => vec.model.clone(),
+                    Rewrite::Empty => None,
+                },
+            };
+            restore_vec(fresh, &state)?;
+            vec_on = true;
+        }
+        Ok(())
+    };
+    if vec.enabled {
+        enable_vec(&mut fresh)?;
+    }
+
+    if let Rewrite::Without(skip) = mode {
+        // Read every kept entry first, so the new file's WAL can be sized once.
+        let mut kept = Vec::new();
+        for frame_id in 0..old.frame_count() as u64 {
+            if frame_id == *skip {
+                continue;
+            }
+            let Some(mut frame) = read_live_frame(old, frame_id) else {
+                continue;
+            };
+            let embedding = old
+                .frame_embedding(frame_id)
+                .with_context(|| format!("Failed to read the embedding of frame {frame_id}"))?;
+            add_legacy_tags(&mut frame);
+            kept.push((frame, embedding));
+        }
+
+        // One batch: no fsync and no checkpoint per entry (a put costs a
+        // fsync otherwise, which adds up over thousands of entries). The new
+        // file is flushed as a whole below, and thrown away if anything fails.
+        let wal_bytes: usize = kept
+            .iter()
+            .map(|(f, e)| {
+                let tags: usize = f.tags.iter().map(|(k, v)| k.len() + v.len()).sum();
+                2 * (f.text.len() + f.title.as_ref().map_or(0, String::len) + tags + 1024)
+                    + e.as_ref().map_or(0, |e| e.len() * 4)
+            })
+            .sum();
+        fresh
+            .begin_batch(PutManyOpts {
+                skip_sync: true,
+                wal_pre_size_bytes: wal_bytes as u64,
+                ..PutManyOpts::default()
+            })
+            .context("Failed to start the batch on the new memory file")?;
+        for (frame, embedding) in kept {
+            let mut opts = remember_put_options(&frame.text, frame.title.as_deref(), &frame.tags);
+            opts.timestamp = Some(frame.timestamp);
+            // The triplet extraction `remember` leaves on costs about 0.2 s per
+            // entry and only derives memory cards from the text; a rewrite of
+            // thousands of entries would take minutes.
+            opts.extract_triplets = false;
+            match embedding {
+                Some(embedding) => {
+                    enable_vec(&mut fresh)?;
+                    fresh
+                        .put_with_embedding_and_options(frame.text.as_bytes(), embedding, opts)
+                        .context("Failed to copy a memory with its embedding")?;
+                }
+                None => {
+                    fresh
+                        .put_bytes_with_options(frame.text.as_bytes(), opts)
+                        .context("Failed to copy a memory")?;
+                }
+            }
+        }
+        fresh
+            .end_batch()
+            .context("Failed to end the batch on the new memory file")?;
+    }
+    fresh
+        .commit()
+        .context("Failed to commit the new memory file")?;
+    drop(fresh);
+
+    std::fs::File::open(tmp)
+        .and_then(|f| f.sync_all())
+        .context("Failed to flush the new memory file")?;
+    Ok(())
+}
+
+/// Give an entry written before the `MemoryStore` trait (no `chatty.id` tag)
+/// a new UUID id and the default `chatty.` tags of a new entry.
+#[cfg(feature = "memory")]
+fn add_legacy_tags(frame: &mut MemoryFrame) {
+    if frame.tags.iter().any(|(k, _)| k == ID_TAG) {
+        return;
+    }
+    let created = chrono::DateTime::<chrono::Utc>::from_timestamp(frame.timestamp, 0)
+        .unwrap_or_else(chrono::Utc::now)
+        .to_rfc3339();
+    frame.tags.extend([
+        (ID_TAG.to_string(), uuid::Uuid::new_v4().to_string()),
+        (SCOPE_TAG.to_string(), "user".to_string()),
+        (AUTHOR_TAG.to_string(), "unknown".to_string()),
+        (TAINTED_TAG.to_string(), "false".to_string()),
+        (CREATED_TAG.to_string(), created),
+    ]);
 }
 
 /// Read frame `frame_id` if it exists, is active and has readable text.
@@ -1219,13 +1527,26 @@ mod tests {
         assert!(svc.find_frame_by_id_tag("nope").await.unwrap().is_none());
         assert!(svc.read_frame(99).await.unwrap().is_none());
 
-        // A deleted frame is neither listed, read nor found.
+        // A deleted entry is neither listed nor found. The store is rewritten,
+        // so the frames after it move down one id.
         svc.delete(f.frame_id).await.unwrap();
-        assert!(svc.read_frame(f.frame_id).await.unwrap().is_none());
         assert!(svc.find_frame_by_id_tag("id-1").await.unwrap().is_none());
         let rest = svc.list_frames(0, 10).await.unwrap();
-        assert_eq!(rest.len(), 3);
-        assert!(rest.iter().all(|x| x.frame_id != f.frame_id));
+        let texts: Vec<_> = rest.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "entry about delta",
+                "entry about charlie",
+                "entry about alpha"
+            ]
+        );
+        let ids: Vec<_> = rest.iter().map(|x| x.frame_id).collect();
+        assert_eq!(ids, [2, 1, 0]);
+        // Title, tags and timestamp survive the rewrite.
+        let c = svc.find_frame_by_id_tag("id-2").await.unwrap().unwrap();
+        assert_eq!(c.title.as_deref(), Some("Title charlie"));
+        assert!(c.tags.contains(&("scope".to_string(), "user".to_string())));
     }
 
     #[tokio::test]
@@ -1649,5 +1970,50 @@ mod tests {
         drop(storm);
 
         assert_eq!(svc.stats().await.unwrap().entry_count, WRITES);
+    }
+
+    /// Time one delete in a store of 10 000 entries (AGE-2307):
+    /// `cargo test -p chatty-core --lib memory -- --ignored delete_time --nocapture`
+    #[tokio::test]
+    #[ignore = "slow: builds a 10 000 entry store"]
+    async fn delete_time_with_10000_entries() {
+        let _guard = SERIAL.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let t0 = std::time::Instant::now();
+        {
+            // No lex index while filling (each put would index at once, far
+            // too slow); opening the store builds it from the frames.
+            let mut m = Memvid::create(dir.path().join("memory.mv2")).unwrap();
+            m.begin_batch(PutManyOpts {
+                skip_sync: true,
+                wal_pre_size_bytes: 10_000 * 2048,
+                ..PutManyOpts::default()
+            })
+            .unwrap();
+            for i in 0..10_000 {
+                let text = format!("entry number {i} about topic{}", i % 50);
+                let tags = vec![(ID_TAG.to_string(), format!("id-{i}"))];
+                let mut opts = remember_put_options(&text, Some(&format!("Title {i}")), &tags);
+                opts.extract_triplets = false;
+                m.put_bytes_with_options(text.as_bytes(), opts).unwrap();
+                if i % 1000 == 0 {
+                    println!("delete_time: put {i} at {:?}", t0.elapsed());
+                }
+            }
+            m.end_batch().unwrap();
+            m.commit().unwrap();
+            println!("delete_time: built in {:?}", t0.elapsed());
+        }
+        let svc = MemoryService::open_or_create(dir.path()).await.unwrap();
+        assert_eq!(svc.stats().await.unwrap().entry_count, 10_000);
+
+        let start = std::time::Instant::now();
+        svc.delete(5_000).await.unwrap();
+        let took = start.elapsed();
+        println!("delete_time: one delete among 10000 entries took {took:?}");
+
+        assert_eq!(svc.stats().await.unwrap().entry_count, 9_999);
+        assert!(svc.find_frame_by_id_tag("id-5000").await.unwrap().is_none());
+        assert!(svc.find_frame_by_id_tag("id-9999").await.unwrap().is_some());
     }
 }

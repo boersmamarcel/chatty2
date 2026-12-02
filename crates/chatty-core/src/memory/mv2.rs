@@ -18,15 +18,12 @@ use super::{
     MemoryEntry, MemoryError, MemoryId, MemoryStore, NewMemory, Page, Provenance, Scope,
     ScoredMemory, SearchQuery,
 };
-use crate::services::memory_service::{ID_TAG, MemoryFrame, MemoryService};
+use crate::services::memory_service::{
+    AUTHOR_TAG, CREATED_TAG, ID_TAG, MemoryFrame, MemoryService, SCOPE_TAG, SOURCE_TAG, TAINTED_TAG,
+};
 use crate::tools::search_memory_tool::merge_search_results;
 
 const TAG_PREFIX: &str = "chatty.";
-const SCOPE_TAG: &str = "chatty.scope";
-const SOURCE_TAG: &str = "chatty.source_conversation";
-const AUTHOR_TAG: &str = "chatty.author";
-const TAINTED_TAG: &str = "chatty.tainted";
-const CREATED_TAG: &str = "chatty.created_at";
 const LEGACY_PREFIX: &str = "legacy-";
 
 /// A [`MemoryStore`] backed by one `.mv2` file.
@@ -207,13 +204,22 @@ impl MemoryStore for Mv2MemoryStore {
     }
 
     async fn delete(&self, id: &MemoryId) -> Result<(), MemoryError> {
-        let frame = self
-            .find_by_id(id)
-            .await?
-            .ok_or_else(|| MemoryError::NotFound(id.clone()))?;
-        // `MemoryService::delete` deletes the frame and commits.
-        self.service.delete(frame.frame_id).await?;
-        Ok(())
+        if id.0.starts_with(LEGACY_PREFIX) {
+            // A legacy id is a frame id, so it cannot be resolved by tag.
+            let frame = self
+                .find_by_id(id)
+                .await?
+                .ok_or_else(|| MemoryError::NotFound(id.clone()))?;
+            self.service.delete(frame.frame_id).await?;
+            return Ok(());
+        }
+        // Resolve the tag and rewrite inside the memory thread in one step:
+        // frame ids shift on every delete.
+        if self.service.delete_by_entry_id(&id.0).await? {
+            Ok(())
+        } else {
+            Err(MemoryError::NotFound(id.clone()))
+        }
     }
 
     async fn purge(&self) -> Result<(), MemoryError> {
@@ -304,5 +310,295 @@ mod tests {
 
         store.delete(&entry.id).await.unwrap();
         assert!(store.export().await.unwrap().is_empty());
+    }
+
+    // --- AGE-2307: real deletion ---
+
+    const ZEBRA_TEXT: &str = "zebra-quartz-7731-text";
+    const ZEBRA_TITLE: &str = "zebra-quartz-7731-title";
+
+    /// Open again once the previous service's thread has let go of the file.
+    fn reopen_service(dir: &std::path::Path) -> MemoryService {
+        for _ in 0..100 {
+            let dir = dir.to_path_buf();
+            let opened = std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(MemoryService::open_or_create(&dir))
+            })
+            .join()
+            .unwrap();
+            if let Ok(service) = opened {
+                return service;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("could not reopen the memory store");
+    }
+
+    fn all_files(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for entry in std::fs::read_dir(d).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    out.push((path, bytes));
+                }
+            }
+        }
+        out
+    }
+
+    fn assert_no_zebra(dir: &std::path::Path) {
+        let files = all_files(dir);
+        assert!(!files.is_empty());
+        for (path, bytes) in files {
+            for needle in [ZEBRA_TEXT, ZEBRA_TITLE] {
+                assert!(
+                    !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                    "{needle} found in {}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    async fn find(store: &Mv2MemoryStore, word: &str) -> usize {
+        store
+            .search(&SearchQuery {
+                text: word.to_string(),
+                embedding: None,
+                limit: 10,
+            })
+            .await
+            .unwrap()
+            .len()
+    }
+
+    async fn remember_zebra_and_two_more(store: &Mv2MemoryStore) -> MemoryId {
+        let mut zebra = NewMemory::new(ZEBRA_TEXT);
+        zebra.title = Some(ZEBRA_TITLE.to_string());
+        let id = store.remember(zebra).await.unwrap();
+        store
+            .remember(NewMemory::new("second entry about otters"))
+            .await
+            .unwrap();
+        store
+            .remember(NewMemory::new("third entry about falcons"))
+            .await
+            .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn delete_leaves_no_bytes_of_the_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Mv2MemoryStore::new(open_service(dir.path()));
+        let id = remember_zebra_and_two_more(&store).await;
+        assert_eq!(find(&store, ZEBRA_TEXT).await, 1);
+
+        store.delete(&id).await.unwrap();
+        assert_no_zebra(dir.path());
+        assert_eq!(find(&store, "otters").await, 1);
+        assert_eq!(find(&store, "falcons").await, 1);
+        assert_eq!(find(&store, ZEBRA_TEXT).await, 0);
+
+        // Still true after reopening, which copies the file once more.
+        drop(store);
+        let store = Mv2MemoryStore::new(reopen_service(dir.path()));
+        assert_no_zebra(dir.path());
+        assert_eq!(find(&store, "otters").await, 1);
+        assert_eq!(store.export().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn purge_leaves_no_bytes_of_any_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Mv2MemoryStore::new(open_service(dir.path()));
+        remember_zebra_and_two_more(&store).await;
+
+        store.purge().await.unwrap();
+        assert_no_zebra(dir.path());
+        assert!(store.export().await.unwrap().is_empty());
+        // The store is usable again.
+        store
+            .remember(NewMemory::new("fresh entry about herons"))
+            .await
+            .unwrap();
+        assert_eq!(find(&store, "herons").await, 1);
+        assert_no_zebra(dir.path());
+    }
+
+    #[tokio::test]
+    async fn clear_through_the_service_leaves_no_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = open_service(dir.path());
+        service
+            .remember(ZEBRA_TEXT, Some(ZEBRA_TITLE), &[])
+            .await
+            .unwrap();
+        service.clear().await.unwrap();
+        assert_no_zebra(dir.path());
+        assert_eq!(service.stats().await.unwrap().entry_count, 0);
+    }
+
+    #[tokio::test]
+    async fn delete_keeps_others_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Mv2MemoryStore::new(open_service(dir.path()));
+        let expected = conformance::delete_keeps_the_others(&store).await;
+        drop(store);
+        let store = Mv2MemoryStore::new(reopen_service(dir.path()));
+        conformance::assert_entries_are(&store, &expected).await;
+    }
+
+    #[tokio::test]
+    async fn delete_gives_legacy_entries_uuid_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = open_service(dir.path());
+        service
+            .remember("old fact about newts", Some("Old"), &[("k", "v")])
+            .await
+            .unwrap();
+        service
+            .remember("old fact about zebra-quartz-7731-text", None, &[])
+            .await
+            .unwrap();
+        let store = Mv2MemoryStore::new(service);
+        let victim = store
+            .list(Page {
+                offset: 0,
+                limit: 1,
+            })
+            .await
+            .unwrap()[0]
+            .id
+            .clone();
+        assert!(victim.0.starts_with("legacy-"));
+
+        store.delete(&victim).await.unwrap();
+        let rest = store.export().await.unwrap();
+        assert_eq!(rest.len(), 1);
+        let entry = &rest[0];
+        assert!(!entry.id.0.starts_with("legacy-"), "id {}", entry.id);
+        assert!(uuid::Uuid::parse_str(&entry.id.0).is_ok());
+        assert_eq!(entry.text, "old fact about newts");
+        assert_eq!(entry.title.as_deref(), Some("Old"));
+        assert_eq!(entry.tags.get("k").map(String::as_str), Some("v"));
+        assert_eq!(entry.provenance.scope, Scope::User);
+        assert_eq!(entry.provenance.author, "unknown");
+        assert!(!entry.provenance.tainted);
+        assert!(entry.provenance.created_at.is_some());
+        // The new id works for the next delete.
+        store.delete(&entry.id).await.unwrap();
+        assert!(store.export().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_keeps_embeddings_searchable() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = open_service(dir.path());
+        service.enable_vec().await.unwrap();
+        service.set_vec_model("test-model").await.unwrap();
+        let store = Mv2MemoryStore::new(service);
+        let mut ids = Vec::new();
+        for (word, v) in [
+            ("alpha", [1.0, 0.0, 0.0]),
+            ("bravo", [0.0, 1.0, 0.0]),
+            ("charlie", [0.0, 0.0, 1.0]),
+        ] {
+            let mut m = NewMemory::new(format!("entry about {word}"));
+            m.embedding = Some(v.to_vec());
+            ids.push(store.remember(m).await.unwrap());
+        }
+        store.delete(&ids[0]).await.unwrap();
+
+        let vec_query = |v: [f32; 3]| SearchQuery {
+            text: "nothing-matches-this".to_string(),
+            embedding: Some(v.to_vec()),
+            limit: 1,
+        };
+        let hits = store.search(&vec_query([0.0, 1.0, 0.0])).await.unwrap();
+        assert_eq!(hits[0].entry.id, ids[1]);
+        let hits = store.search(&vec_query([0.0, 0.0, 1.0])).await.unwrap();
+        assert_eq!(hits[0].entry.id, ids[2]);
+
+        drop(store);
+        let store = Mv2MemoryStore::new(reopen_service(dir.path()));
+        let hits = store.search(&vec_query([0.0, 1.0, 0.0])).await.unwrap();
+        assert_eq!(hits[0].entry.id, ids[1]);
+    }
+
+    #[tokio::test]
+    async fn failed_rewrite_keeps_the_old_file_and_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Mv2MemoryStore::new(open_service(dir.path()));
+        let id = remember_zebra_and_two_more(&store).await;
+        let before = std::fs::read(dir.path().join("memory.mv2")).unwrap();
+
+        // A directory where the new file is built makes the rewrite fail.
+        let blocker = dir.path().join("memory.mv2.rewrite");
+        std::fs::create_dir(&blocker).unwrap();
+        let err = store.delete(&id).await;
+        assert!(matches!(err, Err(MemoryError::Backend(_))), "{err:?}");
+        assert_eq!(
+            std::fs::read(dir.path().join("memory.mv2")).unwrap(),
+            before
+        );
+        assert_eq!(store.export().await.unwrap().len(), 3);
+        assert_eq!(find(&store, ZEBRA_TEXT).await, 1);
+
+        // The store takes writes, and the delete works once the way is clear.
+        store
+            .remember(NewMemory::new("another entry about moles"))
+            .await
+            .unwrap();
+        std::fs::remove_dir(&blocker).unwrap();
+        store.delete(&id).await.unwrap();
+        assert_no_zebra(dir.path());
+        assert_eq!(store.export().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn delete_by_entry_id_is_resolved_inside_the_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Mv2MemoryStore::new(open_service(dir.path())));
+        let mut ids = Vec::new();
+        for text in ["first apples", "second pears", "third plums", "fourth figs"] {
+            ids.push(store.remember(NewMemory::new(text)).await.unwrap());
+        }
+        // Concurrent deletes: frame ids shift under each other, entry ids do not.
+        let (a, b) = tokio::join!(store.delete(&ids[0]), store.delete(&ids[2]));
+        a.unwrap();
+        b.unwrap();
+        let left: Vec<_> = store
+            .export()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(left.len(), 2);
+        assert!(left.contains(&ids[1]) && left.contains(&ids[3]), "{left:?}");
+
+        // A second delete of a gone id is NotFound, and removes nothing.
+        let again = store.delete(&ids[0]).await;
+        assert!(matches!(again, Err(MemoryError::NotFound(_))), "{again:?}");
+        assert_eq!(store.export().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn delete_unknown_frame_through_the_service_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = open_service(dir.path());
+        service.remember("keep me", None, &[]).await.unwrap();
+        assert!(service.delete(42).await.is_err());
+        assert_eq!(service.stats().await.unwrap().entry_count, 1);
     }
 }
