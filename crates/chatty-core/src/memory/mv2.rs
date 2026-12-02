@@ -225,3 +225,84 @@ impl MemoryStore for Mv2MemoryStore {
         Ok(frames.into_iter().rev().map(entry_from_frame).collect())
     }
 }
+
+#[cfg(all(test, feature = "memory"))]
+mod tests {
+    use super::*;
+    use crate::memory::conformance;
+
+    /// Open a service from sync code: the closure given to `conformance::run`
+    /// is not async, so a helper thread runs the open on its own runtime.
+    fn open_service(dir: &std::path::Path) -> MemoryService {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(MemoryService::open_or_create(&dir))
+                .unwrap()
+        })
+        .join()
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn mv2_passes_conformance() {
+        // Tempdirs stay alive until the end of the test.
+        let dirs = std::sync::Mutex::new(Vec::new());
+        conformance::run(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Mv2MemoryStore::new(open_service(dir.path()));
+            dirs.lock().unwrap().push(dir);
+            store
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn legacy_entry_reads_through_the_trait() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = open_service(dir.path());
+        // Written the old way: no `chatty.` tags.
+        service
+            .remember("legacy fact about the zebra", Some("Old"), &[("k", "v")])
+            .await
+            .unwrap();
+        let store = Mv2MemoryStore::new(service);
+
+        let entries = store
+            .list(Page {
+                offset: 0,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert!(
+            entry.id.0.starts_with("legacy-")
+                && entry.id.0["legacy-".len()..].parse::<u64>().is_ok(),
+            "unexpected id {}",
+            entry.id
+        );
+        assert_eq!(entry.provenance.scope, Scope::User);
+        assert_eq!(entry.provenance.author, "unknown");
+        assert!(!entry.provenance.tainted);
+        assert_eq!(entry.text, "legacy fact about the zebra");
+
+        let hits = store
+            .search(&SearchQuery {
+                text: "zebra".to_string(),
+                embedding: None,
+                limit: 5,
+            })
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entry.id, entry.id);
+
+        store.delete(&entry.id).await.unwrap();
+        assert!(store.export().await.unwrap().is_empty());
+    }
+}
