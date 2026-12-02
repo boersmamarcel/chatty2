@@ -417,6 +417,49 @@ mod tests {
         assert_eq!(store.export().await.unwrap().len(), 2);
     }
 
+    /// A whole word that is not a number, so the query is one plain term.
+    fn word(i: usize) -> String {
+        let a = (b'a' + (i % 26) as u8) as char;
+        let b = (b'a' + (i / 26 % 26) as u8) as char;
+        format!("lemur{a}{b}")
+    }
+
+    #[tokio::test]
+    async fn a_stored_entry_is_found_at_once_200_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Mv2MemoryStore::new(open_service(dir.path()));
+        for i in 0..200 {
+            let w = word(i);
+            store
+                .remember(NewMemory::new(format!("entry about {w}")))
+                .await
+                .unwrap();
+            assert_eq!(find(&store, &w).await, 1, "stored {w} not found at once");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_survivor_of_a_delete_is_found_at_once_200_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Mv2MemoryStore::new(open_service(dir.path()));
+        // Each round adds a pair and deletes one of them, which rewrites the
+        // file; the other must be found in the rewritten file.
+        for i in 0..200 {
+            let (gone, kept) = (format!("gone{}", word(i)), word(i));
+            let victim = store
+                .remember(NewMemory::new(format!("first entry about {gone}")))
+                .await
+                .unwrap();
+            store
+                .remember(NewMemory::new(format!("second entry about {kept}")))
+                .await
+                .unwrap();
+            store.delete(&victim).await.unwrap();
+            assert_eq!(find(&store, &kept).await, 1, "survivor {kept} not found");
+            assert_eq!(find(&store, &gone).await, 0);
+        }
+    }
+
     #[tokio::test]
     async fn purge_leaves_no_bytes_of_any_entry() {
         let dir = tempfile::tempdir().unwrap();
