@@ -136,6 +136,25 @@ pub struct ExecutionSettingsModel {
 
 This can be changed in the Settings → Memory page. When disabled, the memory service is not initialized and the agent has no memory tools.
 
+## The MemoryStore trait
+
+`chatty_core::memory::MemoryStore` is the backend-independent view of long-term memory (object safe, use it as `Arc<dyn MemoryStore>`). It has six methods:
+
+| Method | What it does |
+|---|---|
+| `remember(NewMemory)` | Stores a memory and returns its new `MemoryId`. |
+| `search(&SearchQuery)` | Returns scored entries, best first (lexical, plus vectors when the query carries an embedding). |
+| `list(Page { offset, limit })` | Returns entries newest first, one page at a time. |
+| `delete(&MemoryId)` | Removes one entry; an unknown id gives `MemoryError::NotFound`. |
+| `purge()` | Removes every entry. |
+| `export()` | Returns every live entry, oldest first. |
+
+Each `MemoryEntry` carries its text, optional title, caller tags and a `Provenance`: `scope` (`user` or `project`), `source_conversation`, `author`, `created_at` and `tainted`.
+
+The `.mv2` backend, `Mv2MemoryStore` (feature `memory`), wraps `MemoryService`. New entries get a stable UUID id, and their provenance is kept in frame tags with the `chatty.` prefix, which callers cannot set. Frames written before the trait existed have no such tags. They read back as scope `user`, author `unknown`, `tainted` false, created at the frame timestamp, with the id `legacy-<frame id>`; `delete` accepts that id.
+
+Every backend must pass `memory::conformance::run`, which takes a closure that returns an empty store on each call.
+
 ## Research connection (ACE / M4)
 
 The memory + `[SKILL]` split is the production substrate for [ACE playbooks](research/modules/m4-ace.md).
