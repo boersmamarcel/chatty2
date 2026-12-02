@@ -178,7 +178,7 @@ pub trait MemoryStore: Send + Sync {
     async fn delete(&self, id: &MemoryId) -> Result<(), MemoryError>;
     /// Remove every memory.
     async fn purge(&self) -> Result<(), MemoryError>;
-    /// Every live memory, newest first.
+    /// Every live memory, oldest first.
     async fn export(&self) -> Result<Vec<MemoryEntry>, MemoryError>;
 }
 
@@ -199,6 +199,9 @@ mod tests {
         assert_eq!(p.author, "unknown");
         assert!(!p.tainted);
         assert!(p.created_at.is_none());
-        assert_eq!(serde_json::to_string(&Scope::Project).unwrap(), "\"project\"");
+        assert_eq!(
+            serde_json::to_string(&Scope::Project).unwrap(),
+            "\"project\""
+        );
     }
 }

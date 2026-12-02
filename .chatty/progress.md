@@ -8,3 +8,10 @@
 - memvid `PutOptions::tag(key, value)` fills `extra_metadata[key] = value` AND pushes only the key into `tags`. So key/value pairs are read from `Frame.extra_metadata` (test `tag_fills_extra_metadata`).
 - `search_text` and `frame_text_by_id` return memvid's decorated index text (title, tags, metadata appended), so `read_frame` takes the text from `frame_canonical_payload` (the original text), with search_text only as fallback for an empty payload.
 - `cargo test -p chatty-core --lib memory_service` (9 pass) and `cargo check -p chatty-core --no-default-features --features mcp` pass.
+
+## 2026-12-02 step 3
+- memory/mv2.rs: `Mv2MemoryStore` (wraps a `MemoryService`, `new(service)`) implements `MemoryStore`. Provenance is stored as `chatty.*` frame tags (id, scope, source_conversation, author, tainted, created_at) next to the caller's tags; caller keys starting with `chatty.` are dropped on write and stripped on read.
+- search = lexical, plus `search_vec` merged with `merge_search_results` when an embedding is given; hits are mapped through `read_frame` to full entries. list/export use `list_frames` (export reversed: oldest first). delete finds the frame by `chatty.id` or `legacy-<frame id>` and calls `MemoryService::delete` (delete_frame + commit); unknown id gives `NotFound`. purge = `clear`.
+- No new MemoryService command was needed: `remember_with_embedding` already takes tags. memory_service.rs unchanged in this step.
+- mod.rs: `export` doc now says oldest first (as the task states); `cargo fmt -p chatty-core` run.
+- `cargo check -p chatty-core` and `cargo check -p chatty-core --no-default-features --features mcp` pass.
