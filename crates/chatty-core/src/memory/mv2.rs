@@ -405,6 +405,8 @@ mod tests {
 
         store.delete(&id).await.unwrap();
         assert_no_zebra(dir.path());
+        eprintln!("DBG list={}", store.list(Page { offset: 0, limit: 10 }).await.unwrap().len());
+        for w in ["otters", "falcons", "second", "entry", "entry about otters"] { eprintln!("DBG find {w}={}", find(&store, w).await); }
         assert_eq!(find(&store, "otters").await, 1);
         assert_eq!(find(&store, "falcons").await, 1);
         assert_eq!(find(&store, ZEBRA_TEXT).await, 0);
