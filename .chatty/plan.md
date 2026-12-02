@@ -8,8 +8,8 @@
 - Only change: crates/chatty-core/src/memory/mv2.rs, services/memory_service.rs (only if the cause is there), docs/agent-memory.md (one sentence, only if visible behaviour changes), .chatty files. Public signatures, MemoryStore trait, tool schemas, conformance cases unchanged.
 
 ## Steps
-1. [ ] Reproduce: build the test binary once, 100-run loops alone and with --test-threads=8, record failure counts.
-2. [ ] Find the cause: print what search returns on a failing run.
+1. [~] Reproduce: build the test binary once, 100-run loops alone and with --test-threads=8, record failure counts. (single loop done: 2/100 failed; the --test-threads=8 loop was still running at commit, result in /tmp/all.res)
+2. [x] Find the cause: print what search returns on a failing run.
 3. [ ] Fix the cause (no sleep, no retry in the store).
 4. [ ] Add the 200-iteration regression test; run it 10x on old code.
 5. [ ] Checks: memory tests, 100-run loops, cargo check --no-default-features --features mcp, clippy, fmt.

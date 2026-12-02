@@ -880,13 +880,11 @@ fn handle_search(memvid: &mut Memvid, query: &str, top_k: usize) -> Result<Vec<M
     let response = match memvid.search(request) {
         Ok(resp) => resp,
         Err(e) => {
-            eprintln!("DBG search error q={query:?} {e:?}");
             warn!(error = ?e, query = %query, "Memory search returned error, treating as empty");
             return Ok(Vec::new());
         }
     };
 
-    eprintln!("DBG search q={query:?} total={} hits={:?} elapsed={:?}", response.total_hits, response.hits.iter().map(|h| h.frame_id).collect::<Vec<_>>(), response.elapsed_ms);
     let hits: Vec<MemoryHit> = response
         .hits
         .into_iter()
