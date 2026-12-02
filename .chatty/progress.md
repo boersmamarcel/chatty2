@@ -1,0 +1,2 @@
+- 2026-12-02: attempt 1. Rewrite_store in memory_service.rs replaces handle_delete/handle_clear; tests next.
+- 2026-12-02: done. Fixed writer-lock race (retry build), put cost (triplets off, batch). delete_time 208.6 s (10000 entries). All memory tests, clippy, fmt pass.

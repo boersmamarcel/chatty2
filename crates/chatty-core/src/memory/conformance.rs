@@ -46,6 +46,7 @@ pub async fn run<S: MemoryStore>(make: impl Fn() -> S) {
     ids_are_unique(&make()).await;
     list_pages_newest_first(&make()).await;
     delete_removes_one_entry(&make()).await;
+    delete_keeps_the_others(&make()).await;
     delete_unknown_is_not_found(&make()).await;
     purge_empties_the_store(&make()).await;
     export_returns_live_entries(&make()).await;
@@ -169,4 +170,62 @@ async fn export_returns_live_entries<S: MemoryStore>(store: &S) {
         vec![made[1].clone(), made[2].clone(), made[3].clone()]
     );
     assert_eq!(exported[0].text, "second note mentions walrus");
+}
+
+/// Remember three entries with titles, tags and provenance, delete the middle
+/// one, and check the other two are unchanged. Returns the two surviving
+/// entries (oldest first) so a backend test can check them again after
+/// reopening the store, with [`assert_entries_are`].
+pub async fn delete_keeps_the_others<S: MemoryStore>(store: &S) -> Vec<MemoryEntry> {
+    let mut made = Vec::new();
+    for (i, word) in ["kiwi", "lemur", "magpie"].iter().enumerate() {
+        let mut tags = BTreeMap::new();
+        tags.insert("topic".to_string(), format!("t{i}"));
+        let id = store
+            .remember(NewMemory {
+                text: format!("note {i} mentions {word}"),
+                title: Some(format!("Title {word}")),
+                tags,
+                scope: if i == 0 { Scope::Project } else { Scope::User },
+                source_conversation: Some(format!("conv-{i}")),
+                author: Some(format!("author-{i}")),
+                tainted: i == 2,
+                embedding: None,
+            })
+            .await
+            .expect("remember");
+        made.push(id);
+    }
+    let before = store.export().await.expect("export");
+    store.delete(&made[1]).await.expect("delete");
+
+    let expected = vec![before[0].clone(), before[2].clone()];
+    assert_entries_are(store, &expected).await;
+    expected
+}
+
+/// Check the store holds exactly `expected` (oldest first), listing, exporting
+/// and finding each by a word of its text: ids, text, title, caller tags and
+/// provenance all unchanged.
+pub async fn assert_entries_are<S: MemoryStore>(store: &S, expected: &[MemoryEntry]) {
+    let exported = store.export().await.expect("export");
+    assert_eq!(exported, expected, "export must give the entries unchanged");
+
+    let all = Page {
+        offset: 0,
+        limit: 100,
+    };
+    let mut listed = store.list(all).await.expect("list");
+    listed.reverse();
+    assert_eq!(listed, expected, "list must give the entries unchanged");
+
+    for entry in expected {
+        let word = entry.text.split_whitespace().last().expect("word");
+        let hits = store.search(&query(word)).await.expect("search");
+        assert_eq!(hits.len(), 1, "search for {word}");
+        assert_eq!(
+            &hits[0].entry, entry,
+            "search must give the entry unchanged"
+        );
+    }
 }

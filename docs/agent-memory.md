@@ -153,6 +153,20 @@ Each `MemoryEntry` carries its text, optional title, caller tags and a `Provenan
 
 The `.mv2` backend, `Mv2MemoryStore` (feature `memory`), wraps `MemoryService`. New entries get a stable UUID id, and their provenance is kept in frame tags with the `chatty.` prefix, which callers cannot set. Frames written before the trait existed have no such tags. They read back as scope `user`, author `unknown`, `tainted` false, created at the frame timestamp, with the id `legacy-<frame id>`; `delete` accepts that id.
 
+### Deleting
+
+`delete` and `purge` (and `MemoryService::delete` / `clear`, which the desktop memory browser uses) forget for real: no file in the store's directory keeps the deleted text or title.
+
+memvid's own `delete_frame` only appends a tombstone that copies the frame's title, and `vacuum` does not shrink the file, so neither is used. Instead the memory thread:
+
+1. builds a new `.mv2` next to `memory.mv2` (`memory.mv2.rewrite`) from every live entry except the deleted one, keeping per entry its text, title, tags (the caller's and every `chatty.` tag, so the entry id and provenance survive), timestamp and embedding;
+2. commits and flushes it, drops the old handle, and renames the new file over `memory.mv2`;
+3. reopens the store (the `memory.mv2.open-backup` copy that opening makes is removed, and holds only the new content).
+
+`purge` and `clear` write a fresh empty store the same way, so no side file keeps old content. If building or renaming fails, the old file stays in place, the call returns an error and the store keeps working. The vector index (enabled, and the model, except after a purge, which frees the model) is restored on the new file.
+
+Two consequences: frame ids are renumbered by a delete (they were never stable; use the entry id), and an old entry with a `legacy-<n>` id gets a new UUID id plus the default `chatty.` tags of a new entry (scope `user`, author `unknown`, not tainted, created at its old timestamp) during the rewrite, so its id changes the first time any entry is deleted. The cost grows with the store because every entry is copied (about 20 ms per entry; a delete in a store of 10 000 entries took about 209 s on the test machine). The copy does not re-run memvid's triplet extraction (about 0.2 s per entry), which only derives memory cards.
+
 Every backend must pass `memory::conformance::run`, which takes a closure that returns an empty store on each call.
 
 ## Research connection (ACE / M4)
