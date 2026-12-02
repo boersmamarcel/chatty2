@@ -1432,7 +1432,7 @@ fn make_search_request(query: &str, top_k: usize, snippet_chars: usize) -> Searc
         // narrows the candidates for the full-text index, and an entry it
         // leaves out is never found, even by a whole-word query. The index
         // alone is exact, and a memory file is small.
-        no_sketch: false,
+        no_sketch: true,
         acl_context: None,
         acl_enforcement_mode: Default::default(),
     }
