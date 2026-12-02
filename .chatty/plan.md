@@ -12,3 +12,4 @@
 3. [x] Byte-level, embedding, failure, legacy tests; ignored delete_time test - same commit
 4. [x] docs/agent-memory.md "Deleting" part - same commit
 5. [x] clippy, fmt, mcp-only check clean; delete_time run once: 208.6 s for one delete among 10000 entries
+- Fix round 1 (AGE-2307): [x] delete by entry id in one thread command, [x] restore_vec on failure path, [x] docs reworded

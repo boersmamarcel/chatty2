@@ -122,6 +122,12 @@ enum MemoryCommand {
         frame_id: u64,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Delete the entry tagged `chatty.id = id`, resolved and rewritten in one
+    /// step on the memory thread. The reply is `false` for an unknown id.
+    DeleteByEntryId {
+        id: String,
+        reply: oneshot::Sender<Result<bool>>,
+    },
     ListFrames {
         offset: usize,
         limit: usize,
@@ -267,6 +273,25 @@ impl MemoryService {
         self.cmd_tx
             .send(MemoryCommand::Delete {
                 frame_id,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("Memory thread stopped"))?;
+
+        reply_rx
+            .await
+            .context("Memory thread dropped reply channel")?
+    }
+
+    /// Delete the entry whose `chatty.id` tag is `id`. The tag is resolved and
+    /// the store rewritten in one command, so a delete in between cannot make
+    /// it remove another entry (frame ids shift on every delete). Returns
+    /// `false` when no entry has that id.
+    pub async fn delete_by_entry_id(&self, id: &str) -> Result<bool> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(MemoryCommand::DeleteByEntryId {
+                id: id.to_string(),
                 reply: reply_tx,
             })
             .await
@@ -575,6 +600,29 @@ fn run_memory_thread(
                 match store {
                     Some(m) => memvid = m,
                     None => break,
+                }
+            }
+            MemoryCommand::DeleteByEntryId { id, reply } => {
+                match handle_find_by_tag(&mut memvid, ID_TAG, &id) {
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                    Ok(None) => {
+                        let _ = reply.send(Ok(false));
+                    }
+                    Ok(Some(frame)) => {
+                        let (store, result) = rewrite_store(
+                            memvid,
+                            &path,
+                            Rewrite::Without(frame.frame_id),
+                            &mut vec_state,
+                        );
+                        let _ = reply.send(result.map(|()| true));
+                        match store {
+                            Some(m) => memvid = m,
+                            None => break,
+                        }
+                    }
                 }
             }
             MemoryCommand::ListFrames {
@@ -1107,9 +1155,17 @@ fn rewrite_store(
         .and_then(|()| sync_dir(path));
     if let Err(e) = swapped {
         let _ = std::fs::remove_file(&tmp);
-        // The old file is still in place unless the rename went through.
+        // If the rename failed, this reopens the old file; if only the
+        // directory sync failed, the rename went through and it is the new
+        // file. Either way the vector index must be enabled again.
         return match retry_on_writer_lock_race(path, || open_memvid(path)) {
-            Ok(m) => (Some(m), Err(e)),
+            Ok(mut m) => {
+                let e = match restore_vec(&mut m, vec) {
+                    Ok(()) => e,
+                    Err(r) => e.context(format!("and restoring vector search failed: {r:#}")),
+                };
+                (Some(m), Err(e))
+            }
             Err(reopen) => (
                 None,
                 Err(e.context(format!("and reopening failed: {reopen:#}"))),

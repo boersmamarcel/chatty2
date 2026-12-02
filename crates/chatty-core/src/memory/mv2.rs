@@ -204,13 +204,22 @@ impl MemoryStore for Mv2MemoryStore {
     }
 
     async fn delete(&self, id: &MemoryId) -> Result<(), MemoryError> {
-        let frame = self
-            .find_by_id(id)
-            .await?
-            .ok_or_else(|| MemoryError::NotFound(id.clone()))?;
-        // `MemoryService::delete` rewrites the store without the entry.
-        self.service.delete(frame.frame_id).await?;
-        Ok(())
+        if id.0.starts_with(LEGACY_PREFIX) {
+            // A legacy id is a frame id, so it cannot be resolved by tag.
+            let frame = self
+                .find_by_id(id)
+                .await?
+                .ok_or_else(|| MemoryError::NotFound(id.clone()))?;
+            self.service.delete(frame.frame_id).await?;
+            return Ok(());
+        }
+        // Resolve the tag and rewrite inside the memory thread in one step:
+        // frame ids shift on every delete.
+        if self.service.delete_by_entry_id(&id.0).await? {
+            Ok(())
+        } else {
+            Err(MemoryError::NotFound(id.clone()))
+        }
     }
 
     async fn purge(&self) -> Result<(), MemoryError> {
@@ -554,6 +563,34 @@ mod tests {
         store.delete(&id).await.unwrap();
         assert_no_zebra(dir.path());
         assert_eq!(store.export().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn delete_by_entry_id_is_resolved_inside_the_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Mv2MemoryStore::new(open_service(dir.path())));
+        let mut ids = Vec::new();
+        for text in ["first apples", "second pears", "third plums", "fourth figs"] {
+            ids.push(store.remember(NewMemory::new(text)).await.unwrap());
+        }
+        // Concurrent deletes: frame ids shift under each other, entry ids do not.
+        let (a, b) = tokio::join!(store.delete(&ids[0]), store.delete(&ids[2]));
+        a.unwrap();
+        b.unwrap();
+        let left: Vec<_> = store
+            .export()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(left.len(), 2);
+        assert!(left.contains(&ids[1]) && left.contains(&ids[3]), "{left:?}");
+
+        // A second delete of a gone id is NotFound, and removes nothing.
+        let again = store.delete(&ids[0]).await;
+        assert!(matches!(again, Err(MemoryError::NotFound(_))), "{again:?}");
+        assert_eq!(store.export().await.unwrap().len(), 2);
     }
 
     #[tokio::test]
