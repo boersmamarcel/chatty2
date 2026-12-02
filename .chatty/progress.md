@@ -2,3 +2,9 @@
 - Added `pub mod memory;` to lib.rs (not feature-gated) and memory/mod.rs with the types, MemoryError and the object-safe MemoryStore trait.
 - mv2.rs and conformance.rs are one-line placeholders so the module declarations compile.
 - `cargo check -p chatty-core --no-default-features --features mcp` and `cargo check -p chatty-core` both pass.
+
+## 2026-12-02 step 2
+- memory_service.rs: new commands ListFrames, ReadFrame, FindByTag with public `list_frames(offset, limit)` (live frames, newest first), `read_frame(id)`, `find_frame_by_tag(key, value)`, `find_frame_by_id_tag(id)` (tag `chatty.id`, const `ID_TAG`), and the `MemoryFrame` struct (frame_id, timestamp, title, text, tags). Deleted frames are skipped. Existing methods unchanged.
+- memvid `PutOptions::tag(key, value)` fills `extra_metadata[key] = value` AND pushes only the key into `tags`. So key/value pairs are read from `Frame.extra_metadata` (test `tag_fills_extra_metadata`).
+- `search_text` and `frame_text_by_id` return memvid's decorated index text (title, tags, metadata appended), so `read_frame` takes the text from `frame_canonical_payload` (the original text), with search_text only as fallback for an empty payload.
+- `cargo test -p chatty-core --lib memory_service` (9 pass) and `cargo check -p chatty-core --no-default-features --features mcp` pass.

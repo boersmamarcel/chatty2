@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 #[cfg(feature = "memory")]
-use memvid_core::{DocMetadata, Memvid, MemvidError, PutOptions, SearchRequest};
+use memvid_core::{DocMetadata, FrameStatus, Memvid, MemvidError, PutOptions, SearchRequest};
 use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, oneshot};
 #[cfg(feature = "memory")]
@@ -42,6 +42,23 @@ pub struct MemoryHit {
 pub struct MemoryStats {
     pub entry_count: usize,
     pub file_size_bytes: u64,
+}
+
+/// Tag key under which the `MemoryStore` backend stores an entry's id.
+pub const ID_TAG: &str = "chatty.id";
+
+/// One live frame of the memory file, read back whole (text, title, tags).
+///
+/// `tags` holds the `(key, value)` pairs given to `remember` (memvid keeps
+/// them in `Frame.extra_metadata`; see the test `tag_fills_extra_metadata`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryFrame {
+    pub frame_id: u64,
+    /// Frame timestamp, seconds since the Unix epoch.
+    pub timestamp: i64,
+    pub title: Option<String>,
+    pub text: String,
+    pub tags: Vec<(String, String)>,
 }
 
 /// Commands sent to the dedicated memory thread.
@@ -91,6 +108,20 @@ enum MemoryCommand {
     Delete {
         frame_id: u64,
         reply: oneshot::Sender<Result<()>>,
+    },
+    ListFrames {
+        offset: usize,
+        limit: usize,
+        reply: oneshot::Sender<Result<Vec<MemoryFrame>>>,
+    },
+    ReadFrame {
+        frame_id: u64,
+        reply: oneshot::Sender<Result<Option<MemoryFrame>>>,
+    },
+    FindByTag {
+        key: String,
+        value: String,
+        reply: oneshot::Sender<Result<Option<MemoryFrame>>>,
     },
 }
 
@@ -340,6 +371,63 @@ impl MemoryService {
             .context("Memory thread dropped reply channel")?
     }
 
+    /// List live frames newest first, skipping `offset` and returning at most
+    /// `limit`. Deleted frames are not listed.
+    pub async fn list_frames(&self, offset: usize, limit: usize) -> Result<Vec<MemoryFrame>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(MemoryCommand::ListFrames {
+                offset,
+                limit,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("Memory thread stopped"))?;
+
+        reply_rx
+            .await
+            .context("Memory thread dropped reply channel")?
+    }
+
+    /// Read one live frame (text, title, timestamp, tags) by frame id.
+    /// `None` if the id does not exist or the frame was deleted.
+    pub async fn read_frame(&self, frame_id: u64) -> Result<Option<MemoryFrame>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(MemoryCommand::ReadFrame {
+                frame_id,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("Memory thread stopped"))?;
+
+        reply_rx
+            .await
+            .context("Memory thread dropped reply channel")?
+    }
+
+    /// Find the newest live frame whose tag `key` has the value `value`.
+    pub async fn find_frame_by_tag(&self, key: &str, value: &str) -> Result<Option<MemoryFrame>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(MemoryCommand::FindByTag {
+                key: key.to_string(),
+                value: value.to_string(),
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("Memory thread stopped"))?;
+
+        reply_rx
+            .await
+            .context("Memory thread dropped reply channel")?
+    }
+
+    /// Find a frame by its `chatty.id` tag.
+    pub async fn find_frame_by_id_tag(&self, id: &str) -> Result<Option<MemoryFrame>> {
+        self.find_frame_by_tag(ID_TAG, id).await
+    }
+
     /// The path to the memory file on disk.
     pub fn path(&self) -> &Path {
         &self.path
@@ -457,6 +545,19 @@ fn run_memory_thread(
             MemoryCommand::Delete { frame_id, reply } => {
                 let result = handle_delete(&mut memvid, frame_id);
                 let _ = reply.send(result);
+            }
+            MemoryCommand::ListFrames {
+                offset,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(handle_list_frames(&mut memvid, offset, limit));
+            }
+            MemoryCommand::ReadFrame { frame_id, reply } => {
+                let _ = reply.send(Ok(read_live_frame(&mut memvid, frame_id)));
+            }
+            MemoryCommand::FindByTag { key, value, reply } => {
+                let _ = reply.send(handle_find_by_tag(&mut memvid, &key, &value));
             }
         }
     }
@@ -938,6 +1039,63 @@ fn handle_delete(memvid: &mut Memvid, frame_id: u64) -> Result<()> {
     Ok(())
 }
 
+/// Read frame `frame_id` if it exists, is active and has readable text.
+#[cfg(feature = "memory")]
+fn read_live_frame(memvid: &mut Memvid, frame_id: u64) -> Option<MemoryFrame> {
+    let frame = memvid.frame_by_id(frame_id).ok()?;
+    if frame.status != FrameStatus::Active {
+        return None;
+    }
+    // The stored payload is the original text. `search_text` (and so
+    // `frame_text_by_id`) is memvid's index text, decorated with title, tags
+    // and metadata, so it is only the fallback for an empty payload.
+    let payload = memvid.frame_canonical_payload(frame_id).unwrap_or_default();
+    let text = if payload.is_empty() {
+        frame.search_text.clone()?
+    } else {
+        String::from_utf8_lossy(&payload).into_owned()
+    };
+    // `PutOptions::tag(key, value)` fills `extra_metadata[key] = value` and
+    // pushes only the key into `tags`, so the pairs live in `extra_metadata`.
+    let tags = frame
+        .extra_metadata
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    Some(MemoryFrame {
+        frame_id,
+        timestamp: frame.timestamp,
+        title: frame.title.clone(),
+        text,
+        tags,
+    })
+}
+
+/// Live frames newest first, after skipping `offset`, at most `limit`.
+#[cfg(feature = "memory")]
+fn handle_list_frames(
+    memvid: &mut Memvid,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<MemoryFrame>> {
+    let count = memvid.frame_count() as u64;
+    Ok((0..count)
+        .rev()
+        .filter_map(|id| read_live_frame(memvid, id))
+        .skip(offset)
+        .take(limit)
+        .collect())
+}
+
+#[cfg(feature = "memory")]
+fn handle_find_by_tag(memvid: &mut Memvid, key: &str, value: &str) -> Result<Option<MemoryFrame>> {
+    let count = memvid.frame_count() as u64;
+    Ok((0..count)
+        .rev()
+        .filter_map(|id| read_live_frame(memvid, id))
+        .find(|f| f.tags.iter().any(|(k, v)| k == key && v == value)))
+}
+
 #[cfg(feature = "memory")]
 fn handle_stats(memvid: &mut Memvid, path: &Path) -> Result<MemoryStats> {
     let file_size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -993,6 +1151,82 @@ mod tests {
     /// Serialize memory-service tests to avoid Tantivy file-lock contention
     /// when multiple `MemoryService` instances run in parallel test threads.
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// `PutOptions::tag(key, value)` fills `Frame.extra_metadata[key] = value`
+    /// and pushes only `key` into `Frame.tags` (checked here on the raw frame).
+    #[test]
+    fn tag_fills_extra_metadata() {
+        let opts = PutOptions::builder()
+            .tag("k1", "v1")
+            .tag("k2", "v2")
+            .build();
+        assert_eq!(
+            opts.extra_metadata.get("k1").map(String::as_str),
+            Some("v1")
+        );
+        assert_eq!(
+            opts.extra_metadata.get("k2").map(String::as_str),
+            Some("v2")
+        );
+        assert_eq!(opts.tags, vec!["k1".to_string(), "k2".to_string()]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = Memvid::create(&dir.path().join("t.mv2")).unwrap();
+        m.enable_lex().unwrap();
+        let tags = vec![("k1".to_string(), "v1".to_string())];
+        handle_remember(&mut m, "raw frame text", None, &tags).unwrap();
+        let frame = m.frame_by_id(0).unwrap();
+        assert_eq!(
+            frame.extra_metadata.get("k1").map(String::as_str),
+            Some("v1")
+        );
+        assert_eq!(frame.tags, vec!["k1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn test_frame_commands() {
+        let _guard = SERIAL.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open_or_create(dir.path()).await.unwrap();
+
+        for (i, word) in ["alpha", "bravo", "charlie", "delta"].iter().enumerate() {
+            let id = format!("id-{i}");
+            svc.remember(
+                &format!("entry about {word}"),
+                Some(&format!("Title {word}")),
+                &[(ID_TAG, id.as_str()), ("scope", "user")],
+            )
+            .await
+            .unwrap();
+        }
+
+        // Newest first with offset and limit.
+        let page = svc.list_frames(1, 2).await.unwrap();
+        let texts: Vec<_> = page.iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(texts, ["entry about charlie", "entry about bravo"]);
+        assert_eq!(svc.list_frames(0, 10).await.unwrap().len(), 4);
+        assert!(svc.list_frames(4, 10).await.unwrap().is_empty());
+
+        // Read back tags, title, timestamp.
+        let f = svc.find_frame_by_id_tag("id-1").await.unwrap().unwrap();
+        assert_eq!(f.text, "entry about bravo");
+        assert_eq!(f.title.as_deref(), Some("Title bravo"));
+        assert!(f.timestamp > 0);
+        assert!(f.tags.contains(&(ID_TAG.to_string(), "id-1".to_string())));
+        assert!(f.tags.contains(&("scope".to_string(), "user".to_string())));
+        let same = svc.read_frame(f.frame_id).await.unwrap().unwrap();
+        assert_eq!(same, f);
+        assert!(svc.find_frame_by_id_tag("nope").await.unwrap().is_none());
+        assert!(svc.read_frame(99).await.unwrap().is_none());
+
+        // A deleted frame is neither listed, read nor found.
+        svc.delete(f.frame_id).await.unwrap();
+        assert!(svc.read_frame(f.frame_id).await.unwrap().is_none());
+        assert!(svc.find_frame_by_id_tag("id-1").await.unwrap().is_none());
+        let rest = svc.list_frames(0, 10).await.unwrap();
+        assert_eq!(rest.len(), 3);
+        assert!(rest.iter().all(|x| x.frame_id != f.frame_id));
+    }
 
     #[tokio::test]
     async fn test_remember_and_search_within_session() {
