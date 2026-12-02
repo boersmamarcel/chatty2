@@ -13,8 +13,13 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod conformance;
+#[cfg(any(test, feature = "test-support"))]
+pub mod in_memory;
 #[cfg(feature = "memory")]
 pub mod mv2;
+
+#[cfg(any(test, feature = "test-support"))]
+pub use in_memory::InMemoryStore;
 
 /// Who an entry belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

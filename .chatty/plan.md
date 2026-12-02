@@ -9,6 +9,6 @@
 
 ## Steps
 1. [x] Tools take `Arc<dyn MemoryStore>` (Change 1-5) — commit: see progress.md
-2. [ ] `AgentBuildContext.memory_store` + `with_memory_store` + factory selection (6-8)
-3. [ ] `InMemoryStore` (test/test-support) + conformance test + tests (9-10)
+2. [x] `AgentBuildContext.memory_store` + `with_memory_store` + factory selection (6-8) — commit: see progress.md
+3. [x] `InMemoryStore` (test/test-support) + conformance test + tests (9-10) — commit: see progress.md
 4. [ ] docs/agent-memory.md, final checks, mutation checks

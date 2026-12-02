@@ -327,6 +327,7 @@ impl AgentClient {
             user_secrets,
             theme_colors,
             memory_service,
+            memory_store,
             skill_service,
             search_settings,
             embedding_service,
@@ -1064,23 +1065,29 @@ impl AgentClient {
             None
         };
 
-        // Memory tools. Step 2 replaces this wrapping with a store chosen on
-        // the build context.
-        let memory_store: Option<std::sync::Arc<dyn crate::memory::MemoryStore>> =
-            memory_service.as_ref().and_then(|mem_svc| {
+        // Memory tools: an explicit store wins; else the `.mv2` service
+        // wrapped as a store; else no memory tools.
+        let memory_store: Option<std::sync::Arc<dyn crate::memory::MemoryStore>> = memory_store
+            .or_else(|| {
                 #[cfg(feature = "memory")]
                 {
-                    Some(std::sync::Arc::new(crate::memory::mv2::Mv2MemoryStore::new(
-                        mem_svc.clone(),
-                    ))
-                        as std::sync::Arc<dyn crate::memory::MemoryStore>)
+                    memory_service.as_ref().map(|mem_svc| {
+                        std::sync::Arc::new(crate::memory::mv2::Mv2MemoryStore::new(
+                            mem_svc.clone(),
+                        )) as std::sync::Arc<dyn crate::memory::MemoryStore>
+                    })
                 }
                 #[cfg(not(feature = "memory"))]
                 {
-                    let _ = mem_svc;
                     None
                 }
             });
+        #[cfg(not(feature = "memory"))]
+        let _ = &memory_service;
+        let memory_author = caller_spec
+            .as_ref()
+            .map(|spec| spec.agent.name.clone())
+            .unwrap_or_else(|| "agent".to_string());
         let (remember_tool, save_skill_tool, search_memory_tool): (
             Option<RememberTool>,
             Option<SaveSkillTool>,
@@ -1096,8 +1103,8 @@ impl AgentClient {
                 Some(RememberTool::new(
                     store.clone(),
                     embedding_service.clone(),
-                    None,
-                    "agent".to_string(),
+                    conversation_id.clone(),
+                    memory_author,
                 )),
                 Some(SaveSkillTool::new(store.clone(), embedding_service.clone())),
                 Some(SearchMemoryTool::new(
@@ -2063,6 +2070,57 @@ mod tests {
             .into_iter()
             .map(|definition| definition.name.to_string())
             .collect()
+    }
+
+    /// A store on the build context alone (no `memory_service`) is enough
+    /// for the three memory tools, and `remember` writes the agent's
+    /// provenance to it.
+    #[tokio::test]
+    async fn a_memory_store_on_the_context_gives_the_memory_tools() {
+        use super::{AgentBuildContext, AgentClient, AgentServices};
+        use crate::memory::{InMemoryStore, MemoryStore};
+        use crate::settings::models::models_store::ModelConfig;
+        use crate::settings::models::providers_store::{ProviderConfig, ProviderType};
+
+        let _ = crate::init_repositories();
+        let build = |ctx: AgentBuildContext| async {
+            let built = AgentClient::from_model_config_with_tools(
+                &ModelConfig::new(
+                    "m".to_string(),
+                    "M".to_string(),
+                    ProviderType::Ollama,
+                    "llama3.2".to_string(),
+                ),
+                &ProviderConfig::new("Ollama".to_string(), ProviderType::Ollama),
+                ctx,
+            )
+            .await
+            .expect("agent builds without network access");
+            built
+                .client
+                .agent
+                .tool_definitions(None)
+                .await
+                .expect("tool definitions resolve")
+                .into_iter()
+                .map(|definition| definition.name.to_string())
+                .collect::<Vec<_>>()
+        };
+
+        let store = std::sync::Arc::new(InMemoryStore::new());
+        let with = build(
+            AgentBuildContext::from_services(AgentServices::default())
+                .with_memory_store(store.clone() as std::sync::Arc<dyn MemoryStore>),
+        )
+        .await;
+        for name in ["remember", "search_memory", "save_skill"] {
+            assert!(with.iter().any(|n| n == name), "{name} missing: {with:?}");
+        }
+
+        let without = build(AgentBuildContext::from_services(AgentServices::default())).await;
+        for name in ["remember", "search_memory", "save_skill"] {
+            assert!(!without.iter().any(|n| n == name), "{name} present");
+        }
     }
 
     /// AGE-2324: the main agent is not offered the todo-plan tools unless the

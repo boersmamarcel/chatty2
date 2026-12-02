@@ -280,6 +280,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn remember_through_in_memory_store_keeps_author_and_source() {
+        use crate::memory::InMemoryStore;
+        let store = Arc::new(InMemoryStore::new());
+        let tool = RememberTool::new(
+            store.clone(),
+            None,
+            Some("conv-9".to_string()),
+            "lead".to_string(),
+        );
+        tool.call(&mut ToolContext::new(), args("likes tea"))
+            .await
+            .unwrap();
+        let entries = store.export().await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].provenance.author, "lead");
+        assert_eq!(
+            entries[0].provenance.source_conversation.as_deref(),
+            Some("conv-9")
+        );
+    }
+
+    #[tokio::test]
     async fn a_refusal_reaches_the_model_unchanged() {
         let store = Arc::new(TestStore {
             refuse_with: Some("x".to_string()),
