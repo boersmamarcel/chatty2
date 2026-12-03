@@ -197,6 +197,23 @@ Two consequences: frame ids change on every delete, so callers must use the entr
 
 Every backend must pass `memory::conformance::run`, which takes a closure that returns an empty store on each call.
 
+## What memory refuses to store
+
+`remember` refuses a memory that looks like a secret, in every store (`Mv2MemoryStore`, `InMemoryStore`, and any backend that runs `memory::conformance::run`, which has a case for it). A secret saved as a memory would come back in later sessions and, once memory is hosted or synced, sit on a server and on other devices.
+
+`memory::secret_scan` (not behind the `memory` feature) scans the text, the title and every tag key and value for:
+
+| Kind | Shape |
+|---|---|
+| cloud access key | `AKIA` and 16 upper-case letters or digits |
+| API token | GitHub (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`), `sk-`, Slack (`xox…-`) and three-part JWT tokens |
+| bearer token | the word `bearer` and a 20+ character token |
+| private key | a `-----BEGIN … PRIVATE KEY-----` line |
+| password | `password`, `passwd`, `pwd`, `secret`, `api_key`, `api-key`, `apikey` or `token`, then `:` or `=` and a value of 8+ characters with a letter and a digit |
+| saved secret | one of the user's saved secret values (6+ characters), which the agent factory passes to `Mv2MemoryStore::with_saved_secrets` |
+
+A refusal is `MemoryError::Refused` with one fixed sentence per kind, `Not stored: this looks like <what>. Say where it is kept, not the value.` The model sees it as the tool error. The reason and the `warn` log line carry the kind only, never the text, title or tags.
+
 ## Research connection (ACE / M4)
 
 The memory + `[SKILL]` split is the production substrate for [ACE playbooks](research/modules/m4-ace.md).
