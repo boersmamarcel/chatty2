@@ -227,13 +227,28 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Install cargo-nextest
+        if: needs.changes.outputs.rust == 'true'
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest
+
       - name: Run tests
         if: needs.changes.outputs.rust == 'true'
-        # CI has shown intermittent SIGTRAP in `chatty-core` tests when run in
-        # parallel on GitHub-hosted runners; serialize tests for stability.
+        # cargo-nextest runs every test in its own process. The tests used to run
+        # with `cargo test -- --test-threads=1` because parallel threads in one
+        # process hit an intermittent SIGTRAP in `chatty-core`; separate processes
+        # share no in-process state, so they run in parallel again (the serial run
+        # took about 30 of the job's 35 minutes). A test that fails once and then
+        # passes is retried once and reported as flaky, not hidden.
         # chatty-tui clap --help is covered by `cli_smoke_tests` (no extra
         # `cargo build -p chatty-tui`, which recompiled the bin without cfg(test)).
-        run: cargo test --all-features -- --test-threads=1
+        run: cargo nextest run --all-features --no-fail-fast --retries 1
+
+      - name: Run doc tests
+        if: needs.changes.outputs.rust == 'true'
+        # nextest does not run doc tests.
+        run: cargo test --all-features --doc
 
       - name: Check formatting
         if: needs.changes.outputs.rust == 'true'

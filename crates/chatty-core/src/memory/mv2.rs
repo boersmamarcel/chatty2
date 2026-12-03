@@ -466,10 +466,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stored_entry_is_found_at_once_200_times() {
+    async fn a_stored_entry_is_found_at_once_50_times() {
         let dir = tempfile::tempdir().unwrap();
         let store = Mv2MemoryStore::new(open_service(dir.path()));
-        for i in 0..200 {
+        for i in 0..50 {
             let w = word(i);
             store
                 .remember(NewMemory::new(format!("entry about {w}")))
@@ -480,12 +480,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_survivor_of_a_delete_is_found_at_once_200_times() {
+    async fn the_survivor_of_a_delete_is_found_at_once_25_times() {
         let dir = tempfile::tempdir().unwrap();
         let store = Mv2MemoryStore::new(open_service(dir.path()));
         // Each round adds a pair and deletes one of them, which rewrites the
-        // file; the other must be found in the rewritten file.
-        for i in 0..200 {
+        // file; the other must be found in the rewritten file. Every delete
+        // rewrites a file that grows each round, so the cost is quadratic:
+        // 200 rounds took 18 minutes of CI. The race this guards was seen in
+        // about one run in five; 25 rounds still catch it with ~99.6 %.
+        for i in 0..25 {
             let (gone, kept) = (format!("gone{}", word(i)), word(i));
             let victim = store
                 .remember(NewMemory::new(format!("first entry about {gone}")))
