@@ -19,6 +19,7 @@ pub mod in_memory;
 pub mod mv2;
 pub mod recall;
 pub mod secret_scan;
+pub mod sync;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use in_memory::InMemoryStore;
@@ -187,6 +188,15 @@ pub trait MemoryStore: Send + Sync {
     async fn purge(&self) -> Result<(), MemoryError>;
     /// Every live memory, oldest first.
     async fn export(&self) -> Result<Vec<MemoryEntry>, MemoryError>;
+}
+
+/// A store the sync engine can write server entries into.
+#[async_trait]
+pub trait SyncableStore: MemoryStore {
+    /// Store `entry` with its own id and `created_at`, replacing the entry
+    /// with the same id if there is one. No secret scan: the entry came from
+    /// the server, which scanned it.
+    async fn put(&self, entry: MemoryEntry) -> Result<(), MemoryError>;
 }
 
 #[cfg(test)]

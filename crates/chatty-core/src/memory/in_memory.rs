@@ -10,7 +10,7 @@ use chrono::Utc;
 use super::secret_scan::SecretScanner;
 use super::{
     MemoryEntry, MemoryError, MemoryId, MemoryStore, NewMemory, Page, Provenance, ScoredMemory,
-    SearchQuery,
+    SearchQuery, SyncableStore,
 };
 
 /// Entries in memory, oldest first.
@@ -104,6 +104,18 @@ impl MemoryStore for InMemoryStore {
 
     async fn export(&self) -> Result<Vec<MemoryEntry>, MemoryError> {
         Ok(self.lock().clone())
+    }
+}
+
+#[async_trait]
+impl SyncableStore for InMemoryStore {
+    async fn put(&self, entry: MemoryEntry) -> Result<(), MemoryError> {
+        let mut entries = self.lock();
+        match entries.iter().position(|e| e.id == entry.id) {
+            Some(i) => entries[i] = entry,
+            None => entries.push(entry),
+        }
+        Ok(())
     }
 }
 
