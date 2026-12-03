@@ -122,6 +122,31 @@ pub struct MemoryHit {
 - If memory initialization fails, the agent simply runs without memory tools
 - The tools are only registered when `MemoryService` is available
 
+### A damaged memory file
+
+When Chatty opens an existing memory file it runs one search as a health
+check. If the search says the file's search index is damaged, Chatty does not
+delete anything. It renames the file to `memory.mv2.corrupt-<unix seconds>`
+in the same folder (the bytes are not changed), starts a new, empty
+`memory.mv2`, and records a notice: "Your memory file was damaged. It was kept
+as <file name> and a new, empty memory was started." The app reads the notices
+with `MemoryService::startup_notices()`; it is empty after a normal start. If
+the search index is merely switched off, Chatty switches it on and keeps the
+file. Any other error during the check is returned as an error and the file
+is left exactly as it was, so a temporary problem can never cost you your
+memories.
+
+### Two programs, one memory file
+
+Only one Chatty window or program can use a memory file at a time. Each one
+takes a claim on a small side file, `memory.mv2.open-lock`, before it reads or
+copies anything. (The claim is not on `memory.mv2` itself, because memvid
+replaces that file on every save.) A second program that finds the claim taken
+waits up to one second, then fails with `MemoryOpenError::InUse` ("Memory is in
+use by another Chatty window or program. This one runs without memory.") and
+does not touch the memory file or its `.open-backup` copy. The first program
+keeps working normally. Closing the first program releases the claim.
+
 ## Configuration
 
 Memory is toggled via the `memory_enabled` field in `ExecutionSettingsModel`:

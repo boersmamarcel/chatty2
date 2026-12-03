@@ -1,3 +1,10 @@
+- Found: Memvid::open retries its lock 200x50ms (~10 s) then fails with MemvidError::Lock, so it does not hang but breaks the 2 s bound.
+- Found: memvid replaces memory.mv2 on every commit (new inode), so its lock on the data file is lost after the first write. The in-use check uses an exclusive lock on memory.mv2.open-lock held by the memory thread (1 s grace, then MemoryOpenError::InUse).
+- Found: memvid has no "lex index corrupt" error; classified Tantivy errors (not lock-busy) as corrupt, LexNotEnabled as not enabled, rest as other. Corrupt path is tested through a probe seam (init_memvid_with).
+- Tests (a)-(d) added and pass. 20 runs of the memory tests with 8 threads: 19/20 clean; the one failure is memory::mv2::tests::delete_leaves_no_bytes_of_the_entry, which also fails 2 of 5 runs on the code before this change.
+
+---
+
 
 ## Run 2: steps 1 and 2 (reproduce, find the cause)
 - Binary: target/debug/deps/chatty_core-019b14ace4b89144 (cargo test -p chatty-core --lib --no-run).
