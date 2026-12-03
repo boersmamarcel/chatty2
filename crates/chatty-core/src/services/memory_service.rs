@@ -1054,7 +1054,10 @@ fn init_memvid_with(
 
 #[cfg(feature = "memory")]
 fn handle_search(memvid: &mut Memvid, query: &str, top_k: usize) -> Result<Vec<MemoryHit>> {
-    let request = make_search_request(query, top_k, SNIPPET_CHARS);
+    let Some(any_word) = any_word_query(query) else {
+        return Ok(Vec::new());
+    };
+    let request = make_search_request(&any_word, top_k, SNIPPET_CHARS);
 
     let response = match memvid.search(request) {
         Ok(resp) => resp,
@@ -1594,6 +1597,31 @@ fn handle_stats(memvid: &mut Memvid, path: &Path) -> Result<MemoryStats> {
     })
 }
 
+/// Turn a free-text query into an OR query over its words.
+///
+/// memvid's parser joins plain words with AND, so one word missing from an
+/// entry hides it. BM25 already ranks entries matching more words higher.
+/// Words are runs of letters and digits; everything else (quotes, brackets,
+/// `-`, `:` ...) is dropped, as are the operators `and`, `or`, `not`.
+/// Returns `None` when no word is left.
+#[cfg(feature = "memory")]
+fn any_word_query(query: &str) -> Option<String> {
+    let words: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .filter(|w| {
+            !(w.eq_ignore_ascii_case("and")
+                || w.eq_ignore_ascii_case("or")
+                || w.eq_ignore_ascii_case("not"))
+        })
+        .collect();
+    if words.is_empty() {
+        None
+    } else {
+        Some(words.join(" OR "))
+    }
+}
+
 /// Build a SearchRequest with sensible defaults for optional fields.
 #[cfg(feature = "memory")]
 fn make_search_request(query: &str, top_k: usize, snippet_chars: usize) -> SearchRequest {
@@ -1642,6 +1670,85 @@ mod tests {
     /// Serialize memory-service tests to avoid Tantivy file-lock contention
     /// when multiple `MemoryService` instances run in parallel test threads.
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[test]
+    fn test_any_word_query() {
+        assert_eq!(
+            any_word_query("charity 5K run").as_deref(),
+            Some("charity OR 5K OR run")
+        );
+        assert_eq!(
+            any_word_query("cats and dogs").as_deref(),
+            Some("cats OR dogs")
+        );
+        assert_eq!(
+            any_word_query("cats AND Or NOT dogs").as_deref(),
+            Some("cats OR dogs")
+        );
+        assert_eq!(
+            any_word_query("best 25:50").as_deref(),
+            Some("best OR 25 OR 50")
+        );
+        assert_eq!(any_word_query("--"), None);
+        assert_eq!(any_word_query(""), None);
+        assert_eq!(
+            any_word_query("\"what\" (OR) and -x:").as_deref(),
+            Some("what OR x")
+        );
+    }
+
+    /// AGE-2530: one word missing from an entry must not hide it.
+    #[tokio::test]
+    async fn test_search_matches_any_query_word() {
+        let _guard = SERIAL.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open_or_create(dir.path()).await.unwrap();
+        svc.remember(
+            "training for a charity 5K to beat a personal best of 25:50",
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+        for q in [
+            "charity 5K run personal best time",
+            "5K personal best PB run time",
+        ] {
+            assert!(!svc.search(q, None).await.unwrap().is_empty(), "{q}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_search_ranks_more_matching_words_higher() {
+        let _guard = SERIAL.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open_or_create(dir.path()).await.unwrap();
+        svc.remember("zebra grazes quietly", None, &[])
+            .await
+            .unwrap();
+        svc.remember("zebra grazes near the river bank", None, &[])
+            .await
+            .unwrap();
+        let hits = svc.search("zebra river bank", None).await.unwrap();
+        assert!(hits.len() >= 2);
+        assert!(hits[0].text.contains("river"));
+    }
+
+    #[tokio::test]
+    async fn test_search_degenerate_queries_are_empty() {
+        let _guard = SERIAL.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open_or_create(dir.path()).await.unwrap();
+        svc.remember("something stored", None, &[]).await.unwrap();
+        assert!(
+            svc.search("\"what\" (OR) and -x:", None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(svc.search("", None).await.unwrap().is_empty());
+        assert!(svc.search("--", None).await.unwrap().is_empty());
+    }
 
     fn corrupt_files(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir)
