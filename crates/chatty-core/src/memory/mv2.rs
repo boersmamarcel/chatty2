@@ -10,12 +10,10 @@
 //! the frame timestamp, with the id `legacy-<frame id>`.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use super::secret_scan::SecretScanner;
 use super::{
     MemoryEntry, MemoryError, MemoryId, MemoryStore, NewMemory, Page, Provenance, Scope,
     ScoredMemory, SearchQuery,
@@ -32,24 +30,11 @@ const LEGACY_PREFIX: &str = "legacy-";
 #[derive(Clone)]
 pub struct Mv2MemoryStore {
     service: MemoryService,
-    scanner: Arc<SecretScanner>,
-    saved_secrets: Arc<Vec<String>>,
 }
 
 impl Mv2MemoryStore {
     pub fn new(service: MemoryService) -> Self {
-        Self {
-            service,
-            scanner: Arc::new(SecretScanner::new()),
-            saved_secrets: Arc::new(Vec::new()),
-        }
-    }
-
-    /// Refuse any memory that holds one of these values (the user's saved
-    /// secrets). Values shorter than 6 characters are ignored.
-    pub fn with_saved_secrets(mut self, values: Vec<String>) -> Self {
-        self.saved_secrets = Arc::new(values);
-        self
+        Self { service }
     }
 
     /// The wrapped service.
@@ -137,7 +122,6 @@ fn entry_from_frame(frame: MemoryFrame) -> MemoryEntry {
 #[async_trait]
 impl MemoryStore for Mv2MemoryStore {
     async fn remember(&self, memory: NewMemory) -> Result<MemoryId, MemoryError> {
-        self.scanner.check(&memory, &self.saved_secrets)?;
         let id = uuid::Uuid::new_v4().to_string();
         let mut tags: Vec<(String, String)> = vec![
             (ID_TAG.to_string(), id.clone()),

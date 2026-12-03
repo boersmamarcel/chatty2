@@ -7,7 +7,6 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use chrono::Utc;
 
-use super::secret_scan::SecretScanner;
 use super::{
     MemoryEntry, MemoryError, MemoryId, MemoryStore, NewMemory, Page, Provenance, ScoredMemory,
     SearchQuery,
@@ -17,7 +16,6 @@ use super::{
 #[derive(Default)]
 pub struct InMemoryStore {
     entries: Mutex<Vec<MemoryEntry>>,
-    scanner: SecretScanner,
 }
 
 impl InMemoryStore {
@@ -33,7 +31,6 @@ impl InMemoryStore {
 #[async_trait]
 impl MemoryStore for InMemoryStore {
     async fn remember(&self, memory: NewMemory) -> Result<MemoryId, MemoryError> {
-        self.scanner.check(&memory, &[])?;
         let id = MemoryId(uuid::Uuid::new_v4().to_string());
         let entry = MemoryEntry {
             id: id.clone(),

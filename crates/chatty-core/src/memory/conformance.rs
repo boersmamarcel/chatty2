@@ -50,33 +50,6 @@ pub async fn run<S: MemoryStore>(make: impl Fn() -> S) {
     delete_unknown_is_not_found(&make()).await;
     purge_empties_the_store(&make()).await;
     export_returns_live_entries(&make()).await;
-    refuses_a_secret(&make()).await;
-}
-
-/// A text that looks like a cloud access key is refused and nothing is stored.
-async fn refuses_a_secret<S: MemoryStore>(store: &S) {
-    // Built at run time so no secret-shaped literal sits in the source.
-    let key = format!("AKIA{}", "Q7ZX".repeat(4));
-    match store
-        .remember(NewMemory::new(format!("the key is {key}")))
-        .await
-    {
-        Err(MemoryError::Refused { reason }) => {
-            assert!(
-                !reason.contains(&key),
-                "the reason must not hold the secret"
-            );
-        }
-        other => panic!("expected Refused, got {other:?}"),
-    }
-    let all = Page {
-        offset: 0,
-        limit: 100,
-    };
-    assert!(
-        store.list(all).await.expect("list").is_empty(),
-        "a refused memory must not be stored"
-    );
 }
 
 async fn remember_then_search<S: MemoryStore>(store: &S) {

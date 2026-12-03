@@ -315,21 +315,6 @@ mod tests {
         assert_eq!(err.to_string(), "x");
     }
 
-    #[tokio::test]
-    async fn a_secret_is_refused_with_a_reason_for_the_model() {
-        use crate::memory::InMemoryStore;
-        let store = Arc::new(InMemoryStore::new());
-        let tool = RememberTool::new(store.clone(), None, None, "a".into());
-        let key = format!("AKIA{}", "Q7ZX".repeat(4));
-        let err = tool
-            .call(&mut ToolContext::new(), args(&format!("key {key}")))
-            .await
-            .unwrap_err();
-        assert!(err.to_string().starts_with("Not stored:"), "{err}");
-        assert!(!err.to_string().contains(&key));
-        assert!(store.export().await.unwrap().is_empty());
-    }
-
     #[test]
     fn a_title_is_echoed_as_given() {
         assert_eq!(
