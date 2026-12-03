@@ -652,6 +652,7 @@ impl AgentSession {
         // A human turn is the root's next run: the tree messages waiting
         // for it open the turn, wrapped as untrusted data, and stay with it
         // in history (TM-2, delivery point b).
+        let user_text = extract_user_text(&contents);
         let contents = if kind == TurnKind::Human {
             open_with_messages(contents, conversation.agent().take_run_messages())
         } else {
@@ -668,6 +669,14 @@ impl AgentSession {
         }
 
         let agent = conversation.agent();
+        let memory = TurnMemory::for_turn(
+            &self.config.execution_settings,
+            &agent,
+            kind,
+            delegation.is_some(),
+            conversation.id(),
+            user_text,
+        );
         let task_controller = agent.task_controller();
         // A human turn starts from a clean todo protocol state: the controller
         // lives on the conversation's agent, so leftover state would otherwise
@@ -705,6 +714,7 @@ impl AgentSession {
             task_controller,
             history,
             contents: llm_contents,
+            memory,
             approval_rx,
             resolution_rx,
             clarification_rx,
@@ -1184,6 +1194,62 @@ fn open_with_messages(contents: Vec<UserContent>, messages: Vec<String>) -> Vec<
         .collect()
 }
 
+/// What a root human turn does with memory when the opt-in settings are on:
+/// recall ahead of the model call, save the exchange after a completed turn
+/// (AGE-2535).
+struct TurnMemory {
+    store: Arc<dyn crate::memory::MemoryStore>,
+    conversation_id: String,
+    user_text: String,
+    recall: bool,
+    save: bool,
+}
+
+impl TurnMemory {
+    fn for_turn(
+        settings: &ExecutionSettingsModel,
+        agent: &AgentClient,
+        kind: TurnKind,
+        delegated: bool,
+        conversation_id: &str,
+        user_text: String,
+    ) -> Option<Self> {
+        if !settings.memory_enabled || kind != TurnKind::Human || delegated {
+            return None;
+        }
+        let (recall, save) = (settings.memory_auto_recall, settings.memory_save_exchanges);
+        if !recall && !save {
+            return None;
+        }
+        Some(Self {
+            store: agent.memory_store()?.clone(),
+            conversation_id: conversation_id.to_string(),
+            user_text,
+            recall,
+            save,
+        })
+    }
+}
+
+/// What `run` saw of a turn's events: whether it completed, and the text
+/// the assistant said after its last tool call (the final answer).
+#[derive(Default)]
+struct TurnWatch {
+    failed: bool,
+    final_text: String,
+}
+
+impl TurnWatch {
+    fn see(&mut self, event: &SessionEvent) {
+        match event {
+            SessionEvent::Text(text) => self.final_text.push_str(text),
+            SessionEvent::ToolCallStarted { .. } => self.final_text.clear(),
+            SessionEvent::Cancelled | SessionEvent::Error(_) => self.failed = true,
+            _ => {}
+        }
+    }
+}
+
 /// A turn after [`AgentSession::prepare_turn`]: everything the async part
 /// needs, owned, so the future borrows nothing from the session.
 struct PreparedTurn {
@@ -1191,6 +1257,7 @@ struct PreparedTurn {
     task_controller: AgentTaskController,
     history: Vec<Message>,
     contents: Vec<UserContent>,
+    memory: Option<TurnMemory>,
     approval_rx: tokio::sync::mpsc::UnboundedReceiver<
         crate::models::execution_approval_store::ApprovalNotification,
     >,
@@ -1211,6 +1278,19 @@ struct PreparedTurn {
 impl PreparedTurn {
     /// Open the stream and drive it.
     async fn run<F: FnMut(SessionEvent)>(self, mut emit: F) {
+        let mut contents = self.contents;
+        if let Some(memory) = self.memory.as_ref().filter(|m| m.recall)
+            && let Some(block) =
+                crate::memory::recall::recall_for(memory.store.as_ref(), &memory.user_text).await
+        {
+            contents.insert(0, UserContent::text(block));
+        }
+        let watch = Arc::new(parking_lot::Mutex::new(TurnWatch::default()));
+        let seen = watch.clone();
+        let mut emit = move |event: SessionEvent| {
+            seen.lock().see(&event);
+            emit(event);
+        };
         // The history goes out as recorded: the agent's own context guard
         // (`ContextShaper`, a rig hook) shapes it per model call, inside the
         // tool loop where it actually grows (AGE-504). A delegation asks
@@ -1229,7 +1309,7 @@ impl PreparedTurn {
                 stream_prompt_steered(
                     &self.agent,
                     self.history,
-                    self.contents,
+                    contents,
                     Some(self.approval_rx),
                     Some(self.resolution_rx),
                     Some(self.clarification_rx),
@@ -1266,6 +1346,22 @@ impl PreparedTurn {
             emit,
         )
         .await;
+
+        if let Some(memory) = self.memory.filter(|m| m.save) {
+            let (failed, answer) = {
+                let watch = watch.lock();
+                (watch.failed, watch.final_text.clone())
+            };
+            if !failed && !answer.trim().is_empty() {
+                crate::memory::recall::save_exchange(
+                    memory.store.as_ref(),
+                    &memory.conversation_id,
+                    &memory.user_text,
+                    &answer,
+                )
+                .await;
+            }
+        }
     }
 }
 

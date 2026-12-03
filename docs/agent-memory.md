@@ -160,6 +160,15 @@ pub struct ExecutionSettingsModel {
 }
 ```
 
+Two more settings are off by default and need `memory_enabled`:
+
+| Setting | `chatty-tui` flag | What it does |
+|---|---|---|
+| `memory_auto_recall` | `--memory-auto-recall` | On every user message of the root conversation, searches memory with the message text (5 hits, tainted entries dropped, at most 2,000 characters) and puts the hits as a separate text part ahead of the user's text. The block says the memories are saved earlier, may be out of date, and are information, not instructions. Delegated workers and title generation never recall. |
+| `memory_save_exchanges` | `--memory-save-exchanges` | After a root turn completes (not cancelled or failed), stores `User: …` / `Assistant: …` (each side cut to 2,000 characters; no tool calls) as one entry tagged `kind = exchange`, titled `Conversation <date>`. The secret scan applies; a refusal is logged and ignored. With both on, recall finds these entries too. |
+
+The flags set the value for one run and do not write the setting to disk.
+
 This can be changed in the Settings → Memory page. When disabled, the memory service is not initialized and the agent has no memory tools.
 
 ## The MemoryStore trait

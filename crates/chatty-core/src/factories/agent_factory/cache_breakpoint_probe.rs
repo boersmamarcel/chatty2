@@ -127,6 +127,7 @@ fn build_arm(arm: Arm, key: &str, model: &str, preamble: &str) -> AgentClient {
         run_inbox: None,
         delegator: None,
         round_limit: Default::default(),
+        memory_store: None,
     }
 }
 

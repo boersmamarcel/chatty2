@@ -451,6 +451,8 @@ mod tests {
                 sandbox_required: false,
                 max_agent_turns: 25,
                 memory_enabled: false,
+                memory_auto_recall: false,
+                memory_save_exchanges: false,
                 warn_on_external_agent: true,
                 embedding_enabled: true,
                 embedding_provider: Some(ProviderType::OpenRouter),

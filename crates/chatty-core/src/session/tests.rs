@@ -1933,3 +1933,237 @@ fn delivered_messages_open_the_turn() {
         ]
     );
 }
+
+/// Automatic recall and saved exchanges (AGE-2535), on the fake model.
+mod memory_turns {
+    use super::*;
+    use crate::memory::recall::word_store::WordStore as InMemoryStore;
+    use crate::memory::{MemoryStore, NewMemory, Page};
+    use crate::testing::fake_model::{FakeDaemon, Reply, Script};
+
+    const MODEL: &str = "age-2535-model";
+    const MARKER: &str = "[Recalled from memory";
+
+    async fn session_on(
+        daemon: &FakeDaemon,
+        store: &Arc<InMemoryStore>,
+        recall: bool,
+        save: bool,
+    ) -> (AgentSession, tempfile::TempDir) {
+        let _ = crate::init_repositories();
+        let workspace = tempfile::tempdir().expect("a workspace");
+        let settings = ExecutionSettingsModel {
+            workspace_dir: Some(workspace.path().to_string_lossy().into_owned()),
+            fetch_enabled: false,
+            memory_auto_recall: recall,
+            memory_save_exchanges: save,
+            ..ExecutionSettingsModel::default()
+        };
+        let model = ModelConfig::new(
+            MODEL.to_string(),
+            MODEL.to_string(),
+            ProviderType::OpenRouter,
+            MODEL.to_string(),
+        );
+        let provider = ProviderConfig::new("Fake".to_string(), ProviderType::OpenRouter)
+            .with_api_key("test-key".to_string())
+            .with_base_url(daemon.base_url());
+        let ctx = AgentBuildContext::from_services(AgentServices {
+            exec_settings: Some(settings.clone()),
+            ..Default::default()
+        })
+        .with_memory_store(store.clone() as Arc<dyn MemoryStore>);
+        let mut session = AgentSession::new(AgentSessionConfig {
+            execution_settings: settings,
+            surface: StreamSurface::InteractiveTui,
+            loop_guard: false,
+        });
+        session
+            .create_conversation("c-mem".to_string(), "t".to_string(), &model, &provider, ctx)
+            .await
+            .expect("the conversation builds");
+        (session, workspace)
+    }
+
+    fn daemon(replies: impl IntoIterator<Item = Reply>) -> FakeDaemon {
+        FakeDaemon::scripted(Script::new().route(MODEL, replies))
+    }
+
+    async fn turn(session: &mut AgentSession, text: &str, flag: Option<Arc<AtomicBool>>) -> bool {
+        let events: Rc<RefCell<Vec<SessionEvent>>> = Rc::default();
+        let sink = events.clone();
+        let flag = flag.unwrap_or_default();
+        let cancel_on_text = flag.load(std::sync::atomic::Ordering::SeqCst);
+        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+        let hook = flag.clone();
+        session
+            .begin_turn_with_flag(TurnInput::text(text), flag, move |event| {
+                // The user presses Stop once some of the answer has arrived.
+                if cancel_on_text && matches!(event, SessionEvent::Text(_)) {
+                    hook.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                sink.borrow_mut().push(event);
+            })
+            .expect("the turn starts")
+            .await;
+        let events = events.take();
+        for event in &events {
+            session.apply(event);
+        }
+        session.finish_turn(None, vec![]);
+        !events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Error(_) | SessionEvent::Cancelled))
+    }
+
+    /// The parts of the last user message of the first request, as text.
+    fn first_user_parts(daemon: &FakeDaemon) -> Vec<String> {
+        let request = daemon.requests().remove(0).json();
+        let last = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user")
+            .cloned()
+            .unwrap();
+        match &last["content"] {
+            serde_json::Value::String(s) => vec![s.clone()],
+            serde_json::Value::Array(parts) => parts
+                .iter()
+                .map(|p| p["text"].as_str().unwrap_or("").to_string())
+                .collect(),
+            other => panic!("{other}"),
+        }
+    }
+
+    async fn stored(store: &InMemoryStore) -> Vec<crate::memory::MemoryEntry> {
+        store
+            .list(Page {
+                offset: 0,
+                limit: 50,
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn bike_store() -> Arc<InMemoryStore> {
+        let store = Arc::new(InMemoryStore::default());
+        let mut memory = NewMemory::new("my bike is a blue Gazelle");
+        memory.title = Some("Bike".into());
+        store.remember(memory).await.unwrap();
+        store
+    }
+
+    #[tokio::test]
+    async fn recall_puts_the_block_ahead_of_the_users_text_not_in_the_system_prompt() {
+        let daemon = daemon([Reply::text("Blue.")]);
+        let store = bike_store().await;
+        let (mut session, _w) = session_on(&daemon, &store, true, false).await;
+        assert!(turn(&mut session, "what colour is my bike?", None).await);
+
+        let parts = first_user_parts(&daemon);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(parts[0].starts_with(MARKER), "{parts:?}");
+        assert!(parts[0].contains("Gazelle") && parts[0].contains("Bike: "));
+        let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        assert!(parts[0].contains(&format!("({date})")), "{}", parts[0]);
+        assert_eq!(parts[1], "what colour is my bike?");
+        let request = daemon.requests().remove(0).json();
+        let system = request["messages"][0]["content"].to_string();
+        assert!(
+            !system.contains("Gazelle"),
+            "the block is not in the system prompt"
+        );
+        // The block is not persisted with the user's message.
+        let history = session.conversation().unwrap().messages();
+        assert!(
+            history
+                .iter()
+                .all(|m| !format!("{m:?}").contains("Gazelle"))
+        );
+    }
+
+    #[tokio::test]
+    async fn recall_off_sends_the_users_text_alone() {
+        for (recall, memory_enabled) in [(false, true), (true, false)] {
+            let daemon = daemon([Reply::text("ok")]);
+            let store = bike_store().await;
+            let (mut session, _w) = session_on(&daemon, &store, recall, false).await;
+            if !memory_enabled {
+                let mut config = config();
+                config.execution_settings.memory_auto_recall = true;
+                config.execution_settings.memory_enabled = false;
+                session.set_config(config);
+            }
+            assert!(turn(&mut session, "what colour is my bike?", None).await);
+            assert_eq!(first_user_parts(&daemon), ["what colour is my bike?"]);
+        }
+        assert!(!ExecutionSettingsModel::default().memory_auto_recall);
+        assert!(!ExecutionSettingsModel::default().memory_save_exchanges);
+    }
+
+    #[tokio::test]
+    async fn no_hit_and_tainted_hits_give_no_block() {
+        let daemon = daemon([Reply::text("a"), Reply::text("b")]);
+        let empty = Arc::new(InMemoryStore::default());
+        let (mut session, _w) = session_on(&daemon, &empty, true, false).await;
+        assert!(turn(&mut session, "what colour is my bike?", None).await);
+        assert_eq!(first_user_parts(&daemon), ["what colour is my bike?"]);
+
+        let daemon = self::daemon([Reply::text("a")]);
+        let tainted = Arc::new(InMemoryStore::default());
+        let mut memory = NewMemory::new("my bike is a blue Gazelle");
+        memory.tainted = true;
+        tainted.remember(memory).await.unwrap();
+        let (mut session, _w) = session_on(&daemon, &tainted, true, false).await;
+        assert!(turn(&mut session, "what colour is my bike?", None).await);
+        assert_eq!(first_user_parts(&daemon), ["what colour is my bike?"]);
+    }
+
+    #[tokio::test]
+    async fn a_completed_turn_saves_its_exchange_and_a_later_session_recalls_it() {
+        let store = Arc::new(InMemoryStore::default());
+        let first = daemon([Reply::text("Nice, a Gazelle.")]);
+        let (mut session, _w) = session_on(&first, &store, false, true).await;
+        assert!(turn(&mut session, "my bike is a blue Gazelle", None).await);
+        let entries = stored(&store).await;
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(
+            entry.text,
+            "User: my bike is a blue Gazelle\nAssistant: Nice, a Gazelle."
+        );
+        assert_eq!(entry.tags.get("kind").map(String::as_str), Some("exchange"));
+        assert_eq!(
+            entry.provenance.source_conversation.as_deref(),
+            Some("c-mem")
+        );
+        assert_eq!(entry.provenance.author, "exchange");
+
+        let second = daemon([Reply::text("Blue.")]);
+        let (mut session, _w) = session_on(&second, &store, true, false).await;
+        assert!(turn(&mut session, "what colour is my bike?", None).await);
+        assert!(first_user_parts(&second)[0].contains("Gazelle"));
+    }
+
+    #[tokio::test]
+    async fn exchanges_off_failed_and_cancelled_turns_save_nothing() {
+        let store = Arc::new(InMemoryStore::default());
+        let d = daemon([Reply::text("fine")]);
+        let (mut session, _w) = session_on(&d, &store, false, false).await;
+        assert!(turn(&mut session, "hello", None).await);
+        assert!(stored(&store).await.is_empty(), "exchanges off");
+
+        let d = daemon([Reply::Error(500)]);
+        let (mut session, _w) = session_on(&d, &store, false, true).await;
+        assert!(!turn(&mut session, "hello", None).await);
+        assert!(stored(&store).await.is_empty(), "failed turn");
+
+        let d = daemon([Reply::text("a long answer, cut short")]);
+        let (mut session, _w) = session_on(&d, &store, false, true).await;
+        let flag = Arc::new(AtomicBool::new(true)); // true: cancel on the first text
+        assert!(!turn(&mut session, "hello", Some(flag)).await);
+        assert!(stored(&store).await.is_empty(), "cancelled turn");
+    }
+}

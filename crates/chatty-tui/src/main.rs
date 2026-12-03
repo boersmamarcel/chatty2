@@ -245,6 +245,18 @@ struct Cli {
     #[arg(long, value_name = "DURATION", value_parser = chatty_core::services::turn_budget::parse_duration)]
     max_duration: Option<std::time::Duration>,
 
+    /// Look memory up on every user message and put the best hits in front
+    /// of the model, for this run only (sets `memory_auto_recall`; needs
+    /// memory on; the setting on disk is not changed).
+    #[arg(long)]
+    memory_auto_recall: bool,
+
+    /// Save each completed question and answer to memory, for this run only
+    /// (sets `memory_save_exchanges`; needs memory on; the setting on disk
+    /// is not changed).
+    #[arg(long)]
+    memory_save_exchanges: bool,
+
     /// Write what a --headless or --pipe run spent to PATH as one JSON
     /// object, for scripts that compare runs. stdout, stderr and the exit
     /// code do not change.
@@ -1301,6 +1313,12 @@ fn apply_run_limits(
     if let Some(tool_loading) = cli.tool_loading {
         execution_settings.tool_loading = tool_loading;
     }
+    if cli.memory_auto_recall {
+        execution_settings.memory_auto_recall = true;
+    }
+    if cli.memory_save_exchanges {
+        execution_settings.memory_save_exchanges = true;
+    }
     if cli.auto_approve {
         use chatty_core::settings::models::execution_settings::ApprovalMode;
         execution_settings.approval_mode = ApprovalMode::AutoApproveAll;
@@ -1999,6 +2017,25 @@ mod resolve_model_tests {
         assert!(
             Cli::try_parse_from(["chatty-tui", "--derive-single", "x", "--workspace", "."]).is_ok()
         );
+    }
+
+    #[test]
+    fn cli_memory_flags_are_off_unless_given_and_set_the_run_settings() {
+        let off = cli(&["--headless", "-m", "hi"]);
+        assert!(!off.memory_auto_recall && !off.memory_save_exchanges);
+        let on = cli(&[
+            "--headless",
+            "-m",
+            "hi",
+            "--memory-auto-recall",
+            "--memory-save-exchanges",
+        ]);
+        assert!(on.memory_auto_recall && on.memory_save_exchanges);
+        let mut settings = chatty_core::settings::models::ExecutionSettingsModel::default();
+        assert!(!settings.memory_auto_recall && !settings.memory_save_exchanges);
+        let mut spec = chatty_core::agent_spec::AgentSpec::named("x");
+        super::apply_run_limits(&on, None, &mut spec, &mut settings).unwrap();
+        assert!(settings.memory_auto_recall && settings.memory_save_exchanges);
     }
 
     #[test]

@@ -290,6 +290,8 @@ opt-in (`false`) for security.
 | `sandbox_required` | `bool` | `false` | Refuse to start a shell outside the sandbox instead of falling back to the host (AGE-918) |
 | `max_agent_turns` | `u32` | `0` | Tool-call rounds per response; `0` = no cap (headless runs get a wall-clock budget instead, `chatty-tui --max-duration`) |
 | `memory_enabled` | `bool` | `true` | `remember` / `search_memory` |
+| `memory_auto_recall` | `bool` | `false` | Search memory on every user message and put the best hits before the question (needs `memory_enabled`; `chatty-tui --memory-auto-recall`) |
+| `memory_save_exchanges` | `bool` | `false` | Save each completed question and answer to memory (needs `memory_enabled`; `chatty-tui --memory-save-exchanges`) |
 | `warn_on_external_agent` | `bool` | `false` | say so before `invoke_agent` sends a prompt outside the fleet (ADR-0011 C5) |
 | `embedding_enabled` | `bool` | `false` | Semantic memory search |
 | `embedding_provider` | `Option<ProviderType>` | `null` | Independent of chat provider |
