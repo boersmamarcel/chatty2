@@ -1,6 +1,5 @@
 use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::warn;
@@ -272,10 +271,49 @@ fn skill_description_line(text: &str) -> &str {
     }
 }
 
-/// Merge BM25 and vector search results, deduplicating by text content.
+/// Reciprocal rank fusion constant: a hit at rank `r` adds `1 / (RRF_K + r)`.
+const RRF_K: f64 = 60.0;
+
+/// One fused entry: the hit from each list plus its 1-based rank there.
+struct Fused {
+    lex: Option<(usize, MemoryHit)>,
+    vec: Option<(usize, MemoryHit)>,
+}
+
+fn dedup_key(hit: &MemoryHit) -> String {
+    // First 200 chars avoid an expensive full-text comparison.
+    hit.text.chars().take(200).collect()
+}
+
+fn same_entry(a: &MemoryHit, b: &MemoryHit) -> bool {
+    matches!((a.frame_id, b.frame_id), (Some(x), Some(y)) if x == y) || dedup_key(a) == dedup_key(b)
+}
+
+impl Fused {
+    fn score(&self) -> f64 {
+        let part = |r: &Option<(usize, MemoryHit)>| {
+            r.as_ref()
+                .map_or(0.0, |(rank, _)| 1.0 / (RRF_K + *rank as f64))
+        };
+        part(&self.lex) + part(&self.vec)
+    }
+
+    fn any_hit(&self) -> &MemoryHit {
+        match (&self.lex, &self.vec) {
+            (Some((_, h)), _) | (None, Some((_, h))) => h,
+            (None, None) => unreachable!("a fused entry has at least one hit"),
+        }
+    }
+}
+
+/// Merge keyword (BM25) and vector search results by reciprocal rank fusion.
 ///
-/// For duplicates (same text from both sources), keeps the higher score.
-/// Returns up to `limit` results sorted by descending score.
+/// Raw scores of the two lists are not comparable, so only the position in
+/// each list counts: an entry's fused score is the sum over the lists it
+/// appears in of `1 / (60 + rank)`, rank being 1-based. The same entry is
+/// recognised by equal frame id or equal first 200 chars of text. Ties go to
+/// the better keyword rank (entries without one come after), then the better
+/// vector rank. Returns up to `limit` hits whose `score` is the fused score.
 pub fn merge_search_results(
     lex_results: Vec<MemoryHit>,
     vec_results: Vec<MemoryHit>,
@@ -288,40 +326,56 @@ pub fn merge_search_results(
         return vec_results.into_iter().take(limit).collect();
     }
 
-    // Deduplicate by text content, keeping the higher score
-    let mut seen_texts = HashSet::new();
-    let mut merged: Vec<MemoryHit> = Vec::with_capacity(lex_results.len() + vec_results.len());
-
-    // Add all results, tracking seen texts
-    for hit in lex_results.into_iter().chain(vec_results) {
-        // Use first 200 chars as dedup key to avoid expensive full-text comparison
-        let key = hit.text.chars().take(200).collect::<String>();
-        if seen_texts.contains(&key) {
-            // Update score if this duplicate has a higher score
-            if let Some(existing) = merged
-                .iter_mut()
-                .find(|h| h.text.chars().take(200).collect::<String>() == key)
-                && hit.score > existing.score
-            {
-                existing.score = hit.score;
-                if existing.source.is_none() {
-                    existing.source = hit.source;
+    let mut fused: Vec<Fused> = Vec::with_capacity(lex_results.len() + vec_results.len());
+    for (i, hit) in lex_results.into_iter().enumerate() {
+        let known = fused.iter().any(|f| same_entry(f.any_hit(), &hit));
+        if !known {
+            fused.push(Fused {
+                lex: Some((i + 1, hit)),
+                vec: None,
+            });
+        }
+    }
+    for (i, hit) in vec_results.into_iter().enumerate() {
+        match fused.iter_mut().find(|f| same_entry(f.any_hit(), &hit)) {
+            Some(f) => {
+                if f.vec.is_none() {
+                    f.vec = Some((i + 1, hit));
                 }
             }
-        } else {
-            seen_texts.insert(key);
-            merged.push(hit);
+            None => fused.push(Fused {
+                lex: None,
+                vec: Some((i + 1, hit)),
+            }),
         }
     }
 
-    // Sort by descending score and take top `limit`
-    merged.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
+    fused.sort_by(|a, b| {
+        let (sa, sb) = (a.score(), b.score());
+        if (sa - sb).abs() > 1e-12 {
+            return sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal);
+        }
+        let rank = |r: &Option<(usize, MemoryHit)>| r.as_ref().map_or(usize::MAX, |(n, _)| *n);
+        rank(&a.lex)
+            .cmp(&rank(&b.lex))
+            .then(rank(&a.vec).cmp(&rank(&b.vec)))
     });
-    merged.truncate(limit);
-    merged
+
+    fused
+        .into_iter()
+        .take(limit)
+        .map(|f| {
+            let score = f.score() as f32;
+            let source = [&f.lex, &f.vec]
+                .into_iter()
+                .flatten()
+                .find_map(|(_, h)| h.source);
+            let (_, mut hit) = f.lex.or(f.vec).expect("a fused entry has at least one hit");
+            hit.score = score;
+            hit.source = source;
+            hit
+        })
+        .collect()
 }
 
 fn is_skill_hit(hit: &MemoryHit) -> bool {
@@ -610,5 +664,79 @@ mod tests {
             skill_description_line(text),
             "Runs the full build pipeline."
         );
+    }
+
+    fn mh(text: &str, score: f32) -> MemoryHit {
+        MemoryHit {
+            text: text.to_string(),
+            title: None,
+            score,
+            source: Some(MemoryHitSource::Memory),
+            frame_id: None,
+        }
+    }
+
+    fn texts(hits: &[MemoryHit]) -> Vec<&str> {
+        hits.iter().map(|h| h.text.as_str()).collect()
+    }
+
+    fn rrf_case_one(limit: usize) -> Vec<MemoryHit> {
+        merge_search_results(
+            vec![mh("A", 12.0), mh("B", 9.0), mh("C", 2.0)],
+            vec![mh("C", 0.99), mh("D", 0.95), mh("A", 0.90)],
+            limit,
+        )
+    }
+
+    #[test]
+    fn rrf_orders_by_fused_rank_not_raw_score() {
+        assert_eq!(texts(&rrf_case_one(3)), vec!["A", "C", "B"]);
+    }
+
+    #[test]
+    fn rrf_ties_prefer_keyword_rank_then_entries_without_one() {
+        let out = merge_search_results(
+            vec![mh("A", 0.4), mh("B", 0.3)],
+            vec![mh("B", 0.95), mh("C", 0.90)],
+            3,
+        );
+        assert_eq!(texts(&out), vec!["B", "A", "C"]);
+    }
+
+    #[test]
+    fn rrf_score_is_the_sum_of_reciprocal_ranks() {
+        let out = merge_search_results(
+            vec![mh("A", 0.4), mh("B", 0.3)],
+            vec![mh("B", 0.95), mh("C", 0.90)],
+            3,
+        );
+        let expected = 1.0 / 62.0 + 1.0 / 61.0;
+        assert!((out[0].score as f64 - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rrf_empty_vector_list_returns_keyword_list_untouched() {
+        let lex = vec![mh("A", 12.0), mh("B", 9.0), mh("C", 2.0)];
+        let out = merge_search_results(lex.clone(), Vec::new(), 2);
+        assert_eq!(out.len(), lex.len());
+        for (o, l) in out.iter().zip(&lex) {
+            assert_eq!(o.text, l.text);
+            assert_eq!(o.score, l.score);
+        }
+    }
+
+    #[test]
+    fn rrf_respects_limit() {
+        assert_eq!(texts(&rrf_case_one(1)), vec!["A"]);
+    }
+
+    #[test]
+    fn rrf_same_frame_id_is_the_same_entry() {
+        let mut k = mh("keyword text", 1.0);
+        k.frame_id = Some(7);
+        let mut v = mh("different vector text", 0.9);
+        v.frame_id = Some(7);
+        let out = merge_search_results(vec![k], vec![v], 5);
+        assert_eq!(texts(&out), vec!["keyword text"]);
     }
 }
