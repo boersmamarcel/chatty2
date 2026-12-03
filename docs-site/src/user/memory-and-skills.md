@@ -6,6 +6,8 @@
 
 Memory is on by default. The agent stores facts, preferences, decisions and project conventions as it works — you can also just tell it *remember that we deploy from the `release` branch* — and searches them when earlier context would help. Everything is kept in a local file on your machine ([where](./advanced.md)); nothing is uploaded.
 
+Memory will not store secrets. If a note looks like an API key, token, private key or password, or contains one of the secrets you have saved in Chatty, the agent's `remember` call is refused and the agent is told why, so it can save the note without the secret. The refusal never repeats the secret itself.
+
 Out of the box, recall is full-text search. **Semantic Search** adds search by meaning, so *how do we ship?* finds the note about the release branch; it needs an embedding provider.
 
 ### Settings → Memory
