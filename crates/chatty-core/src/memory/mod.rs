@@ -17,6 +17,7 @@ pub mod conformance;
 pub mod in_memory;
 #[cfg(feature = "memory")]
 pub mod mv2;
+pub mod extract;
 pub mod recall;
 pub mod secret_scan;
 pub mod sync;

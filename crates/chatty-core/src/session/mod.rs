@@ -51,7 +51,7 @@ pub mod transport;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Result, bail};
 use rig_core::completion::Message;
@@ -267,6 +267,10 @@ pub struct AgentSession {
     /// budget of its own runs under when it is tighter than the settings'
     /// (AGE-992). `None` for an agent built from settings alone.
     spec_budget: Option<RunBudget>,
+    /// How many of the conversation's text lines automatic memory
+    /// extraction has already read (AGE-2547). A new handle for every
+    /// conversation the session takes, so a restored one starts at 0.
+    extracted: Arc<AtomicUsize>,
 }
 
 impl AgentSession {
@@ -292,6 +296,7 @@ impl AgentSession {
             report_liveness: false,
             delegation_call: UNTAGGED_CALL,
             spec_budget: None,
+            extracted: Arc::default(),
         }
     }
 
@@ -379,6 +384,7 @@ impl AgentSession {
 
     pub fn set_conversation(&mut self, conversation: Option<Conversation>) {
         self.conversation = conversation;
+        self.extracted = Arc::default();
     }
 
     /// Complete a build context with what the session provides: its store
@@ -410,6 +416,7 @@ impl AgentSession {
         let spec_budget = ctx.run_budget.clone();
         let conversation = Conversation::new(id, title, model, provider, ctx).await?;
         self.conversation = Some(conversation);
+        self.extracted = Arc::default();
         self.spec_budget = spec_budget;
         Ok(())
     }
@@ -427,6 +434,7 @@ impl AgentSession {
         let spec_budget = ctx.run_budget.clone();
         let conversation = Conversation::from_data(data, model, provider, ctx).await?;
         self.conversation = Some(conversation);
+        self.extracted = Arc::default();
         self.spec_budget = spec_budget;
         Ok(())
     }
@@ -669,14 +677,18 @@ impl AgentSession {
         }
 
         let agent = conversation.agent();
-        let memory = TurnMemory::for_turn(
+        let mut memory = TurnMemory::for_turn(
             &self.config.execution_settings,
             &agent,
             kind,
             delegation.is_some(),
             conversation.id(),
             user_text,
+            &self.extracted,
         );
+        if let Some(memory) = memory.as_mut().filter(|m| m.extract) {
+            memory.history = history.clone();
+        }
         let task_controller = agent.task_controller();
         // A human turn starts from a clean todo protocol state: the controller
         // lives on the conversation's agent, so leftover state would otherwise
@@ -1195,14 +1207,18 @@ fn open_with_messages(contents: Vec<UserContent>, messages: Vec<String>) -> Vec<
 }
 
 /// What a root human turn does with memory when the opt-in settings are on:
-/// recall ahead of the model call, save the exchange after a completed turn
-/// (AGE-2535).
+/// recall ahead of the model call (AGE-2535), extract facts from the
+/// conversation after a completed turn (AGE-2547).
 struct TurnMemory {
     store: Arc<dyn crate::memory::MemoryStore>,
     conversation_id: String,
     user_text: String,
     recall: bool,
-    save: bool,
+    extract: bool,
+    /// The conversation before this turn (kept only when extracting).
+    history: Vec<Message>,
+    /// Text lines of the conversation already extracted.
+    watermark: Arc<AtomicUsize>,
 }
 
 impl TurnMemory {
@@ -1213,12 +1229,13 @@ impl TurnMemory {
         delegated: bool,
         conversation_id: &str,
         user_text: String,
+        watermark: &Arc<AtomicUsize>,
     ) -> Option<Self> {
         if !settings.memory_enabled || kind != TurnKind::Human || delegated {
             return None;
         }
-        let (recall, save) = (settings.memory_auto_recall, settings.memory_save_exchanges);
-        if !recall && !save {
+        let (recall, extract) = (settings.memory_auto_recall, settings.memory_auto_extract);
+        if !recall && !extract {
             return None;
         }
         Some(Self {
@@ -1226,7 +1243,9 @@ impl TurnMemory {
             conversation_id: conversation_id.to_string(),
             user_text,
             recall,
-            save,
+            extract,
+            history: Vec::new(),
+            watermark: watermark.clone(),
         })
     }
 }
@@ -1347,21 +1366,39 @@ impl PreparedTurn {
         )
         .await;
 
-        if let Some(memory) = self.memory.filter(|m| m.save) {
+        if let Some(memory) = self.memory.filter(|m| m.extract) {
             let (failed, answer) = {
                 let watch = watch.lock();
                 (watch.failed, watch.final_text.clone())
             };
             if !failed && !answer.trim().is_empty() {
-                crate::memory::recall::save_exchange(
-                    memory.store.as_ref(),
-                    &memory.conversation_id,
-                    &memory.user_text,
-                    &answer,
-                )
-                .await;
+                extract_memory(&self.agent, &memory, &answer).await;
             }
         }
+    }
+}
+
+/// Read the conversation's lines not yet extracted, ask the model for the
+/// facts worth keeping and store them. The watermark moves only after the
+/// call succeeded; every failure is logged and ignored (AGE-2547).
+async fn extract_memory(agent: &AgentClient, memory: &TurnMemory, answer: &str) {
+    use crate::memory::extract;
+    let lines = extract::conversation_lines(&memory.history, &memory.user_text, answer);
+    let from = memory.watermark.load(Ordering::SeqCst).min(lines.len());
+    if from == lines.len() {
+        return;
+    }
+    let prompt = extract::prompt(&extract::window(&lines[from..]));
+    let reply = match agent.prompt(&prompt).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            tracing::warn!(error = %e, "memory extraction call failed; retrying next turn");
+            return;
+        }
+    };
+    memory.watermark.store(lines.len(), Ordering::SeqCst);
+    if let Some(facts) = extract::parse_facts(&reply) {
+        extract::store_facts(memory.store.as_ref(), &memory.conversation_id, &facts).await;
     }
 }
 
