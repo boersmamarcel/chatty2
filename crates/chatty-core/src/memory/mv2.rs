@@ -442,13 +442,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Mv2MemoryStore::new(open_service(dir.path()));
         let id = remember_zebra_and_two_more(&store).await;
-        assert_eq!(find(&store, ZEBRA_TEXT).await, 1);
+        assert_eq!(find(&store, "quartz").await, 1);
 
         store.delete(&id).await.unwrap();
         assert_no_zebra(dir.path());
         assert_eq!(find(&store, "otters").await, 1);
         assert_eq!(find(&store, "falcons").await, 1);
-        assert_eq!(find(&store, ZEBRA_TEXT).await, 0);
+        assert_eq!(find(&store, "quartz").await, 0);
 
         // Still true after reopening, which copies the file once more.
         drop(store);
@@ -636,7 +636,7 @@ mod tests {
             before
         );
         assert_eq!(store.export().await.unwrap().len(), 3);
-        assert_eq!(find(&store, ZEBRA_TEXT).await, 1);
+        assert_eq!(find(&store, "quartz").await, 1);
 
         // The store takes writes, and the delete works once the way is clear.
         store
