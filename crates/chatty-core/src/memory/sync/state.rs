@@ -2,7 +2,7 @@
 //! `memory-sync.json` next to `memory.mv2`. It holds ids, versions and the
 //! cursor, never memory text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -23,6 +23,20 @@ pub enum QueueItem {
     Delete(String),
 }
 
+/// What the person chose for the memories already on this device when they
+/// signed in (AGE-2529).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportChoice {
+    /// Not asked yet, or not answered.
+    #[default]
+    Undecided,
+    /// Uploaded to the account.
+    Uploaded,
+    /// Kept on this device only.
+    KeptLocal,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncState {
     /// Where the next pull starts.
@@ -36,6 +50,13 @@ pub struct SyncState {
     /// Local id → remote id, for entries uploaded under a new id.
     #[serde(default)]
     pub links: BTreeMap<String, String>,
+    /// The one-time upload choice for this account.
+    #[serde(default)]
+    pub import_choice: ImportChoice,
+    /// Import ids the server has answered for, so a run never sends them
+    /// twice.
+    #[serde(default)]
+    pub import_uploaded: BTreeSet<String>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -47,6 +68,8 @@ impl Default for SyncState {
             versions: BTreeMap::new(),
             queue: Vec::new(),
             links: BTreeMap::new(),
+            import_choice: ImportChoice::default(),
+            import_uploaded: BTreeSet::new(),
             path: None,
         }
     }
@@ -129,5 +152,17 @@ impl SyncState {
         if known {
             self.queue.push(QueueItem::Delete(remote));
         }
+    }
+
+    /// Record the upload choice.
+    pub fn set_choice(&mut self, choice: ImportChoice) {
+        self.import_choice = choice;
+    }
+
+    /// "Redo from Settings": ask again and forget what was uploaded. The
+    /// server's copy is untouched.
+    pub fn reset(&mut self) {
+        self.import_choice = ImportChoice::Undecided;
+        self.import_uploaded.clear();
     }
 }
