@@ -394,6 +394,9 @@ impl AgentClient {
 
         // Extract secret key names before user_secrets is moved into ShellSession.
         let secret_key_names: Vec<String> = user_secrets.iter().map(|(k, _)| k.clone()).collect();
+        // The `.mv2` memory store refuses to hold these values.
+        #[cfg(feature = "memory")]
+        let secret_values: Vec<String> = user_secrets.iter().map(|(_, v)| v.clone()).collect();
 
         // Ensure shell session exists when execution is enabled (factory-level fallback).
         let shell_session = if shell_session.is_some() {
@@ -1072,9 +1075,10 @@ impl AgentClient {
                 #[cfg(feature = "memory")]
                 {
                     memory_service.as_ref().map(|mem_svc| {
-                        std::sync::Arc::new(crate::memory::mv2::Mv2MemoryStore::new(
-                            mem_svc.clone(),
-                        )) as std::sync::Arc<dyn crate::memory::MemoryStore>
+                        std::sync::Arc::new(
+                            crate::memory::mv2::Mv2MemoryStore::new(mem_svc.clone())
+                                .with_saved_secrets(secret_values.clone()),
+                        ) as std::sync::Arc<dyn crate::memory::MemoryStore>
                     })
                 }
                 #[cfg(not(feature = "memory"))]

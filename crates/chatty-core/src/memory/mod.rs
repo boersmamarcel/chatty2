@@ -17,6 +17,7 @@ pub mod conformance;
 pub mod in_memory;
 #[cfg(feature = "memory")]
 pub mod mv2;
+pub mod secret_scan;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use in_memory::InMemoryStore;
