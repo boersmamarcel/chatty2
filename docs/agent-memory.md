@@ -7,13 +7,13 @@ Chatty includes a persistent memory system that allows the AI agent to store and
 ## Overview
 
 ```
-┌─────────────┐       ┌───────────────┐       ┌──────────────┐
-│  LLM Agent  │──────▶│ MemoryService │──────▶│  memory.mv2  │
-│  (rig-core) │◀──────│  (singleton)  │◀──────│  (on disk)   │
-└─────────────┘       └───────────────┘       └──────────────┘
-    uses tools:            dedicated memvid       binary file,
-    RememberTool           thread behind an       persisted in
-    SearchMemoryTool       async command API      data directory
+┌─────────────┐   ┌─────────────────────┐   ┌───────────────┐   ┌──────────────┐
+│  LLM Agent  │──▶│ Arc<dyn MemoryStore>│──▶│ MemoryService │──▶│  memory.mv2  │
+│  (rig-core) │◀──│ (Mv2MemoryStore)    │◀──│  (singleton)  │◀──│  (on disk)   │
+└─────────────┘   └─────────────────────┘   └───────────────┘   └──────────────┘
+    uses tools:       backend-independent       dedicated memvid     binary file,
+    RememberTool      store the tools talk to   thread behind an     persisted in
+    SearchMemoryTool                            async command API    data directory
     SaveSkillTool
 ```
 
@@ -120,7 +120,8 @@ pub struct MemoryHit {
 
 - Searching an empty store returns an empty result set (no errors)
 - If memory initialization fails, the agent simply runs without memory tools
-- The tools are only registered when `MemoryService` is available
+- The tools are registered when the build context has a memory store (`AgentBuildContext::with_memory_store`) or, failing that, a `MemoryService` (wrapped in `Mv2MemoryStore`). A store wins over the service.
+- A failed vector search is not an error: `Mv2MemoryStore::search` logs a warning and returns the keyword results.
 
 ### A damaged memory file
 
@@ -173,6 +174,8 @@ This can be changed in the Settings → Memory page. When disabled, the memory s
 | `delete(&MemoryId)` | Removes one entry; an unknown id gives `MemoryError::NotFound`. |
 | `purge()` | Removes every entry. |
 | `export()` | Returns every live entry, oldest first. |
+
+The three tools (`remember`, `search_memory`, `save_skill`) go through `Arc<dyn MemoryStore>`, not through `MemoryService`. `remember` records `author` (the agent spec's name, or `agent`), `source_conversation` (the conversation id), scope `user` and `tainted` false. `search_memory` returns each hit's full entry text, not memvid's snippet (the first 500 characters) as before. `InMemoryStore` is a store for tests, available in tests and with the `test-support` feature only.
 
 Each `MemoryEntry` carries its text, optional title, caller tags and a `Provenance`: `scope` (`user` or `project`), `source_conversation`, `author`, `created_at` and `tainted`.
 

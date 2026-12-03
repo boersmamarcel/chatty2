@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use super::tool_profile::{ToolProfile, tool_profile};
 use crate::agent_spec::{AgentSpec, PluginSpec, SpecErrors};
+use crate::memory::MemoryStore;
 use crate::models::token_usage::PriceBook;
 use crate::services::embedding_service::EmbeddingService;
 use crate::services::lazy_broker::LazyBroker;
@@ -64,6 +65,9 @@ pub struct AgentBuildContext {
     /// themed chart rendering.
     pub theme_colors: Option<[String; 5]>,
     pub memory_service: Option<MemoryService>,
+    /// Where the memory tools keep their entries. Wins over `memory_service`;
+    /// without either, the agent has no memory tools.
+    pub memory_store: Option<Arc<dyn MemoryStore>>,
     pub skill_service: Option<SkillService>,
     pub search_settings: Option<SearchSettingsModel>,
     pub embedding_service: Option<EmbeddingService>,
@@ -284,6 +288,12 @@ pub fn gated_exec_settings(settings: &ExecutionSettingsModel) -> Option<Executio
 }
 
 impl AgentBuildContext {
+    /// Keep the agent's memories in `store` instead of the `.mv2` service.
+    pub fn with_memory_store(mut self, store: Arc<dyn MemoryStore>) -> Self {
+        self.memory_store = Some(store);
+        self
+    }
+
     /// The context a host's services imply, with everything conversation- or
     /// host-specific left unset. Callers add what they have on top:
     ///
@@ -324,6 +334,7 @@ impl AgentBuildContext {
             user_secrets,
             theme_colors: None,
             memory_service,
+            memory_store: None,
             skill_service,
             search_settings,
             embedding_service,

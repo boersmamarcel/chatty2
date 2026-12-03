@@ -2,11 +2,13 @@ use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tracing::warn;
 
 use super::save_skill_tool::SKILL_TITLE_PREFIX;
+use crate::memory::{MemoryError, MemoryStore, ScoredMemory, SearchQuery};
 use crate::services::embedding_service::EmbeddingService;
-use crate::services::memory_service::{MemoryHit, MemoryHitSource, MemoryService};
+use crate::services::memory_service::{MemoryHit, MemoryHitSource};
 use crate::services::skill_service::SkillService;
 use crate::tools::ToolError;
 
@@ -33,7 +35,7 @@ pub struct SearchMemoryToolOutput {
 /// on exact words, so use specific keywords.
 #[derive(Clone)]
 pub struct SearchMemoryTool {
-    memory_service: MemoryService,
+    store: Arc<dyn MemoryStore>,
     embedding_service: Option<EmbeddingService>,
     /// Optional skill service for filesystem skill discovery.
     skill_service: Option<SkillService>,
@@ -42,13 +44,13 @@ pub struct SearchMemoryTool {
 
 impl SearchMemoryTool {
     pub fn new(
-        memory_service: MemoryService,
+        store: Arc<dyn MemoryStore>,
         embedding_service: Option<EmbeddingService>,
         skill_service: Option<SkillService>,
         workspace_dir: Option<PathBuf>,
     ) -> Self {
         Self {
-            memory_service,
+            store,
             embedding_service,
             skill_service,
             workspace_dir,
@@ -121,44 +123,38 @@ impl Tool for SearchMemoryTool {
     ) -> Result<Self::Output, Self::Error> {
         let top_k = args.top_k.unwrap_or(5);
 
-        // BM25 lexical search (always runs)
-        let lex_results = self
-            .memory_service
-            .search(&args.query, Some(top_k))
-            .await
-            .map_err(|e| ToolError::OperationFailed(e.to_string()))?;
-
-        // Vector search (if embedding service is available)
-        let mut query_embedding_opt: Option<Vec<f32>> = None;
-        let vec_results = if let Some(ref embed_svc) = self.embedding_service {
+        // With an embedding service the query carries its vector; if embedding
+        // fails the store searches by keywords only.
+        let query_embedding: Option<Vec<f32>> = if let Some(ref embed_svc) = self.embedding_service
+        {
             match embed_svc.embed(&args.query).await {
-                Ok(embedding) => {
-                    query_embedding_opt = Some(embedding.clone());
-                    self.memory_service
-                        .search_vec(embedding, Some(top_k))
-                        .await
-                        .unwrap_or_else(|e| {
-                            warn!(error = ?e, "Vector search failed, using BM25 only");
-                            Vec::new()
-                        })
-                }
+                Ok(embedding) => Some(embedding),
                 Err(e) => {
                     warn!(error = ?e, "Query embedding failed, using BM25 only");
-                    Vec::new()
+                    None
                 }
             }
         } else {
-            Vec::new()
+            None
         };
 
-        let memory_results = merge_search_results(lex_results, vec_results, top_k);
+        let scored = self
+            .store
+            .search(&SearchQuery {
+                text: args.query.clone(),
+                embedding: query_embedding.clone(),
+                limit: top_k,
+            })
+            .await
+            .map_err(memory_error_to_tool_error)?;
+        let memory_results: Vec<MemoryHit> = scored.into_iter().map(hit_from_scored).collect();
 
         // Scan filesystem skills (if skill service is available)
         let skill_results: Vec<MemoryHit> = if let Some(ref skill_svc) = self.skill_service {
             skill_svc
                 .load_hits(
                     &args.query,
-                    query_embedding_opt.as_deref(),
+                    query_embedding.as_deref(),
                     self.workspace_dir.as_deref(),
                 )
                 .await
@@ -169,6 +165,27 @@ impl Tool for SearchMemoryTool {
         let results = select_context_hits(memory_results, skill_results, top_k);
 
         Ok(SearchMemoryToolOutput { results })
+    }
+}
+
+/// The tool error for a failed memory operation. A refusal keeps the store's
+/// reason as the whole text; other failures read as their cause.
+pub(crate) fn memory_error_to_tool_error(error: MemoryError) -> ToolError {
+    match error {
+        MemoryError::Refused { reason } => ToolError::OperationFailed(reason),
+        MemoryError::Backend(e) => ToolError::OperationFailed(e.to_string()),
+        e @ MemoryError::NotFound(_) => ToolError::OperationFailed(e.to_string()),
+    }
+}
+
+/// Convert a store result into the hit shape the model sees.
+fn hit_from_scored(scored: ScoredMemory) -> MemoryHit {
+    MemoryHit {
+        text: scored.entry.text,
+        title: scored.entry.title,
+        score: scored.score,
+        source: Some(MemoryHitSource::Memory),
+        frame_id: None,
     }
 }
 
@@ -361,7 +378,131 @@ pub fn select_context_hits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::{MemoryEntry, MemoryId, NewMemory, Page, Provenance};
     use crate::services::memory_service::MemoryHit;
+    use crate::settings::models::providers_store::ProviderType;
+    use std::sync::Mutex;
+
+    /// Answers every search with canned results and records the query.
+    #[derive(Default)]
+    struct TestStore {
+        results: Vec<ScoredMemory>,
+        queries: Mutex<Vec<SearchQuery>>,
+        fail_with: Option<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl MemoryStore for TestStore {
+        async fn remember(&self, _: NewMemory) -> Result<MemoryId, MemoryError> {
+            Ok(MemoryId("id".to_string()))
+        }
+        async fn search(&self, q: &SearchQuery) -> Result<Vec<ScoredMemory>, MemoryError> {
+            self.queries.lock().unwrap().push(q.clone());
+            match &self.fail_with {
+                Some(reason) => Err(MemoryError::Refused {
+                    reason: reason.clone(),
+                }),
+                None => Ok(self.results.clone()),
+            }
+        }
+        async fn list(&self, _: Page) -> Result<Vec<MemoryEntry>, MemoryError> {
+            Ok(Vec::new())
+        }
+        async fn delete(&self, _: &MemoryId) -> Result<(), MemoryError> {
+            Ok(())
+        }
+        async fn purge(&self) -> Result<(), MemoryError> {
+            Ok(())
+        }
+        async fn export(&self) -> Result<Vec<MemoryEntry>, MemoryError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn scored(text: &str, title: Option<&str>, score: f32) -> ScoredMemory {
+        ScoredMemory {
+            entry: MemoryEntry {
+                id: MemoryId("1".to_string()),
+                text: text.to_string(),
+                title: title.map(str::to_string),
+                tags: Default::default(),
+                provenance: Provenance::default(),
+            },
+            score,
+        }
+    }
+
+    fn json_of(literal: &str) -> serde_json::Value {
+        serde_json::from_str(literal).unwrap()
+    }
+
+    const PLAIN_SCHEMA: &str = r####"{"properties":{"query":{"description":"Keyword query describing what you want to recall or discover. Use concrete nouns and terms likely present in stored memories. Example: 'bananas fruit preference' rather than 'what foods does the user like'.","type":"string"},"top_k":{"description":"Maximum number of results to return (1-20). Defaults to 5.","type":"integer"}},"required":["query","top_k"],"type":"object"}"####;
+    const EMBEDDING_SCHEMA: &str = r####"{"properties":{"query":{"description":"Natural language query describing what you want to recall or discover. Both specific keywords and conceptual descriptions work. Example: 'food preferences' will find memories about specific foods. Example: 'deployment' may surface a saved skill.","type":"string"},"top_k":{"description":"Maximum number of results to return (1-20). Defaults to 5.","type":"integer"}},"required":["query","top_k"],"type":"object"}"####;
+
+    /// Copied from the tool as it was before it took `Arc<dyn MemoryStore>`.
+    #[test]
+    fn parameter_schema_is_unchanged() {
+        let store: Arc<dyn MemoryStore> = Arc::new(TestStore::default());
+        let plain = SearchMemoryTool::new(store.clone(), None, None, None);
+        assert_eq!(plain.parameters(), json_of(PLAIN_SCHEMA));
+        let embedding = EmbeddingService::new(&ProviderType::Ollama, "m", None, None).unwrap();
+        let semantic = SearchMemoryTool::new(store, Some(embedding), None, None);
+        assert_eq!(semantic.parameters(), json_of(EMBEDDING_SCHEMA));
+    }
+
+    #[tokio::test]
+    async fn search_returns_the_stores_ranking_in_the_model_shape() {
+        let store = Arc::new(TestStore {
+            results: vec![
+                scored("likes tea", Some("Tea"), 0.75),
+                scored("likes cake", None, 0.5),
+            ],
+            ..Default::default()
+        });
+        let tool = SearchMemoryTool::new(store.clone(), None, None, None);
+        let out = tool
+            .call(
+                &mut ToolContext::new(),
+                SearchMemoryToolArgs {
+                    query: "tea".to_string(),
+                    top_k: Some(4),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&out).unwrap(),
+            serde_json::json!({"results": [
+                {"text": "likes tea", "title": "Tea", "relevance_score": 0.75, "source": "memory"},
+                {"text": "likes cake", "relevance_score": 0.5, "source": "memory"},
+            ]})
+        );
+        let queries = store.queries.lock().unwrap();
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].text, "tea");
+        assert_eq!(queries[0].limit, 4);
+        assert!(queries[0].embedding.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_refused_search_surfaces_the_reason() {
+        let store = Arc::new(TestStore {
+            fail_with: Some("x".to_string()),
+            ..Default::default()
+        });
+        let tool = SearchMemoryTool::new(store, None, None, None);
+        let err = tool
+            .call(
+                &mut ToolContext::new(),
+                SearchMemoryToolArgs {
+                    query: "q".to_string(),
+                    top_k: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "x");
+    }
 
     fn fact(title: &str, score: f32) -> MemoryHit {
         MemoryHit {
