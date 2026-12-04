@@ -133,6 +133,7 @@ pub(super) async fn build_provider_agent(
         run_inbox: None,
         delegator: None,
         round_limit: Default::default(),
+        memory_store: None,
     })
 }
 

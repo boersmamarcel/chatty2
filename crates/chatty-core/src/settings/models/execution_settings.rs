@@ -230,6 +230,14 @@ pub struct ExecutionSettingsModel {
     /// When enabled, the agent can store and recall information across conversations.
     #[serde(default = "default_true")]
     pub memory_enabled: bool,
+    /// Look memory up on every user message and put the best hits in front
+    /// of the model (off by default; needs `memory_enabled`).
+    #[serde(default)]
+    pub memory_auto_recall: bool,
+    /// Save each completed question and answer to memory (off by default;
+    /// needs `memory_enabled`).
+    #[serde(default)]
+    pub memory_save_exchanges: bool,
     /// Enable semantic (vector) search for memory.
     /// Requires an embedding provider and model to be configured.
     #[serde(default)]
@@ -439,6 +447,8 @@ impl Default for ExecutionSettingsModel {
             sandbox_required: false,
             max_agent_turns: default_max_agent_turns(),
             memory_enabled: true, // Enabled by default for cross-conversation recall
+            memory_auto_recall: false,
+            memory_save_exchanges: false,
             warn_on_external_agent: false,
             embedding_enabled: false, // Opt-in: requires embedding provider
             embedding_provider: None,
@@ -620,5 +630,22 @@ mod ask_user_serde_tests {
         assert_eq!(json["output_root"], "outputs");
         let back: ExecutionSettingsModel = serde_json::from_value(json).unwrap();
         assert_eq!(back.output_root, Some("outputs".into()));
+    }
+}
+
+#[cfg(test)]
+mod memory_recall_tests {
+    use super::*;
+
+    #[test]
+    fn the_recall_and_exchange_settings_default_off_and_load_from_an_old_file() {
+        let defaults = ExecutionSettingsModel::default();
+        assert!(!defaults.memory_auto_recall && !defaults.memory_save_exchanges);
+        let mut json = serde_json::to_value(&defaults).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("memory_auto_recall");
+        fields.remove("memory_save_exchanges");
+        let old: ExecutionSettingsModel = serde_json::from_value(json).unwrap();
+        assert!(!old.memory_auto_recall && !old.memory_save_exchanges);
     }
 }

@@ -245,6 +245,9 @@ pub struct AgentClient {
     /// The spec's `[swarm.rounds]` cap (AGE-910), held across this agent's
     /// runs; a no-op for every other agent.
     round_limit: crate::services::round_limit::RoundLimit,
+    /// The store the memory tools use, kept for the root agent's session so
+    /// it can recall and save exchanges; `None` for a worker or without memory.
+    memory_store: Option<std::sync::Arc<dyn crate::memory::MemoryStore>>,
 }
 
 impl AgentClient {
@@ -280,6 +283,12 @@ impl AgentClient {
     /// (AGE-744); `None` for a role that does not delegate.
     pub fn delegator(&self) -> Option<&crate::tools::invoke_agent_tool::InvokeAgentTool> {
         self.delegator.as_ref()
+    }
+
+    /// The memory store of a root agent (never a delegated worker's), for
+    /// automatic recall and saved exchanges.
+    pub fn memory_store(&self) -> Option<&std::sync::Arc<dyn crate::memory::MemoryStore>> {
+        self.memory_store.as_ref()
     }
 
     /// This agent's `[swarm.rounds]` hook (AGE-910).
@@ -1088,6 +1097,8 @@ impl AgentClient {
             });
         #[cfg(not(feature = "memory"))]
         let _ = &memory_service;
+        // A delegated worker has a fabric connection; only the root recalls.
+        let root_memory_store = memory_store.clone().filter(|_| fabric_transport.is_none());
         let memory_author = caller_spec
             .as_ref()
             .map(|spec| spec.agent.name.clone())
@@ -1798,6 +1809,7 @@ impl AgentClient {
         }
         agent.delegator = delegator;
         agent.round_limit = round_limit;
+        agent.memory_store = root_memory_store;
         agent.plugin_usage = plugins
             .iter()
             .map(|plugin| (plugin.name.clone(), plugin.usage.clone()))
