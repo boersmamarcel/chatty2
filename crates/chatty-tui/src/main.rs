@@ -1194,6 +1194,9 @@ async fn run(cli: Cli, usage: headless::usage_file::UsageRecorder) -> Result<()>
         warn!(error = %e, "Failed to destroy sandbox containers during shutdown");
     }
 
+    // End the background memory sync loop, if one was started.
+    chatty_core::memory::sync::service::stop_installed().await;
+
     result
 }
 
@@ -1359,6 +1362,7 @@ async fn load_deferred_services(
             match chatty_core::services::MemoryService::open_or_create(&data_dir).await {
                 Ok(service) => {
                     info!("Agent memory service initialized");
+                    start_memory_sync(&service, &data_dir).await;
                     Some(service)
                 }
                 Err(e) => {
@@ -1386,6 +1390,41 @@ async fn load_deferred_services(
             }
         },
     )
+}
+
+/// Keep the memory in step with Hive in the background, when signed in. Signed
+/// out, nothing changes: no loop, no sidecar, no request (AGE-2543). The agent
+/// factory picks the synced store up from the process-wide install.
+async fn start_memory_sync(service: &chatty_core::services::MemoryService, data_dir: &Path) {
+    {
+        let Some(auth) = hive_auth::signed_in_session().await else {
+            return;
+        };
+        let desktop = chatty_core::hive_settings_repository()
+            .load()
+            .await
+            .unwrap_or_default();
+        let hive_url = chatty_core::tui_hive::hive_url(&desktop).to_string();
+        let secrets = match chatty_core::user_secrets_repository().load().await {
+            Ok(secrets) => secrets
+                .as_env_pairs()
+                .into_iter()
+                .map(|(_, value)| value)
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        let store = chatty_core::memory::mv2::Mv2MemoryStore::new(service.clone())
+            .with_saved_secrets(secrets);
+        let sync = std::sync::Arc::new(chatty_core::memory::sync::MemorySyncService::with_store(
+            store,
+            &hive_url,
+            Some(auth),
+            data_dir,
+        ));
+        sync.start();
+        chatty_core::memory::sync::service::install(sync);
+        info!("Memory sync with Hive started");
+    }
 }
 
 /// Initialize embedding service for semantic memory search (if configured).

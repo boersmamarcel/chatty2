@@ -13,6 +13,7 @@ pub mod engine;
 pub mod fake;
 pub mod import;
 pub mod queue;
+pub mod service;
 pub mod state;
 pub mod store;
 pub mod wire;
@@ -20,11 +21,14 @@ pub mod wire;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]
+mod service_tests;
+#[cfg(test)]
 mod tests;
 
 pub use api::{ApiError, HiveMemoryApi, HttpHiveMemoryApi, PutResult};
 pub use engine::{PullReport, pull};
 pub use import::{ImportError, ImportPlan, ImportProgress, ImportReport, import_id, plan, run};
 pub use queue::{DrainReport, drain};
+pub use service::{MemorySyncService, SyncIntervals};
 pub use state::{ImportChoice, QueueItem, SIDECAR_FILE, SyncState};
 pub use store::SyncedMemoryStore;
