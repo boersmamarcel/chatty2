@@ -56,6 +56,8 @@ When a reply finishes in the cloud, or the conversation needs your answer, the d
 
 When memory is on and you are signed in to Hive, `chatty-tui` keeps your memory in step with your account in the background, so the terminal reads and writes the same memory as the web. It syncs about once a minute, and a few seconds after memory changes here. If the network is down, the terminal keeps using its local copy and retries with longer waits (up to 10 minutes). Signed out, nothing is synced and no request is made.
 
+The first time you start `chatty-tui` signed in, it offers to upload the memories already on this computer. It tells you how many would go, and you answer `u` (upload), `k` (keep here) or `l` (later). Upload sends them in the background and prints a line when it ends. An interrupted upload goes on at the next start. Keep here means they are never uploaded and you are not asked again. Later, or no answer, asks again at the next start. Project memories and entries that look like secrets stay on this computer. Runs without a person at the terminal (`--headless`, `--pipe`) never ask and never upload.
+
 ## Sign a device out
 
 Open **Settings → Extensions** and choose **Sign out** under **Hive Account**. That device stops getting updates from your account. Conversations already on it stay readable, and the cloud copies stay in your account.
