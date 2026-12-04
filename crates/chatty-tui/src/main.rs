@@ -6,6 +6,7 @@ mod export;
 mod headless;
 mod hive_auth;
 mod install_team;
+mod memory_offer;
 // Participant mode reaches the broker over a Unix socket; there is no Windows
 // equivalent yet, and `chatty_protocol_gateway::worker`'s server half is
 // `#[cfg(unix)]` too.
@@ -1147,6 +1148,7 @@ async fn run(cli: Cli, usage: headless::usage_file::UsageRecorder) -> Result<()>
 
         // Show TUI first, then init conversation once services arrive.
         // Spawn background tasks for heavy services and git branch detection.
+        let memory_enabled = execution_settings.memory_enabled;
         let bg_tx = event_tx.clone();
         tokio::spawn(async move {
             let (user_secrets, mcp_service, memory_service, search_settings) =
@@ -1154,6 +1156,7 @@ async fn run(cli: Cli, usage: headless::usage_file::UsageRecorder) -> Result<()>
 
             let embedding_service =
                 init_embedding_service(&execution_settings, &providers, &memory_service).await;
+            memory_offer::settled();
 
             let _ = bg_tx.send(AppEvent::ServicesReady(Box::new(
                 events::DeferredServices {
@@ -1173,6 +1176,25 @@ async fn run(cli: Cli, usage: headless::usage_file::UsageRecorder) -> Result<()>
         // Start conversation init immediately (without heavy services).
         // It will be re-initialized once ServicesReady arrives with full context.
         engine.spawn_init_conversation();
+
+        // The one-time offer to upload the memories already on this computer
+        // (AGE-2544): asked before the first turn, only for a signed-in person
+        // with memory on. Counts only, never memory text.
+        if memory_offer::may_prompt(false)
+            && memory_enabled
+            && hive_auth::signed_in_session().await.is_some()
+            && let Some(service) = memory_offer::wait_for_service().await
+        {
+            use std::io::IsTerminal;
+            let stdin = std::io::stdin();
+            let on_terminal = stdin.is_terminal();
+            let mut input = stdin.lock();
+            let mut out = std::io::stdout();
+            let input: Option<&mut dyn std::io::BufRead> = on_terminal.then_some(&mut input);
+            if let Some(run) = memory_offer::ask(&service, true, input, &mut out).await {
+                memory_offer::report_when_done(run, event_tx.clone());
+            }
+        }
         app::run(engine, event_rx).await
     };
 
@@ -1422,6 +1444,7 @@ async fn start_memory_sync(service: &chatty_core::services::MemoryService, data_
             data_dir,
         ));
         sync.start();
+        memory_offer::remember(sync.clone());
         chatty_core::memory::sync::service::install(sync);
         info!("Memory sync with Hive started");
     }
