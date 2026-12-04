@@ -334,6 +334,10 @@ pub struct Conversation {
     agent_workspace_dir: Option<PathBuf>,
     /// Progress slot for the invoke_agent tool in this conversation's agent.
     invoke_agent_progress_slot: crate::tools::invoke_agent_tool::InvokeAgentProgressSlot,
+    /// How many of this conversation's messages automatic memory extraction
+    /// has read (AGE-2547). Starts at 0, so a conversation restored or
+    /// reloaded extracts its whole history on its first completed turn.
+    memory_extract_mark: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Conversation {
@@ -403,6 +407,7 @@ impl Conversation {
             agent_task_snapshot: None,
             agent_workspace_dir,
             invoke_agent_progress_slot: built.invoke_agent_progress_slot,
+            memory_extract_mark: Arc::default(),
             sync: ConversationSync::LocalOnly,
         })
     }
@@ -487,6 +492,7 @@ impl Conversation {
             agent_task_snapshot,
             agent_workspace_dir,
             invoke_agent_progress_slot: built.invoke_agent_progress_slot,
+            memory_extract_mark: Arc::default(),
             sync,
         })
     }
@@ -984,6 +990,11 @@ impl Conversation {
     /// rig's `AgentConfig` (finding B1, AGE-219).
     pub fn agent(&self) -> Arc<AgentClient> {
         self.agent.clone()
+    }
+
+    /// How many messages automatic memory extraction has read (AGE-2547).
+    pub fn memory_extract_mark(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        self.memory_extract_mark.clone()
     }
 
     /// Get the pending artifacts handle for this conversation's tools

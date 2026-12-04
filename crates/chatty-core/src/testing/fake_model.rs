@@ -542,6 +542,29 @@ fn respond(request: &Request, state: &State, index: usize, out: &mut impl Write)
                     }
                 }
                 let ollama = request.path.ends_with("/api/chat");
+                // A non-streaming OpenAI-style call (`agent.prompt`, as title
+                // generation and memory extraction make) answered by one text
+                // reply gets a plain chat completion, not an event stream.
+                let wants_stream = body["stream"].as_bool().unwrap_or(false);
+                if !ollama
+                    && !wants_stream
+                    && let [Reply::Text(text)] = taken.as_slice()
+                {
+                    let completion = serde_json::json!({
+                        "id": "fake-completion",
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": model,
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": text},
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {"prompt_tokens": DEFAULT_USAGE.0, "completion_tokens": DEFAULT_USAGE.1, "total_tokens": DEFAULT_USAGE.0 + DEFAULT_USAGE.1}
+                    });
+                    state.log.lock().requests[index].key = Some(key);
+                    return http(200, "application/json", &completion.to_string());
+                }
                 let content_type = if ollama {
                     "application/x-ndjson"
                 } else {

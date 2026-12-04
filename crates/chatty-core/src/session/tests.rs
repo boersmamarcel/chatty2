@@ -1934,7 +1934,7 @@ fn delivered_messages_open_the_turn() {
     );
 }
 
-/// Automatic recall and saved exchanges (AGE-2535), on the fake model.
+/// Automatic recall (AGE-2535) and automatic extraction (AGE-2547), on the fake model.
 mod memory_turns {
     use super::*;
     use crate::memory::recall::word_store::WordStore as InMemoryStore;
@@ -1948,7 +1948,7 @@ mod memory_turns {
         daemon: &FakeDaemon,
         store: &Arc<InMemoryStore>,
         recall: bool,
-        save: bool,
+        extract: bool,
     ) -> (AgentSession, tempfile::TempDir) {
         let _ = crate::init_repositories();
         let workspace = tempfile::tempdir().expect("a workspace");
@@ -1956,7 +1956,7 @@ mod memory_turns {
             workspace_dir: Some(workspace.path().to_string_lossy().into_owned()),
             fetch_enabled: false,
             memory_auto_recall: recall,
-            memory_save_exchanges: save,
+            memory_auto_extract: extract,
             ..ExecutionSettingsModel::default()
         };
         let model = ModelConfig::new(
@@ -2100,7 +2100,7 @@ mod memory_turns {
             assert_eq!(first_user_parts(&daemon), ["what colour is my bike?"]);
         }
         assert!(!ExecutionSettingsModel::default().memory_auto_recall);
-        assert!(!ExecutionSettingsModel::default().memory_save_exchanges);
+        assert!(!ExecutionSettingsModel::default().memory_auto_extract);
     }
 
     #[tokio::test]
@@ -2121,25 +2121,44 @@ mod memory_turns {
         assert_eq!(first_user_parts(&daemon), ["what colour is my bike?"]);
     }
 
+    /// Every message of request `i` as one text, for checking what a call saw.
+    fn request_text(daemon: &FakeDaemon, i: usize) -> String {
+        daemon.requests()[i].json()["messages"].to_string()
+    }
+
+    const BIKE_FACT: &str = "[\"The user's bike is a blue Gazelle.\"]";
+
     #[tokio::test]
-    async fn a_completed_turn_saves_its_exchange_and_a_later_session_recalls_it() {
+    async fn a_completed_turn_extracts_the_listed_facts_and_a_later_session_recalls_them() {
         let store = Arc::new(InMemoryStore::default());
-        let first = daemon([Reply::text("Nice, a Gazelle.")]);
+        let first = daemon([Reply::text("Nice, a Gazelle."), Reply::text(BIKE_FACT)]);
         let (mut session, _w) = session_on(&first, &store, false, true).await;
         assert!(turn(&mut session, "my bike is a blue Gazelle", None).await);
+        assert_eq!(
+            first.requests().len(),
+            2,
+            "the answer, then one extraction call"
+        );
+        let call = request_text(&first, 1);
+        assert!(
+            call.contains("You keep long-term memory for an assistant."),
+            "{call}"
+        );
+        assert!(call.contains("User: my bike is a blue Gazelle"), "{call}");
+        assert!(call.contains("Assistant: Nice, a Gazelle."), "{call}");
         let entries = stored(&store).await;
         assert_eq!(entries.len(), 1);
         let entry = &entries[0];
+        assert_eq!(entry.text, "The user's bike is a blue Gazelle.");
         assert_eq!(
-            entry.text,
-            "User: my bike is a blue Gazelle\nAssistant: Nice, a Gazelle."
+            entry.tags.get("kind").map(String::as_str),
+            Some("extracted")
         );
-        assert_eq!(entry.tags.get("kind").map(String::as_str), Some("exchange"));
         assert_eq!(
             entry.provenance.source_conversation.as_deref(),
             Some("c-mem")
         );
-        assert_eq!(entry.provenance.author, "exchange");
+        assert_eq!(entry.provenance.author, "extract");
 
         let second = daemon([Reply::text("Blue.")]);
         let (mut session, _w) = session_on(&second, &store, true, false).await;
@@ -2148,22 +2167,110 @@ mod memory_turns {
     }
 
     #[tokio::test]
-    async fn exchanges_off_failed_and_cancelled_turns_save_nothing() {
+    async fn the_mark_moves_only_after_a_parsed_reply_and_reads_each_message_once() {
+        let store = Arc::new(InMemoryStore::default());
+        let d = daemon([
+            Reply::text("one"),
+            Reply::text("sure, here you go"), // not a JSON array: nothing stored, mark stays
+            Reply::text("two"),
+            Reply::text(BIKE_FACT),
+            Reply::text("three"),
+            Reply::text("[]"),
+        ]);
+        let (mut session, _w) = session_on(&d, &store, false, true).await;
+        assert!(
+            turn(&mut session, "first message", None).await,
+            "a bad reply never fails the turn"
+        );
+        assert!(stored(&store).await.is_empty());
+        assert!(turn(&mut session, "second message", None).await);
+        let second = request_text(&d, 3);
+        assert!(
+            second.contains("first message") && second.contains("second message"),
+            "{second}"
+        );
+        assert_eq!(stored(&store).await.len(), 1);
+        assert!(turn(&mut session, "third message", None).await);
+        let third = request_text(&d, 5);
+        assert!(third.contains("third message"), "{third}");
+        assert!(
+            !third.contains("first message") && !third.contains("second message"),
+            "{third}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fact_listed_twice_is_stored_once_and_a_secret_is_refused() {
+        let store = Arc::new(InMemoryStore::default());
+        let secret = format!("AKIA{}", "A1B2".repeat(4));
+        let with_secret = format!("[\"The deploy key is {secret}.\"]");
+        let d = daemon([
+            Reply::text("a"),
+            Reply::text(BIKE_FACT),
+            Reply::text("b"),
+            Reply::text(BIKE_FACT),
+            Reply::text("c"),
+            Reply::text(&with_secret),
+        ]);
+        let (mut session, _w) = session_on(&d, &store, false, true).await;
+        assert!(turn(&mut session, "x", None).await);
+        assert!(turn(&mut session, "y", None).await);
+        assert_eq!(
+            stored(&store).await.len(),
+            1,
+            "the same fact twice is stored once"
+        );
+        assert!(turn(&mut session, "z", None).await);
+        let entries = stored(&store).await;
+        assert_eq!(entries.len(), 1);
+        assert!(entries.iter().all(|e| !e.text.contains(&secret)));
+    }
+
+    #[tokio::test]
+    async fn extraction_off_failed_and_cancelled_turns_make_no_extraction_call() {
         let store = Arc::new(InMemoryStore::default());
         let d = daemon([Reply::text("fine")]);
         let (mut session, _w) = session_on(&d, &store, false, false).await;
         assert!(turn(&mut session, "hello", None).await);
-        assert!(stored(&store).await.is_empty(), "exchanges off");
+        assert_eq!(d.requests().len(), 1, "extraction off: no extra call");
+        assert!(stored(&store).await.is_empty());
 
         let d = daemon([Reply::Error(500)]);
         let (mut session, _w) = session_on(&d, &store, false, true).await;
         assert!(!turn(&mut session, "hello", None).await);
         assert!(stored(&store).await.is_empty(), "failed turn");
 
-        let d = daemon([Reply::text("a long answer, cut short")]);
+        let d = daemon([
+            Reply::text("a long answer, cut short"),
+            Reply::text(BIKE_FACT),
+        ]);
         let (mut session, _w) = session_on(&d, &store, false, true).await;
         let flag = Arc::new(AtomicBool::new(true)); // true: cancel on the first text
         assert!(!turn(&mut session, "hello", Some(flag)).await);
         assert!(stored(&store).await.is_empty(), "cancelled turn");
+    }
+
+    #[tokio::test]
+    async fn tool_calls_and_results_are_not_in_the_extraction_window() {
+        let store = Arc::new(InMemoryStore::default());
+        let d = daemon([
+            Reply::tool_call(
+                "search_memory",
+                serde_json::json!({"query": "TOOL-INPUT-WORD"}),
+            ),
+            Reply::text("done"),
+            Reply::text("no list"), // the mark stays: the next window holds turn one again
+            Reply::text("second answer"),
+            Reply::text("[]"),
+        ]);
+        let (mut session, _w) = session_on(&d, &store, false, true).await;
+        assert!(turn(&mut session, "look it up", None).await);
+        assert!(turn(&mut session, "and now?", None).await);
+        let window = request_text(&d, d.requests().len() - 1);
+        assert!(window.contains("You keep long-term memory"), "{window}");
+        assert!(window.contains("User: look it up"), "{window}");
+        assert!(window.contains("Assistant: done"), "{window}");
+        assert!(window.contains("User: and now?"), "{window}");
+        assert!(!window.contains("TOOL-INPUT-WORD"), "{window}");
     }
 }

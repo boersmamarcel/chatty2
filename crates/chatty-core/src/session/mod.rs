@@ -671,11 +671,11 @@ impl AgentSession {
         let agent = conversation.agent();
         let memory = TurnMemory::for_turn(
             &self.config.execution_settings,
-            &agent,
+            conversation,
             kind,
             delegation.is_some(),
-            conversation.id(),
             user_text,
+            &history,
         );
         let task_controller = agent.task_controller();
         // A human turn starts from a clean todo protocol state: the controller
@@ -1195,40 +1195,83 @@ fn open_with_messages(contents: Vec<UserContent>, messages: Vec<String>) -> Vec<
 }
 
 /// What a root human turn does with memory when the opt-in settings are on:
-/// recall ahead of the model call, save the exchange after a completed turn
-/// (AGE-2535).
+/// recall ahead of the model call (AGE-2535), extract the facts worth keeping
+/// after a completed turn (AGE-2547).
 struct TurnMemory {
     store: Arc<dyn crate::memory::MemoryStore>,
     conversation_id: String,
     user_text: String,
     recall: bool,
-    save: bool,
+    extract: bool,
+    /// The messages before this turn that extraction has not read yet.
+    earlier: Vec<Message>,
+    /// The conversation's extraction mark, and where it moves after a
+    /// successful extraction: past this turn's user message.
+    mark: Arc<std::sync::atomic::AtomicUsize>,
+    next_mark: usize,
 }
 
 impl TurnMemory {
     fn for_turn(
         settings: &ExecutionSettingsModel,
-        agent: &AgentClient,
+        conversation: &crate::models::conversation::Conversation,
         kind: TurnKind,
         delegated: bool,
-        conversation_id: &str,
         user_text: String,
+        history: &[Message],
     ) -> Option<Self> {
         if !settings.memory_enabled || kind != TurnKind::Human || delegated {
             return None;
         }
-        let (recall, save) = (settings.memory_auto_recall, settings.memory_save_exchanges);
-        if !recall && !save {
+        let (recall, extract) = (settings.memory_auto_recall, settings.memory_auto_extract);
+        if !recall && !extract {
             return None;
         }
+        let mark = conversation.memory_extract_mark();
+        let from = mark
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .min(history.len());
         Some(Self {
-            store: agent.memory_store()?.clone(),
-            conversation_id: conversation_id.to_string(),
+            store: conversation.agent().memory_store()?.clone(),
+            conversation_id: conversation.id().to_string(),
             user_text,
             recall,
-            save,
+            extract,
+            earlier: if extract {
+                history[from..].to_vec()
+            } else {
+                Vec::new()
+            },
+            mark,
+            next_mark: history.len() + 1,
         })
     }
+}
+
+/// Automatic memory extraction after a completed turn (AGE-2547): one
+/// tool-free model call over the messages not yet read, the facts it lists
+/// stored like `remember` calls. The mark moves only when the reply parsed,
+/// so a failed extraction is tried again with the next turn. Never fails the
+/// turn.
+async fn extract_memories(agent: &AgentClient, memory: &TurnMemory, answer: &str) {
+    use crate::memory::extract;
+    let window = extract::window(&memory.earlier, &memory.user_text, answer);
+    let reply = match agent.prompt(&extract::prompt(&window)).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            tracing::warn!(error = %e, "memory extraction failed; trying again next turn");
+            return;
+        }
+    };
+    let Some(facts) = extract::parse_facts(&reply) else {
+        tracing::info!("memory extraction: the reply was not a JSON array; nothing stored");
+        return;
+    };
+    let stored = extract::store_facts(memory.store.as_ref(), &memory.conversation_id, &facts).await;
+    tracing::debug!(listed = facts.len(), stored, "memory extraction done");
+    memory
+        .mark
+        .store(memory.next_mark, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// What `run` saw of a turn's events: whether it completed, and the text
@@ -1278,6 +1321,7 @@ struct PreparedTurn {
 impl PreparedTurn {
     /// Open the stream and drive it.
     async fn run<F: FnMut(SessionEvent)>(self, mut emit: F) {
+        let extract_agent = self.agent.clone();
         let mut contents = self.contents;
         if let Some(memory) = self.memory.as_ref().filter(|m| m.recall)
             && let Some(block) =
@@ -1347,19 +1391,13 @@ impl PreparedTurn {
         )
         .await;
 
-        if let Some(memory) = self.memory.filter(|m| m.save) {
+        if let Some(memory) = self.memory.filter(|m| m.extract) {
             let (failed, answer) = {
                 let watch = watch.lock();
                 (watch.failed, watch.final_text.clone())
             };
-            if !failed && !answer.trim().is_empty() {
-                crate::memory::recall::save_exchange(
-                    memory.store.as_ref(),
-                    &memory.conversation_id,
-                    &memory.user_text,
-                    &answer,
-                )
-                .await;
+            if !failed {
+                extract_memories(&extract_agent, &memory, &answer).await;
             }
         }
     }
