@@ -978,6 +978,12 @@ pub async fn run_headless(
         }
     }
 
+    // The turn's work after its answer (memory extraction, AGE-2547) ends
+    // before the process does.
+    engine
+        .settle_turn(std::time::Duration::from_secs(120))
+        .await;
+
     // `--save-conversation` (AGE-650): a failed run's history is kept too.
     if let Err(error) = engine.save_conversation() {
         eprintln!("{error:#}");

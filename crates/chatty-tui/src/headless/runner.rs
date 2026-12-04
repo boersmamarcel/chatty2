@@ -106,6 +106,10 @@ pub struct HeadlessRunner {
     save_conversation: Option<PathBuf>,
     /// `--export-atif` (AGE-860).
     export: Option<PathBuf>,
+    /// The last turn's task. A turn's work can outlast its stream: memory
+    /// extraction (AGE-2547) runs after the answer. The run waits for it
+    /// ([`Self::settle_turn`]) before the process exits.
+    turn_task: Option<tokio::task::JoinHandle<()>>,
     /// A `--team` leader's session record (AGE-922): the workspace and the
     /// team id it is kept under, written when the run ends.
     session_record: Option<(PathBuf, String)>,
@@ -202,6 +206,7 @@ impl HeadlessRunner {
             usage: UsageRecorder::default(),
             save_conversation: None,
             export: None,
+            turn_task: None,
             session_record: None,
             team_tally,
             fabric_transport: None,
@@ -806,18 +811,29 @@ impl HeadlessRunner {
                 .session
                 .begin_scripted_turn(input, scenario, self.event_sink())
                 .expect("scripted turn starts");
-            tokio::spawn(turn);
+            self.turn_task = Some(tokio::spawn(turn));
             return;
         }
         match self.session.begin_turn(input, self.event_sink()) {
             Ok(turn) => {
                 self.usage.update(|t| t.turns += 1);
-                tokio::spawn(turn);
+                self.turn_task = Some(tokio::spawn(turn));
             }
             Err(e) => {
                 warn!(error = ?e, "Failed to start the turn");
                 self.is_streaming = false;
             }
+        }
+    }
+
+    /// Wait, at most `limit`, for the last turn's task to finish: the work
+    /// it does after its stream (memory extraction, AGE-2547) would be cut
+    /// off by the process exiting.
+    pub async fn settle_turn(&mut self, limit: std::time::Duration) {
+        if let Some(task) = self.turn_task.take()
+            && tokio::time::timeout(limit, task).await.is_err()
+        {
+            warn!("the last turn's work after its answer did not finish in time");
         }
     }
 
