@@ -234,10 +234,13 @@ pub struct ExecutionSettingsModel {
     /// of the model (off by default; needs `memory_enabled`).
     #[serde(default)]
     pub memory_auto_recall: bool,
-    /// Save each completed question and answer to memory (off by default;
-    /// needs `memory_enabled`).
+    /// After each completed root turn, have the model list the facts worth
+    /// keeping from the part of the conversation not yet extracted, and store
+    /// them (off by default; needs `memory_enabled`; AGE-2547). Replaces
+    /// `memory_save_exchanges`, which an old settings file may still hold:
+    /// it is ignored.
     #[serde(default)]
-    pub memory_save_exchanges: bool,
+    pub memory_auto_extract: bool,
     /// Enable semantic (vector) search for memory.
     /// Requires an embedding provider and model to be configured.
     #[serde(default)]
@@ -448,7 +451,7 @@ impl Default for ExecutionSettingsModel {
             max_agent_turns: default_max_agent_turns(),
             memory_enabled: true, // Enabled by default for cross-conversation recall
             memory_auto_recall: false,
-            memory_save_exchanges: false,
+            memory_auto_extract: false,
             warn_on_external_agent: false,
             embedding_enabled: false, // Opt-in: requires embedding provider
             embedding_provider: None,
@@ -640,12 +643,17 @@ mod memory_recall_tests {
     #[test]
     fn the_recall_and_exchange_settings_default_off_and_load_from_an_old_file() {
         let defaults = ExecutionSettingsModel::default();
-        assert!(!defaults.memory_auto_recall && !defaults.memory_save_exchanges);
+        assert!(!defaults.memory_auto_recall && !defaults.memory_auto_extract);
         let mut json = serde_json::to_value(&defaults).unwrap();
         let fields = json.as_object_mut().unwrap();
         fields.remove("memory_auto_recall");
-        fields.remove("memory_save_exchanges");
+        fields.remove("memory_auto_extract");
+        // A file written by v0.9.27 may still hold the removed exchanges flag.
+        fields.insert(
+            "memory_save_exchanges".into(),
+            serde_json::Value::Bool(true),
+        );
         let old: ExecutionSettingsModel = serde_json::from_value(json).unwrap();
-        assert!(!old.memory_auto_recall && !old.memory_save_exchanges);
+        assert!(!old.memory_auto_recall && !old.memory_auto_extract);
     }
 }

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod conformance;
+pub mod extract;
 #[cfg(any(test, feature = "test-support"))]
 pub mod in_memory;
 #[cfg(feature = "memory")]
