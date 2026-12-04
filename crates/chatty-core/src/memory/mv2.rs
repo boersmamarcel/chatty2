@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 use super::secret_scan::SecretScanner;
 use super::{
     MemoryEntry, MemoryError, MemoryId, MemoryStore, NewMemory, Page, Provenance, Scope,
-    ScoredMemory, SearchQuery,
+    ScoredMemory, SearchQuery, SyncableStore,
 };
 use crate::services::memory_service::{
     AUTHOR_TAG, CREATED_TAG, ID_TAG, MemoryFrame, MemoryService, SCOPE_TAG, SOURCE_TAG, TAINTED_TAG,
@@ -252,6 +252,40 @@ impl MemoryStore for Mv2MemoryStore {
     async fn export(&self) -> Result<Vec<MemoryEntry>, MemoryError> {
         let frames = self.service.list_frames(0, usize::MAX).await?;
         Ok(frames.into_iter().rev().map(entry_from_frame).collect())
+    }
+}
+
+#[async_trait]
+impl SyncableStore for Mv2MemoryStore {
+    async fn put(&self, entry: MemoryEntry) -> Result<(), MemoryError> {
+        // A replace is the real delete (the old bytes go) and a store.
+        self.service.delete_by_entry_id(&entry.id.0).await?;
+        let p = &entry.provenance;
+        let mut tags: Vec<(String, String)> = vec![
+            (ID_TAG.to_string(), entry.id.0.clone()),
+            (SCOPE_TAG.to_string(), scope_str(p.scope).to_string()),
+        ];
+        if let Some(source) = &p.source_conversation {
+            tags.push((SOURCE_TAG.to_string(), source.clone()));
+        }
+        tags.push((AUTHOR_TAG.to_string(), p.author.clone()));
+        tags.push((TAINTED_TAG.to_string(), p.tainted.to_string()));
+        if let Some(created) = p.created_at {
+            tags.push((CREATED_TAG.to_string(), created.to_rfc3339()));
+        }
+        tags.extend(
+            entry
+                .tags
+                .iter()
+                .filter(|(k, _)| !k.starts_with(TAG_PREFIX))
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        let tag_refs: Vec<(&str, &str)> =
+            tags.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        self.service
+            .remember(&entry.text, entry.title.as_deref(), &tag_refs)
+            .await?;
+        Ok(())
     }
 }
 
