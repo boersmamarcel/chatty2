@@ -11,16 +11,20 @@ pub mod api;
 pub mod engine;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
+pub mod import;
 pub mod queue;
 pub mod state;
 pub mod store;
 pub mod wire;
 
 #[cfg(test)]
+mod import_tests;
+#[cfg(test)]
 mod tests;
 
 pub use api::{ApiError, HiveMemoryApi, HttpHiveMemoryApi, PutResult};
 pub use engine::{PullReport, pull};
+pub use import::{ImportError, ImportPlan, ImportProgress, ImportReport, import_id, plan, run};
 pub use queue::{DrainReport, drain};
-pub use state::{QueueItem, SIDECAR_FILE, SyncState};
+pub use state::{ImportChoice, QueueItem, SIDECAR_FILE, SyncState};
 pub use store::SyncedMemoryStore;
