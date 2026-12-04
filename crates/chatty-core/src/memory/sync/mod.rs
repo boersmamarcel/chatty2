@@ -12,6 +12,7 @@ pub mod engine;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod import;
+pub mod offer;
 pub mod queue;
 pub mod service;
 pub mod state;

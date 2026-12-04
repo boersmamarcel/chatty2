@@ -7,8 +7,9 @@ use tokio::sync::Mutex;
 
 use super::api::{ApiError, HiveMemoryApi};
 use super::engine::{PullReport, pull};
+use super::import::{self, ImportError, ImportProgress, ImportReport};
 use super::queue::{DrainReport, drain, may_leave};
-use super::state::SyncState;
+use super::state::{ImportChoice, SyncState};
 use crate::memory::{
     MemoryEntry, MemoryError, MemoryId, MemoryStore, NewMemory, Page, ScoredMemory, SearchQuery,
     SyncableStore,
@@ -35,6 +36,31 @@ impl<S: SyncableStore> SyncedMemoryStore<S> {
 
     pub fn inner(&self) -> &S {
         &self.inner
+    }
+
+    /// Whether this store talks to Hive (a signed-in person).
+    pub fn is_signed_in(&self) -> bool {
+        self.api.is_some()
+    }
+
+    /// Save the one-time upload choice to the sidecar, before anything is
+    /// sent (AGE-2544).
+    pub(super) async fn record_choice(&self, choice: ImportChoice) -> Result<(), ImportError> {
+        let mut state = self.state.lock().await;
+        state.set_choice(choice);
+        state.save().map_err(ImportError::State)
+    }
+
+    /// Upload what the plan allows, holding the state for the whole run.
+    pub(super) async fn run_import(
+        &self,
+        on_progress: impl FnMut(ImportProgress),
+    ) -> Result<ImportReport, ImportError> {
+        let Some(api) = &self.api else {
+            return Ok(ImportReport::default());
+        };
+        let mut state = self.state.lock().await;
+        import::run(api.as_ref(), &self.inner, &mut state, None, on_progress).await
     }
 
     /// A copy of the sync state, for display and tests.
