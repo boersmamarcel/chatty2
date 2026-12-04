@@ -25,7 +25,7 @@ A conversation can grow too large for your account to take, for example after ma
 In the sidebar, open the conversation's **⋯** menu and choose **Send to the cloud…**. The dialog shows what goes and what stays before anything leaves this computer:
 
 - **Goes with it:** messages, tool activity, usage and attachments.
-- **Stays on this computer:** files in your working folder, local MCP servers, your provider keys, memory and skills.
+- **Stays on this computer:** files in your working folder, local MCP servers, your provider keys and skills. Memory is not sent with a conversation.
 
 If the conversation uses a model that only runs on this computer, such as an Ollama model, the dialog asks you to pick a cloud model. Your account's default model is already selected. The conversation then runs on the model you picked; the copy on this computer keeps its own model.
 
@@ -50,7 +50,11 @@ When a reply finishes in the cloud, or the conversation needs your answer, the d
 - Files in your working folder. In the cloud, a coding task uses the conversation's GitHub workspace instead.
 - Local MCP servers.
 - Your provider keys. Replies in the cloud are billed to your Hive account.
-- Memory and skills.
+- Skills. Memory is not sent with a conversation (see below for the terminal app).
+
+## Memory in the terminal app
+
+When memory is on and you are signed in to Hive, `chatty-tui` keeps your memory in step with your account in the background, so the terminal reads and writes the same memory as the web. It syncs about once a minute, and a few seconds after memory changes here. If the network is down, the terminal keeps using its local copy and retries with longer waits (up to 10 minutes). Signed out, nothing is synced and no request is made.
 
 ## Sign a device out
 
