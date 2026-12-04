@@ -21,8 +21,8 @@ Out of the box, recall is full-text search. **Semantic Search** adds search by m
 
 Two opt-in settings, both off by default, work on top of **Enable Agent Memory**. They have no switch in the desktop Settings page yet; turn them on with `chatty-tui --memory-auto-recall` and `--memory-save-exchanges` for one run, or by setting `memory_auto_recall` / `memory_save_exchanges` to `true` in the execution settings file.
 
-- **Automatic recall** — on every message you send, Chatty searches memory with your text and puts up to 5 matches (at most 2,000 characters) in front of your message. The block is labelled as saved earlier, possibly out of date, and information rather than instructions. Entries marked tainted are never included. Delegated sub-agents do not recall.
-- **Saved exchanges** — when a turn completes (not when it is stopped or fails), the question and answer are saved as one memory titled `Conversation <date>`, each side cut to 2,000 characters and without tool calls. The secret check above applies; a refused save is ignored. With both on, recall can find these entries.
+- **Automatic recall** — on every message you send, Chatty searches memory with your text and puts up to 5 matches (at most 2,000 characters) in front of your message. The block is labelled as saved earlier, possibly out of date, and information rather than instructions. Entries marked tainted are never included. Saved notes are listed before saved exchanges, and the block ends by telling the agent to call `search_memory` if it does not answer the question. Delegated sub-agents do not recall.
+- **Saved exchanges** — when a turn completes (not when it is stopped or fails), the question and answer are saved as one memory titled `Conversation <date>`, each side cut to 2,000 characters and without tool calls. A message longer than 2,000 characters (such as a pasted document) is not saved at all. The secret check above applies; a refused save is ignored. With both on, recall can find these entries.
 
 > [!NOTE]
 > Memory is shared across conversations and across the desktop and terminal apps, so a fact the agent learns in one chat is available in the next.
