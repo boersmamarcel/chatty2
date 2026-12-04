@@ -1077,9 +1077,11 @@ impl AgentClient {
             None
         };
 
-        // Memory tools: an explicit store wins; else the `.mv2` service
+        // Memory tools: an explicit store wins; else the signed-in synced
+        // store the process installed (AGE-2543); else the `.mv2` service
         // wrapped as a store; else no memory tools.
         let memory_store: Option<std::sync::Arc<dyn crate::memory::MemoryStore>> = memory_store
+            .or_else(crate::memory::sync::service::installed_store)
             .or_else(|| {
                 #[cfg(feature = "memory")]
                 {
