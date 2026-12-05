@@ -468,6 +468,23 @@ async fn prompt_surface_block() -> String {
         .replace(&fixture_workspace(), WORKSPACE_PLACEHOLDER)
 }
 
+/// One `<tool name> <first 12 hex digits of its definition's sha256>` line per
+/// tool, in block order: enough to see which tool differs between two builds
+/// without printing 60 kB of schemas.
+fn per_tool_fingerprints(block: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let tools: Vec<serde_json::Value> = serde_json::from_str(block).expect("the block is JSON");
+    tools
+        .iter()
+        .map(|tool| {
+            let sha = hex::encode(Sha256::digest(tool.to_string().as_bytes()));
+            format!("  {} {}", tool["name"].as_str().unwrap_or("?"), &sha[..12])
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `prompt-surface.lock` at the workspace root: `<key> <sha256>` per line,
 /// `#` comments and blank lines ignored.
 fn locked_surface(key: &str) -> Option<String> {
@@ -499,6 +516,7 @@ async fn prompt_surface_matches_lock() {
 
     if std::env::var(SURFACE_PRINT_ENV).is_ok() {
         println!("PROMPT_SURFACE {key} {sha}");
+        println!("{}", per_tool_fingerprints(&block));
         if std::env::var(SURFACE_DUMP_ENV).is_ok() {
             println!("{BEGIN}");
             println!("{block}");
@@ -513,11 +531,15 @@ async fn prompt_surface_matches_lock() {
     );
     match locked_surface(&key) {
         Some(locked) => assert_eq!(
-            sha, locked,
+            sha,
+            locked,
             "the tool block for `{key}` no longer matches prompt-surface.lock.\n\
              If a tool was added, removed, renamed, reordered or reworded on \
              purpose, run `scripts/prompt-surface.sh --update` and commit the \
-             lock. A pull request that only moves code must not change it."
+             lock. A pull request that only moves code must not change it.\n\
+             This build's tools (compare with the same list from the commit \
+             that wrote the lock, `scripts/prompt-surface.sh --tools`):\n{}",
+            per_tool_fingerprints(&block)
         ),
         None => eprintln!("prompt-surface.lock has no line for `{key}`: not compared"),
     }

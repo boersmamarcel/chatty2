@@ -13,6 +13,8 @@
 #   scripts/prompt-surface.sh --check --all     compare every set
 #   scripts/prompt-surface.sh --update [set…|--all]   rewrite the lock lines
 #   scripts/prompt-surface.sh --dump <set>      print the block itself
+#   scripts/prompt-surface.sh --tools <set>     one line per tool: name and a
+#                                               short hash of its definition
 #   scripts/prompt-surface.sh --list            show the sets
 #
 # Every set other than `default` is its own build of chatty-core's tests with
@@ -52,14 +54,14 @@ ALL=0
 CHOSEN=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --check|--update|--dump|--list) MODE="${1#--}"; shift ;;
+    --check|--update|--dump|--tools|--list) MODE="${1#--}"; shift ;;
     --all) ALL=1; shift ;;
-    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) CHOSEN+=("$1"); shift ;;
   esac
 done
-[ -n "$MODE" ] || { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -n "$MODE" ] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 if [ "$MODE" = list ]; then
   for entry in "${SETS[@]}"; do
@@ -92,6 +94,15 @@ surface_of() {
   fi
   echo "$out" | sed -n 's/^PROMPT_SURFACE //p' | tail -1
 }
+
+if [ "$MODE" = tools ]; then
+  [ "${#CHOSEN[@]}" -eq 1 ] || { echo "--tools takes one set" >&2; exit 2; }
+  flags=$(flags_for "${CHOSEN[0]}")
+  # shellcheck disable=SC2086
+  CHATTY_PROMPT_SURFACE_PRINT=1 cargo test -p chatty-core $flags --lib -- \
+    --exact "$TEST" --nocapture 2>/dev/null | grep -E '^  [a-z_]+ [0-9a-f]{12}$'
+  exit 0
+fi
 
 if [ "$MODE" = dump ]; then
   [ "${#CHOSEN[@]}" -eq 1 ] || { echo "--dump takes one set" >&2; exit 2; }
