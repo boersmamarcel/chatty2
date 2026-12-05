@@ -1,0 +1,27 @@
+[package]
+name = "chatty-tool-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "What a tool needs from its host: the tool error mapping, the output-path helpers, the write and execution approval contract and the execution-settings types"
+
+# Small on purpose: the document tools and the browser tools sit above this
+# crate and `chatty-core` sits above them, so it never depends on
+# `chatty-core` or `chatty-secrets`. `chatty-fabric` is the pure wire-type crate
+# `ApprovalDetail::forwarded` converts from. `tests/no_heavy_deps.rs` enforces the list.
+[dependencies]
+anyhow.workspace = true
+chatty-fabric = { path = "../chatty-fabric" }
+chatty-guard = { path = "../chatty-guard" }
+parking_lot.workspace = true
+rig-agent.workspace = true
+schemars.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

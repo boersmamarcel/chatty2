@@ -35,6 +35,8 @@ crates/
 ├── chatty-wasm-runtime/      # Wasmtime runtime for WASM agent modules
 ├── chatty-module-registry/   # Module discovery, manifest, lifecycle
 ├── chatty-protocol-gateway/  # HTTP gateway: OpenAI / MCP / A2A protocols
+├── chatty-tool-api/          # What a tool needs from its host: tool error mapping, path helpers,
+│                             #   write/execution approval stores, execution-settings types (AGE-2574)
 ├── chatty-fabric/            # Broker's pure state: Directory, TaskTable, EdgeLog, Transport trait,
 │                             #   EndpointBudget/RunPermit, swarm.rs (nested-run event forwarding)
 ├── chatty-module-sdk/        # SDK for `wasm32-wasip2` modules (standalone)

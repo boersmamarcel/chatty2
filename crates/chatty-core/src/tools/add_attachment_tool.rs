@@ -2,16 +2,15 @@
 use rig_agent::tool::tool_definition;
 use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::{path::PathBuf, sync::Mutex};
 
 use crate::models::attachment_validation::validate_attachment_async;
 use crate::services::filesystem_service::FileSystemService;
 use crate::tools::ToolError;
 
-/// Thread-safe storage for artifact paths queued during a stream.
-/// Drained after the stream completes to send as multimodal content.
-pub type PendingArtifacts = Arc<Mutex<Vec<PathBuf>>>;
+pub use chatty_tool_api::PendingArtifacts;
 
 #[derive(Deserialize, Serialize)]
 pub struct AddAttachmentArgs {
