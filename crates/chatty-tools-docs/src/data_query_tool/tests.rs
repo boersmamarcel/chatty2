@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rig_agent::tool::{Tool, ToolContext};
 
-use crate::services::filesystem_service::FileSystemService;
+use chatty_guard::filesystem_service::FileSystemService;
 
 #[tokio::test]
 async fn profile_data_returns_compact_generic_summary() {

@@ -1,11 +1,11 @@
-use super::path_utils::{
+use crate::typst_compiler_service::TypstCompilerService;
+use chatty_guard::filesystem_service::FileSystemService;
+use chatty_tool_api::execution_types::ApprovalMode;
+use chatty_tool_api::path_utils::{
     approve_output_write, resolve_workspace_output, under_output_root, write_output_file,
 };
-use crate::models::write_approval_store::PendingWriteApprovals;
-use crate::services::filesystem_service::FileSystemService;
-use crate::services::typst_compiler_service::TypstCompilerService;
-use crate::settings::models::execution_settings::ApprovalMode;
-use crate::tools::ToolError;
+use chatty_tool_api::tool_error::ToolError;
+use chatty_tool_api::write_approval_store::PendingWriteApprovals;
 #[cfg(test)]
 use rig_agent::tool::tool_definition;
 use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
@@ -148,7 +148,7 @@ impl Tool for CompileTypstTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -320,7 +320,7 @@ mod tests {
     async fn compile_typst_asks_before_writing_under_always_ask() {
         use std::time::Duration;
 
-        use crate::models::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
+        use chatty_tool_api::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("report.pdf");
