@@ -1,7 +1,9 @@
 //! End-to-end browser tests against a real Chrome.
 //!
 //! These are `#[ignore]`d: they launch a browser process, and the first run may
-//! download a ~190MB pinned Chrome build. Run them deliberately:
+//! download a ~190MB pinned Chrome build. CI runs them on every Rust change,
+//! against the runner's own Chrome (`Live browser tests` in ci.yml, AGE-2564).
+//! Run them deliberately:
 //!
 //! ```sh
 //! cargo test -p chatty-core --features browser --test browser_live -- --ignored --test-threads=1

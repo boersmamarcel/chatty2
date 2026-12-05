@@ -91,6 +91,10 @@ jobs:
               - 'scripts/check-rig-pins.sh'
               - 'scripts/check-no-core-reexports.sh'
               - 'prompt-surface.lock'
+              - 'scripts/desktop-smoke.sh'
+              - 'scripts/desktop-smoke/**'
+              - 'scripts/animations/record.sh'
+              - 'scripts/animations/mock_ollama.py'
               - 'scripts/check-release-authz.sh'
               - 'scripts/setup-linux.sh'
               - '.github/workflows/ci.yml'
@@ -266,6 +270,45 @@ jobs:
       - name: Check no chatty_core re-exports (AGE-177)
         if: needs.changes.outputs.rust == 'true'
         run: bash scripts/check-no-core-reexports.sh
+
+      # AGE-2564: 21 tests that drive every browser tool against a real
+      # Chrome and a local page. They are `#[ignore]`d because a first run
+      # may download a 190 MB Chrome, so nothing ran them. The runner has a
+      # Chrome and the test binary is already built by `Run tests` above.
+      - name: Live browser tests (a real Chrome)
+        if: needs.changes.outputs.rust == 'true'
+        run: |
+          export CHATTY_CHROME="$(command -v google-chrome)"
+          "$CHATTY_CHROME" --version
+          cargo test -p chatty-core --all-features --test browser_live -- --ignored --test-threads=1
+
+      # AGE-2566: the real desktop app in a virtual display, a scripted model,
+      # and checks on what the app did (scripts/desktop-smoke/README.md).
+      # Both binaries were built by `Run tests`; the build step only makes
+      # that explicit.
+      - name: Install the desktop smoke test's display tools
+        if: needs.changes.outputs.rust == 'true'
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            xvfb openbox xdotool ffmpeg imagemagick x11-apps mesa-vulkan-drivers
+
+      - name: Desktop smoke test
+        if: needs.changes.outputs.rust == 'true'
+        run: |
+          cargo build --all-features -p chatty-gpui -p chatty-tui
+          CHATTY_CHROME="$(command -v google-chrome)" scripts/desktop-smoke.sh
+
+      - name: Keep the desktop smoke test's last frames and logs
+        if: always() && needs.changes.outputs.rust == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-smoke
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            target/desktop-smoke/*/final.png
+            target/desktop-smoke/*/app.log
+            target/desktop-smoke/*/mock.log
 
   # The move checks (AGE-2563, docs/workspace-crate-split.md). A pull request
   # labelled `move` only moves code between crates, so it must delete or
