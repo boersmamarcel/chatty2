@@ -463,9 +463,42 @@ async fn prompt_surface_block() -> String {
         .tool_definitions(None)
         .await
         .expect("tool definitions resolve");
-    serde_json::to_string(&definitions)
-        .expect("tool definitions serialize")
-        .replace(&fixture_workspace(), WORKSPACE_PLACEHOLDER)
+    let block = serde_json::to_value(&definitions).expect("tool definitions serialize");
+    canonical_json(&block).replace(&fixture_workspace(), WORKSPACE_PLACEHOLDER)
+}
+
+/// `value` as JSON with every object's keys sorted. The order of an object's
+/// keys in `serde_json::Value` depends on serde_json's `preserve_order`
+/// feature, which any crate in the build can switch on: `cargo test -p
+/// chatty-core` and `cargo test --all-features` print the same tool with its
+/// keys in a different order. Sorting them makes the lock mean the same in
+/// every build. Arrays keep their order: the order of the tools is part of
+/// what is locked.
+fn canonical_json(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let fields: Vec<String> = keys
+                .into_iter()
+                .map(|key| {
+                    format!(
+                        "{}:{}",
+                        Value::from(key.as_str()),
+                        canonical_json(&map[key])
+                    )
+                })
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(canonical_json).collect();
+            format!("[{}]", items.join(","))
+        }
+        scalar => scalar.to_string(),
+    }
 }
 
 /// One `<tool name> <first 12 hex digits of its definition's sha256>` line per
@@ -478,7 +511,7 @@ fn per_tool_fingerprints(block: &str) -> String {
     tools
         .iter()
         .map(|tool| {
-            let sha = hex::encode(Sha256::digest(tool.to_string().as_bytes()));
+            let sha = hex::encode(Sha256::digest(canonical_json(tool).as_bytes()));
             format!("  {} {}", tool["name"].as_str().unwrap_or("?"), &sha[..12])
         })
         .collect::<Vec<_>>()
@@ -501,7 +534,8 @@ fn locked_surface(key: &str) -> Option<String> {
 /// the model sees of the tools. A change that only moves code between crates
 /// must leave them byte-identical, and `prompt-surface.lock` is how that is
 /// checked: this test fails when the block this build produces differs from
-/// the locked one.
+/// the locked one. The block is hashed with its object keys sorted
+/// ([`canonical_json`]), so the same tools give the same hash in every build.
 ///
 /// A deliberate change (a new tool, a reworded description) updates the lock
 /// in the same pull request: `scripts/prompt-surface.sh --update`. A feature
