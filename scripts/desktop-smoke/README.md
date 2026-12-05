@@ -66,5 +66,6 @@ a smoke test people learn to re-run protects nothing.
 ## What it does not cover
 
 How the app looks, pointer-level interaction, and macOS and Windows (the
-driver is X11). A `--self-check` flag for those two systems, at the level of
-"every tool is in the binary and its libraries load", is planned (AGE-2567).
+driver is X11). `chatty --self-check` covers those two systems at the level
+of "every tool is in the binary and its libraries load"; the release builds
+run it.

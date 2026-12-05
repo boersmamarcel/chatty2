@@ -310,6 +310,21 @@ jobs:
             target/desktop-smoke/*/app.log
             target/desktop-smoke/*/mock.log
 
+      # AGE-2567: the desktop binary `Run tests` built checks itself (no
+      # window): every tool is in it and its libraries load. The tool hash it
+      # prints must be the locked one, so the lock is checked on the real
+      # binary too, not only in a test.
+      - name: Self-check the desktop app
+        if: needs.changes.outputs.rust == 'true'
+        run: |
+          cargo build --all-features -p chatty-gpui
+          target/debug/chatty --self-check | tee self-check.out
+          line="$(sed -n 's/^tools //p' self-check.out)"
+          grep -qxF "$line" prompt-surface.lock || {
+            echo "the app's tool hash is not in prompt-surface.lock: $line" >&2
+            exit 1
+          }
+
   # The move checks (AGE-2563, docs/workspace-crate-split.md). A pull request
   # labelled `move` only moves code between crates, so it must delete or
   # ignore no test and change no third-party dependency. Both scripts read git
