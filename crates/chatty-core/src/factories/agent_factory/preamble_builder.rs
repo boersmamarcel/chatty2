@@ -6,6 +6,16 @@ use super::mcp_helpers::McpTools;
 use super::tool_loading::ToolLoader;
 use super::tool_registry::{ToolAvailability, active_native_tool_names};
 
+/// The section that names the folder the agent works in: the shell starts
+/// there and relative paths resolve against it.
+pub(super) fn working_folder_section(dir: &std::path::Path) -> String {
+    format!(
+        "## Working folder\n\nYou are working in `{}`. The shell starts there and relative paths \
+         refer to it. Look for the user's files there first, not in the home folder.",
+        dir.display()
+    )
+}
+
 /// Build the augmented preamble with the role's standing instructions, tool
 /// summary, formatting guide, memory instructions, and secret key names.
 ///
@@ -594,6 +604,17 @@ reliable date in context, say that the cutoff is provider/model-dependent and un
 in-session, then use available tools for current or uncertain information.\n\
 </knowledge_cutoff>"
     )
+}
+
+#[cfg(test)]
+mod working_folder_tests {
+    #[test]
+    fn the_section_names_the_folder_and_says_relative_paths_start_there() {
+        let section = super::working_folder_section(std::path::Path::new("/work/repo"));
+        assert!(section.starts_with("## Working folder"));
+        assert!(section.contains("`/work/repo`"));
+        assert!(section.contains("relative paths"));
+    }
 }
 
 #[cfg(test)]
