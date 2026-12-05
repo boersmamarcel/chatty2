@@ -1720,6 +1720,18 @@ impl AgentClient {
             Some(section) => format!("{preamble}\n\n{section}"),
             None => preamble,
         };
+        // Name the working folder (2026-12-05): the shell starts there and
+        // relative paths resolve against it, but nothing told the model, so
+        // it guessed the home folder and searched it for the project's files.
+        let preamble = match workspace_dir
+            .filter(|_| preamble_tools.shell || preamble_tools.fs_read || preamble_tools.fs_write)
+        {
+            Some(dir) => format!(
+                "{preamble}\n\n{}",
+                preamble_builder::working_folder_section(dir)
+            ),
+            None => preamble,
+        };
 
         // Build native tools once (all providers use the same set)
         let native_tools = native_tools!(
