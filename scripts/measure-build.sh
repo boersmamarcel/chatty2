@@ -15,6 +15,7 @@
 #                  resident memory of the heaviest process, test binary size
 #   lines          lines of Rust under crates/chatty-core/src
 set -euo pipefail
+export LC_ALL=C  # a comma as the decimal sign would break the table
 cd "$(dirname "$0")/.."
 
 JOBS=12
