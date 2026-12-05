@@ -8,6 +8,7 @@ members = [
     "crates/chatty-module-registry",
     "crates/chatty-protocol-gateway",
     "crates/chatty-fabric",
+    "crates/chatty-guard",
     "crates/hive-client",
     # Nightly chatty × Hive contract and trust suite (PL-E6, AGE-601).
     "crates/hive-e2e",

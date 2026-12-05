@@ -36,7 +36,7 @@ fn not_regular() -> io::Error {
 
 /// Whether anything (a symlink included, dangling or not) is at `path`,
 /// without following a symlink there.
-pub(crate) fn entry_exists(path: &Path) -> bool {
+pub fn entry_exists(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
@@ -69,7 +69,7 @@ fn replacement_permissions(meta: &std::fs::Metadata) -> std::fs::Permissions {
 /// whether an existing regular file was replaced. The replaced file's rwx
 /// permissions are kept (an executable script stays executable); setuid,
 /// setgid and sticky bits are not.
-pub(crate) fn write_no_follow(target: &Path, bytes: &[u8]) -> io::Result<bool> {
+pub fn write_no_follow(target: &Path, bytes: &[u8]) -> io::Result<bool> {
     let create_new = |at: &Path| -> io::Result<std::fs::File> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -125,7 +125,7 @@ pub(crate) fn write_no_follow(target: &Path, bytes: &[u8]) -> io::Result<bool> {
 
 /// Append `bytes` to `target`, creating it if absent, without following a
 /// symlink there. Returns whether the file already existed.
-pub(crate) fn append_no_follow(target: &Path, bytes: &[u8]) -> io::Result<bool> {
+pub fn append_no_follow(target: &Path, bytes: &[u8]) -> io::Result<bool> {
     let existed = regular_file_or_absent(target)?.is_some();
 
     let mut options = std::fs::OpenOptions::new();

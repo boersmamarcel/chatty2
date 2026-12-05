@@ -114,7 +114,7 @@ pub fn no_redirect_client(timeout_secs: u64) -> reqwest::Client {
 
 /// [`no_redirect_client`] for open-web requests (`fetch`): every name it
 /// connects to is resolved once, through a
-/// [`GuardedResolver`](crate::services::ssrf_guard::GuardedResolver) with the
+/// [`GuardedResolver`](crate::ssrf_guard::GuardedResolver) with the
 /// public-only policy, so the address checked is the address connected to
 /// (AGE-537). No proxy: a proxy would resolve the target itself, out of the
 /// guard's sight.
@@ -124,17 +124,17 @@ pub fn open_web_client(timeout_secs: u64) -> reqwest::Client {
     shared(Kind::OpenWeb, timeout_secs, || {
         open_web_client_with(
             timeout_secs,
-            std::sync::Arc::new(crate::services::ssrf_guard::SystemLookup),
+            std::sync::Arc::new(crate::ssrf_guard::SystemLookup),
         )
     })
 }
 
 /// [`open_web_client`] resolving through `lookup` — a stub, in tests.
-pub(crate) fn open_web_client_with(
+pub fn open_web_client_with(
     timeout_secs: u64,
-    lookup: std::sync::Arc<dyn crate::services::ssrf_guard::HostLookup>,
+    lookup: std::sync::Arc<dyn crate::ssrf_guard::HostLookup>,
 ) -> reqwest::Client {
-    use crate::services::ssrf_guard::{GuardedResolver, public_only};
+    use crate::ssrf_guard::{GuardedResolver, public_only};
     reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent(USER_AGENT)
@@ -152,10 +152,10 @@ pub(crate) fn open_web_client_with(
 /// A minimal HTTP client (no custom user-agent, short timeout) for the OAuth
 /// endpoints an MCP server at `server_url`
 /// names (AGE-1101): every name it connects to is resolved once and checked
-/// against [`mcp_oauth_endpoint`](crate::services::ssrf_guard::mcp_oauth_endpoint).
+/// against [`mcp_oauth_endpoint`](crate::ssrf_guard::mcp_oauth_endpoint).
 /// No redirects and no proxy, so the address checked is the one connected
 /// to. IP-literal URLs must be checked with
-/// [`check_mcp_oauth_url_without_lookup`](crate::services::ssrf_guard::check_mcp_oauth_url_without_lookup).
+/// [`check_mcp_oauth_url_without_lookup`](crate::ssrf_guard::check_mcp_oauth_url_without_lookup).
 pub fn mcp_oauth_client(
     timeout_secs: u64,
     server_url: &str,
@@ -165,18 +165,18 @@ pub fn mcp_oauth_client(
         timeout_secs,
         server_url,
         server_on_lan,
-        std::sync::Arc::new(crate::services::ssrf_guard::SystemLookup),
+        std::sync::Arc::new(crate::ssrf_guard::SystemLookup),
     )
 }
 
 /// [`mcp_oauth_client`] resolving through `lookup` — a stub, in tests.
-pub(crate) fn mcp_oauth_client_with(
+pub fn mcp_oauth_client_with(
     timeout_secs: u64,
     server_url: &str,
     server_on_lan: bool,
-    lookup: std::sync::Arc<dyn crate::services::ssrf_guard::HostLookup>,
+    lookup: std::sync::Arc<dyn crate::ssrf_guard::HostLookup>,
 ) -> reqwest::Client {
-    use crate::services::ssrf_guard::{GuardedResolver, mcp_oauth_endpoint};
+    use crate::ssrf_guard::{GuardedResolver, mcp_oauth_endpoint};
     reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .redirect(reqwest::redirect::Policy::none())

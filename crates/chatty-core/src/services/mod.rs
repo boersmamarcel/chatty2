@@ -47,14 +47,14 @@ pub mod embedding_service;
 pub mod error_collector_layer;
 /// A worker's calls over the connection its broker made (ADR-0020, BI-4).
 pub mod fabric_transport;
-pub mod filesystem_service;
+pub use chatty_guard::filesystem_service;
 pub mod git_service;
 pub mod github_pr_service;
 pub mod handoff;
 pub mod hive_files;
 pub mod hive_sync;
 pub(crate) mod host_git;
-pub mod http_client;
+pub use chatty_guard::http_client;
 /// A local broker/gateway a host has not necessarily started yet (BI-2 /
 /// AGE-634): `list_agents`/`invoke_agent` start it lazily, on first use.
 pub mod lazy_broker;
@@ -69,8 +69,8 @@ pub mod memory_service;
 pub mod mermaid_renderer_service;
 pub mod message_helpers;
 /// Writes that never follow a symlink at the target (AGE-534, AGE-1113).
-pub(crate) mod no_follow_write;
-pub mod path_validator;
+pub(crate) use chatty_guard::no_follow_write;
+pub use chatty_guard::path_validator;
 #[cfg(feature = "pdf")]
 pub mod pdf_thumbnail;
 #[cfg(feature = "pdf")]
@@ -114,7 +114,7 @@ pub mod spec_goldens;
 /// per-user cap (AGE-416 / ADR-0010; chatty2 ships the trait, hive
 /// implements it) and a task's own dollar budget, `LocalSpendGate` (DP-3).
 pub mod spend_gate;
-pub mod ssrf_guard;
+pub use chatty_guard::ssrf_guard;
 /// Steering a running turn with a message the user sends meanwhile (AGE-2329).
 pub mod steer;
 /// Scripted stream fixtures for the frontends' characterization tests (AGE-191).

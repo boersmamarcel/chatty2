@@ -1853,6 +1853,7 @@ dependencies = [
  "bytes",
  "calamine 0.39.0",
  "chatty-fabric",
+ "chatty-guard",
  "chatty-module-registry",
  "chatty-terminal",
  "chatty-wasm-runtime",
@@ -1990,6 +1991,24 @@ dependencies = [
  "url",
  "uuid",
  "winres",
+]
+
+[[package]]
+name = "chatty-guard"
+version = "0.9.28"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "glob",
+ "hive-client",
+ "nix 0.31.3",
+ "reqwest 0.13.2",
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
