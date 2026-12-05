@@ -18,7 +18,7 @@ Cargo.toml, Cargo.lock, docs/, docs-site/src/SUMMARY.md, AGENTS.md.
 
 ## Steps
 1. [x] Create crates/chatty-browser, add to workspace, git mv the files, fix paths, cargo check -p chatty-browser (commit: see git log, "Move the browser into chatty-browser (step 1)")
-2. [ ] chatty-core: depend on chatty-browser, forward `browser`, re-export at old paths; SavedSession re-exported from chatty-browser; check with and without the feature
-3. [ ] Fence test crates/chatty-browser/tests/no_heavy_deps.rs
-4. [ ] Update docs/workspace-crate-split.md (AGENTS.md / SUMMARY.md only if needed)
+2. [x] chatty-core: depend on chatty-browser, forward `browser`, re-export at old paths; SavedSession re-exported from chatty-browser; check with and without the feature
+3. [x] Fence test crates/chatty-browser/tests/no_heavy_deps.rs
+4. [x] Update docs/workspace-crate-split.md (AGENTS.md / SUMMARY.md only if needed)
 5. [ ] Run the check commands once at the end
