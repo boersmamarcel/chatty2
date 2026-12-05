@@ -192,6 +192,12 @@ impl PendingApprovalsState {
     }
 }
 
+impl Default for PendingApprovalsState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Thread-safe storage for pending approvals (accessible from both GPUI and Tokio contexts)
 pub type PendingApprovals = Arc<Mutex<PendingApprovalsState>>;
 
