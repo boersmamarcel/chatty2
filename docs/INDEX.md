@@ -90,6 +90,7 @@ page; the agent-facing version is [`CLAUDE.md`](../CLAUDE.md).
 | [`research/appworld-decision.md`](research/appworld-decision.md) | Eval sandbox choice | AppWorld decision |
 | [`research/fabric-hop-latency-baseline.md`](research/fabric-hop-latency-baseline.md) | ADR-0020 latency criterion | Hop latency before BI-3, the baseline BI-8 compares against (AGE-632) |
 | [`research/fabric-codec-baseline.md`](research/fabric-codec-baseline.md) | ADR-0021 kill criterion 3 | The v3 envelope's `FrameCodec` against the v2 frames, one session on one box (AGE-769) |
+| [`research/crate-boundaries-measurements.md`](research/crate-boundaries-measurements.md) | Moving code out of `chatty-core` | What a build of `chatty-core` costs, one row per phase of the crate split (AGE-2563) |
 | Experiment reports, pre-registrations and harnesses | Reading a past experiment | Moved to the private `harbor-chatty` repo, `experiments/` (index in its README) |
 | [`research/modules/index.md`](research/modules/index.md) | Per-paper module work | M0–M4 overview and status |
 | [`research/modules/m0-trace.md`](research/modules/m0-trace.md) | chatty-trace | Trace contract |
