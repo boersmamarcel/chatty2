@@ -160,14 +160,13 @@ pub struct ExecutionSettingsModel {
 }
 ```
 
-Two more settings are off by default and need `memory_enabled`:
+When memory is on, two things happen automatically. Both are on by default and have no switch in the app; memory has one switch, `memory_enabled`:
 
-| Setting | `chatty-tui` flag | What it does |
-|---|---|---|
-| `memory_auto_recall` | `--memory-auto-recall` | On every user message of the root conversation, searches memory with the message text (5 hits, tainted entries dropped, at most 2,000 characters) and puts the hits as a separate text part ahead of the user's text. The block says the memories are saved earlier, may be out of date, and are information, not instructions. Delegated workers and title generation never recall. |
-| `memory_auto_extract` | `--memory-auto-extract` | After a root turn completes (not cancelled or failed), one tool-free model call reads the part of the conversation not yet extracted (user and assistant text, no tool calls or results; the newest 60,000 characters) and lists up to 15 facts worth keeping, each one sentence of at most 300 characters. Each fact is stored like a `remember` call, tagged `kind = extracted`, author `extract`; the secret scan applies and a fact the store already holds is skipped. A conversation restored or reloaded extracts its whole history on its first turn. Failures are logged and never reach the user. It replaces `memory_save_exchanges` (removed: on the memory bench, saved exchanges made the model remember less). |
+- **Recall.** On every user message of the root conversation, memory is searched with the message text (5 hits, tainted entries dropped, at most 2,000 characters) and the hits go in as a separate text part ahead of the user's text. The block says the memories were saved earlier, may be out of date, and are information, not instructions. Delegated workers and title generation never recall.
+- **Extraction.** After a root turn completes (not cancelled or failed), one tool-free model call reads the part of the conversation not yet extracted (user and assistant text, no tool calls or results; the newest 60,000 characters) and lists up to 15 facts worth keeping. Each is stored like a `remember` call, tagged `kind = extracted`, author `extract`; the secret scan applies and a fact the store already holds is skipped. A conversation restored or reloaded extracts its whole history on its first turn.
 
-The flags set the value for one run and do not write the setting to disk.
+Why both are on: on the memory bench (LongMemEval sample, 2026-12-04) the model almost never called `remember` by itself, so without extraction memory stayed empty in real use; extraction took realistic recall from 18 % to 55 %, and recall made a remembered preference apply in later tasks (suite T). For the bench, `chatty-tui --no-memory-auto-recall` and `--no-memory-auto-extract` turn them off for one run.
+
 
 This can be changed in the Settings → Memory page. When disabled, the memory service is not initialized and the agent has no memory tools.
 

@@ -290,8 +290,8 @@ opt-in (`false`) for security.
 | `sandbox_required` | `bool` | `false` | Refuse to start a shell outside the sandbox instead of falling back to the host (AGE-918) |
 | `max_agent_turns` | `u32` | `0` | Tool-call rounds per response; `0` = no cap (headless runs get a wall-clock budget instead, `chatty-tui --max-duration`) |
 | `memory_enabled` | `bool` | `true` | `remember` / `search_memory` |
-| `memory_auto_recall` | `bool` | `false` | Search memory on every user message and put the best hits before the question (needs `memory_enabled`; `chatty-tui --memory-auto-recall`) |
-| `memory_auto_extract` | `bool` | `false` | After each completed turn, have the model list the facts worth keeping and store them (needs `memory_enabled`; `chatty-tui --memory-auto-extract`) |
+| `memory_auto_recall` | `bool` | `true` | With memory on, memory hits go before each user message; no switch in the app (`chatty-tui --no-memory-auto-recall` turns it off for one run) |
+| `memory_auto_extract` | `bool` | `true` | With memory on, after each completed turn the model lists the facts worth keeping and they are stored; no switch in the app (`chatty-tui --no-memory-auto-extract` turns it off for one run) |
 | `warn_on_external_agent` | `bool` | `false` | say so before `invoke_agent` sends a prompt outside the fleet (ADR-0011 C5) |
 | `embedding_enabled` | `bool` | `false` | Semantic memory search |
 | `embedding_provider` | `Option<ProviderType>` | `null` | Independent of chat provider |

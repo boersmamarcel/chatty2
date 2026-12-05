@@ -1194,7 +1194,7 @@ fn open_with_messages(contents: Vec<UserContent>, messages: Vec<String>) -> Vec<
         .collect()
 }
 
-/// What a root human turn does with memory when the opt-in settings are on:
+/// What a root human turn does with memory (both on by default with memory):
 /// recall ahead of the model call (AGE-2535), extract the facts worth keeping
 /// after a completed turn (AGE-2547).
 struct TurnMemory {

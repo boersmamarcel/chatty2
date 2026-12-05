@@ -1,4 +1,4 @@
-//! Automatic memory extraction (AGE-2547), opt-in.
+//! Automatic memory extraction (AGE-2547), on whenever memory is.
 //!
 //! The memory bench of 2026-12-04 showed that the model almost never calls
 //! `remember` on its own: replayed as real conversations, about fifty earlier

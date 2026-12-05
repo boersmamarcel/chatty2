@@ -246,17 +246,15 @@ struct Cli {
     #[arg(long, value_name = "DURATION", value_parser = chatty_core::services::turn_budget::parse_duration)]
     max_duration: Option<std::time::Duration>,
 
-    /// Look memory up on every user message and put the best hits in front
-    /// of the model, for this run only (sets `memory_auto_recall`; needs
-    /// memory on; the setting on disk is not changed).
+    /// For this run only, do not put memory hits in front of the model
+    /// (the memory bench's arms). Memory itself stays on.
     #[arg(long)]
-    memory_auto_recall: bool,
+    no_memory_auto_recall: bool,
 
-    /// After each completed turn, have the model list the facts worth
-    /// keeping and store them, for this run only (sets `memory_auto_extract`;
-    /// needs memory on; the setting on disk is not changed).
+    /// For this run only, do not extract facts after each turn (the memory
+    /// bench's arms). Memory itself stays on.
     #[arg(long)]
-    memory_auto_extract: bool,
+    no_memory_auto_extract: bool,
 
     /// Write what a --headless or --pipe run spent to PATH as one JSON
     /// object, for scripts that compare runs. stdout, stderr and the exit
@@ -1338,11 +1336,11 @@ fn apply_run_limits(
     if let Some(tool_loading) = cli.tool_loading {
         execution_settings.tool_loading = tool_loading;
     }
-    if cli.memory_auto_recall {
-        execution_settings.memory_auto_recall = true;
+    if cli.no_memory_auto_recall {
+        execution_settings.memory_auto_recall = false;
     }
-    if cli.memory_auto_extract {
-        execution_settings.memory_auto_extract = true;
+    if cli.no_memory_auto_extract {
+        execution_settings.memory_auto_extract = false;
     }
     if cli.auto_approve {
         use chatty_core::settings::models::execution_settings::ApprovalMode;
@@ -2082,22 +2080,22 @@ mod resolve_model_tests {
     }
 
     #[test]
-    fn cli_memory_flags_are_off_unless_given_and_set_the_run_settings() {
-        let off = cli(&["--headless", "-m", "hi"]);
-        assert!(!off.memory_auto_recall && !off.memory_auto_extract);
-        let on = cli(&[
+    fn memory_recall_and_extraction_are_on_unless_a_run_turns_them_off() {
+        let mut spec = chatty_core::agent_spec::AgentSpec::named("x");
+        let plain = cli(&["--headless", "-m", "hi"]);
+        let mut settings = chatty_core::settings::models::ExecutionSettingsModel::default();
+        super::apply_run_limits(&plain, None, &mut spec, &mut settings).unwrap();
+        assert!(settings.memory_auto_recall && settings.memory_auto_extract);
+        let off = cli(&[
             "--headless",
             "-m",
             "hi",
-            "--memory-auto-recall",
-            "--memory-auto-extract",
+            "--no-memory-auto-recall",
+            "--no-memory-auto-extract",
         ]);
-        assert!(on.memory_auto_recall && on.memory_auto_extract);
         let mut settings = chatty_core::settings::models::ExecutionSettingsModel::default();
+        super::apply_run_limits(&off, None, &mut spec, &mut settings).unwrap();
         assert!(!settings.memory_auto_recall && !settings.memory_auto_extract);
-        let mut spec = chatty_core::agent_spec::AgentSpec::named("x");
-        super::apply_run_limits(&on, None, &mut spec, &mut settings).unwrap();
-        assert!(settings.memory_auto_recall && settings.memory_auto_extract);
     }
 
     #[test]
