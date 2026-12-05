@@ -285,7 +285,7 @@ Four checks prove it, and the label makes CI run them (`move-checks`,
 `prompt-surface.lock` with the change; that is not a `move` pull request.
 
 Record what a move gained with `scripts/measure-build.sh --label "<phase>"`
-(rows in [`docs/research/crate-boundaries-measurements.md`](docs/research/crate-boundaries-measurements.md)).
+(rows in `docs/research/crate-boundaries-measurements.md`).
 
 ## Known gotchas
 
