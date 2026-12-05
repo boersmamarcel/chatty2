@@ -2207,8 +2207,8 @@ async fn without_a_trace_path_no_har_is_written() {
 
 // ── site grant, modes and saved session (AGE-1915) ──────────────────────────
 
-use chatty_browser::browser::LaunchOptions;
 use chatty_browser::SavedSession;
+use chatty_browser::browser::LaunchOptions;
 use chatty_tool_api::execution_types::{ActOnSite, SiteMode};
 
 /// A loopback server that records `METHOD path` and the `Cookie` header of

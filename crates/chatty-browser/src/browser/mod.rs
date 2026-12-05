@@ -127,9 +127,8 @@ pub struct BrowserManager {
     download_progress: tokio::sync::watch::Sender<Option<f32>>,
     launch: LaunchOptions,
     /// The approved action not yet used (AGE-2043).
-    approved_action: parking_lot::Mutex<
-        Option<chatty_tool_api::execution_types::ApprovedBrowserAction>,
-    >,
+    approved_action:
+        parking_lot::Mutex<Option<chatty_tool_api::execution_types::ApprovedBrowserAction>>,
     /// Proof picture counters (AGE-2008).
     proof: parking_lot::Mutex<proof::ProofState>,
 }

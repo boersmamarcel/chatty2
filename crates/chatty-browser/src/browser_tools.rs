@@ -32,9 +32,9 @@ use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+use chatty_tool_api::PendingArtifacts;
 use chatty_tool_api::execution_approval_store::{PendingApprovals, request_execution_approval};
 use chatty_tool_api::execution_types::ApprovalMode;
-use chatty_tool_api::PendingArtifacts;
 
 use crate::browser::gate::RiskyApproval;
 use crate::browser::session::{DEFAULT_TIMEOUT_SECS, with_deadline};
@@ -978,14 +978,12 @@ async fn inspect_page(session: &crate::browser::BrowserSession) -> Option<Checke
     let html: String = html.chars().take(CHECK_HTML_CAP).collect();
     let url = page.url().await.ok().flatten().unwrap_or_default();
     let title = page_title(&page).await;
-    let check = crate::browser::site_check::detect(
-        &crate::browser::site_check::PageFacts {
-            status,
-            url: &url,
-            title: &title,
-            html: &html,
-        },
-    )?;
+    let check = crate::browser::site_check::detect(&crate::browser::site_check::PageFacts {
+        status,
+        url: &url,
+        title: &title,
+        html: &html,
+    })?;
     Some(CheckedPage {
         url,
         title,

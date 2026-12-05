@@ -23,8 +23,8 @@ use tracing::warn;
 
 use super::error::BrowserError;
 use super::sites::{self, RequestVerdict};
-use chatty_tool_api::execution_types::{ActOnSite, SiteMode};
 use crate::SavedSession;
+use chatty_tool_api::execution_types::{ActOnSite, SiteMode};
 
 /// What the interceptor refused since the last [`SiteGate::take_outcome`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
