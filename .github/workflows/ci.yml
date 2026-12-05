@@ -90,6 +90,9 @@ jobs:
               - 'scripts/check-reserved.sh'
               - 'scripts/check-rig-pins.sh'
               - 'scripts/check-no-core-reexports.sh'
+              - 'scripts/ci-checks.sh'
+              - 'scripts/ci-browser-live.sh'
+              - 'scripts/wait-for-status.sh'
               - 'prompt-surface.lock'
               - 'scripts/desktop-smoke.sh'
               - 'scripts/desktop-smoke/**'
@@ -267,9 +270,12 @@ jobs:
         if: needs.changes.outputs.rust == 'true'
         run: bash scripts/check-rig-pins.sh
 
-      - name: Check no chatty_core re-exports (AGE-177)
+      # Every check that needs no build, one line each in the script. A new
+      # check goes there and not here: `.github/**` is a gate path, so a
+      # pull request that edits this file is never merged unattended (AGE-2601).
+      - name: Repository checks (scripts/ci-checks.sh)
         if: needs.changes.outputs.rust == 'true'
-        run: bash scripts/check-no-core-reexports.sh
+        run: bash scripts/ci-checks.sh
 
       # AGE-2564: 21 tests that drive every browser tool against a real
       # Chrome and a local page. They are `#[ignore]`d because a first run
@@ -280,7 +286,7 @@ jobs:
         run: |
           export CHATTY_CHROME="$(command -v google-chrome)"
           "$CHATTY_CHROME" --version
-          cargo test -p chatty-core --all-features --test browser_live -- --ignored --test-threads=1
+          scripts/ci-browser-live.sh
 
       # AGE-2566: the real desktop app in a virtual display, a scripted model,
       # and checks on what the app did (scripts/desktop-smoke/README.md).
@@ -325,14 +331,30 @@ jobs:
             exit 1
           }
 
+      # AGE-2601: a move is not merged before the joint suite's smoke tier has
+      # passed on its commit. The suite is private and its tasks need Docker,
+      # so it runs on the maintainer's machine, which posts the commit status
+      # `suite-smoke`; this step waits for it. Other branches skip it.
+      - name: Wait for the suite's smoke tier (move branches)
+        if: >-
+          needs.changes.outputs.rust == 'true' && github.event_name == 'pull_request' &&
+          contains(github.head_ref, '-move-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/wait-for-status.sh suite-smoke "${{ github.event.pull_request.head.sha }}" 5400
+
   # The move checks (AGE-2563, docs/workspace-crate-split.md). A pull request
-  # labelled `move` only moves code between crates, so it must delete or
+  # labelled `move`, or from a branch whose name contains `-move-` (what the
+  # queue names the branch of an issue titled "Move …", AGE-2601), only moves
+  # code between crates, so it must delete or
   # ignore no test and change no third-party dependency. Both scripts read git
   # objects and need no build. The third check, the tool-list hash in
   # `prompt-surface.lock`, is the test `prompt_surface_matches_lock`: it runs
   # inside `test` above on every pull request.
   move-checks:
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'move')
+    if: >-
+      github.event_name == 'pull_request' &&
+      (contains(github.event.pull_request.labels.*.name, 'move') || contains(github.head_ref, '-move-'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -363,6 +385,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       (contains(github.event.pull_request.labels.*.name, 'move') ||
+       contains(github.head_ref, '-move-') ||
        needs.changes.outputs.core_manifest == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 60
