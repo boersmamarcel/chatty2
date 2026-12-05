@@ -5,10 +5,10 @@ use anyhow::Context;
 use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
 
-use chatty_tool_api::write_approval_store::{PendingWriteApprovals, WriteOperation};
 use chatty_guard::filesystem_service::FileSystemService;
 use chatty_tool_api::execution_types::ApprovalMode;
 use chatty_tool_api::write_approval_store::request_write_approval;
+use chatty_tool_api::write_approval_store::{PendingWriteApprovals, WriteOperation};
 
 use super::DocxToolError;
 

@@ -176,8 +176,8 @@ mod tests {
     async fn write_docx_asks_before_writing_under_always_ask() {
         use std::time::Duration;
 
-        use chatty_tool_api::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
         use chatty_tool_api::execution_types::ApprovalMode;
+        use chatty_tool_api::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
 
         let tmp = tempfile::tempdir().unwrap();
         let service = Arc::new(
@@ -252,8 +252,8 @@ mod tests {
     async fn write_docx_refuses_a_symlink_at_the_target() {
         use std::time::Duration;
 
-        use chatty_tool_api::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
         use chatty_tool_api::execution_types::ApprovalMode;
+        use chatty_tool_api::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
 
         let tmp = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
