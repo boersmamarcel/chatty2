@@ -21,6 +21,20 @@ if [ $# -ne 2 ]; then
   exit 2
 fi
 
+# A queue worker's VM has no route to GitHub and may not hold the base ref. There the
+# comparison is CI's job (`move-checks`); here it says so and passes. In CI a missing
+# ref is an error.
+for ref in "$1" "$2"; do
+  if ! git rev-parse --verify --quiet "$ref^{commit}" >/dev/null; then
+    if [ -n "${CI:-}" ]; then
+      echo "unknown commit: $ref" >&2
+      exit 2
+    fi
+    echo "skipped: $ref is not in this checkout. CI's move-checks job runs this comparison."
+    exit 0
+  fi
+done
+
 python3 - "$1" "$2" <<'PY'
 import collections, re, subprocess, sys
 
