@@ -1855,6 +1855,7 @@ dependencies = [
  "chatty-fabric",
  "chatty-guard",
  "chatty-module-registry",
+ "chatty-secrets",
  "chatty-terminal",
  "chatty-wasm-runtime",
  "chromiumoxide",
@@ -1874,7 +1875,6 @@ dependencies = [
  "ignore",
  "image",
  "jsonschema",
- "keyring",
  "lopdf 0.44.0",
  "memvid-core",
  "mermaid-rs-renderer",
@@ -2080,6 +2080,17 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "chatty-secrets"
+version = "0.9.28"
+dependencies = [
+ "keyring",
+ "serde_json",
+ "tempfile",
+ "tracing",
  "uuid",
 ]
 

@@ -7,7 +7,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const FORBIDDEN: [&str; 14] = [
+const FORBIDDEN: [&str; 15] = [
     "chatty-core",
     "calamine",
     "lopdf",
@@ -21,6 +21,7 @@ const FORBIDDEN: [&str; 14] = [
     "headless_chrome",
     "gpui",
     "keyring",
+    "chatty-secrets",
     "rmcp",
 ];
 
