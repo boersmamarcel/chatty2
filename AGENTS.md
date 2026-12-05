@@ -256,6 +256,37 @@ examples.
   guide for any result a shipped feature relies on. Never commit one-off
   helper scripts or agent work notes (implementation summaries, plans).
 
+## Moving code between crates (a `move` pull request)
+
+`chatty-core` is being split at its edges. A pull request that moves code from
+one crate to another carries the label `move` and changes **nothing else**:
+
+- Files move with `git mv`, tests with them. Edits are limited to `use` paths,
+  `mod` lines, the visibility a new crate boundary needs, and `Cargo.toml`.
+- No renamed function, no changed logic, no reformatting of moved code, no
+  dependency bump, no test rewritten, deleted or ignored. A fix found on the
+  way goes in its own pull request, first.
+- `chatty-core` re-exports each moved module at its old path, so no other crate
+  changes in the same pull request.
+
+Four checks prove it, and the label makes CI run them (`move-checks`,
+`feature-matrix`):
+
+| Check | Command | Fails when |
+| -- | -- | -- |
+| Same tests | `scripts/check-test-count.sh origin/main HEAD` | a test function name is gone, or there are more `#[ignore]`s |
+| Same tools for the model | `scripts/prompt-surface.sh --check --all` | the tool names, descriptions, schemas or order differ from `prompt-surface.lock` |
+| Same dependencies | `scripts/check-lock-diff.sh origin/main HEAD` | `Cargo.lock` differs in anything but workspace members |
+| Every feature set compiles | `feature-matrix` in CI | `chatty-core` stops compiling in a set hive builds |
+
+`cargo test` checks the lock for the default feature set on every pull request
+(`prompt_surface_matches_lock`). When you add, remove, rename or reword a tool
+**on purpose**, run `scripts/prompt-surface.sh --update --all` and commit
+`prompt-surface.lock` with the change; that is not a `move` pull request.
+
+Record what a move gained with `scripts/measure-build.sh --label "<phase>"`
+(rows in `docs/research/crate-boundaries-measurements.md`).
+
 ## Known gotchas
 
 1. **No `chatty-gpui::chatty::*` re-exports.** `crates/chatty-gpui/src/chatty/mod.rs`

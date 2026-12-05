@@ -34,6 +34,8 @@ jobs:
       # A merge group has no base to diff against; always take the full
       # compile path there. It is the last gate before main.
       rust: ${{ github.event_name == 'merge_group' || steps.filter.outputs.rust == 'true' }}
+      # chatty-core's manifest decides its feature sets (feature-matrix below).
+      core_manifest: ${{ steps.filter.outputs.core_manifest == 'true' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -54,6 +56,8 @@ jobs:
             workflow_scripts:
               - '.github/**'
               - 'scripts/**'
+            core_manifest:
+              - 'crates/chatty-core/Cargo.toml'
             rust:
               - '**/*.rs'
               - '**/Cargo.toml'
@@ -86,6 +90,7 @@ jobs:
               - 'scripts/check-reserved.sh'
               - 'scripts/check-rig-pins.sh'
               - 'scripts/check-no-core-reexports.sh'
+              - 'prompt-surface.lock'
               - 'scripts/check-release-authz.sh'
               - 'scripts/setup-linux.sh'
               - '.github/workflows/ci.yml'
@@ -261,6 +266,75 @@ jobs:
       - name: Check no chatty_core re-exports (AGE-177)
         if: needs.changes.outputs.rust == 'true'
         run: bash scripts/check-no-core-reexports.sh
+
+  # The move checks (AGE-2563, docs/workspace-crate-split.md). A pull request
+  # labelled `move` only moves code between crates, so it must delete or
+  # ignore no test and change no third-party dependency. Both scripts read git
+  # objects and need no build. The third check, the tool-list hash in
+  # `prompt-surface.lock`, is the test `prompt_surface_matches_lock`: it runs
+  # inside `test` above on every pull request.
+  move-checks:
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'move')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: No test is deleted, renamed or ignored
+        run: scripts/check-test-count.sh "origin/${{ github.base_ref }}" HEAD
+
+      - name: No third-party dependency changes
+        run: scripts/check-lock-diff.sh "origin/${{ github.base_ref }}" HEAD
+
+      - name: The lock file is untouched
+        run: git diff --exit-code "origin/${{ github.base_ref }}"...HEAD -- prompt-surface.lock
+
+      - name: The wire schema is untouched
+        run: git diff --exit-code "origin/${{ github.base_ref }}"...HEAD -- crates/chatty-core/schema
+
+  # chatty-core compiles in the feature sets its consumers build, not only
+  # with `--all-features` (AGE-2563). hive's chatty-server builds the `server`
+  # sets from a pinned commit, so a set that stops compiling here used to
+  # surface days later, at the next pin bump. Runs on `move` pull requests and
+  # when chatty-core's manifest changes: four dependency sets are four builds.
+  feature-matrix:
+    needs: changes
+    if: >-
+      github.event_name == 'pull_request' &&
+      (contains(github.event.pull_request.labels.*.name, 'move') ||
+       needs.changes.outputs.core_manifest == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mcp
+            flags: --no-default-features --features mcp
+          - name: server
+            flags: --no-default-features --features mcp,math-render,duckdb
+          - name: server-docs
+            flags: --no-default-features --features mcp,math-render,duckdb,excel,docx,pptx,pdf,archive
+          - name: server-browser
+            flags: --no-default-features --features mcp,math-render,duckdb,browser
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v1-rust
+          shared-key: linux-features-${{ matrix.name }}
+
+      - name: Check chatty-core (${{ matrix.name }})
+        run: cargo check -p chatty-core ${{ matrix.flags }} --locked
 
   # The Windows compile, at PR time. `warm-release-cache` below builds Windows
   # too, but only on pushes to main and only on a cache miss, so the first

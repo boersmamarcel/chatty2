@@ -70,6 +70,7 @@
     - [AppWorld decision](./dev/adrs/appworld-decision.md)
     - [Fabric hop latency: baseline before BI-3](./dev/adrs/fabric-hop-latency-baseline.md)
     - [Fabric codec baseline: v3 envelope against v2 frames](./dev/adrs/fabric-codec-baseline.md)
+    - [Crate boundaries: build measurements](./dev/adrs/crate-boundaries-measurements.md)
     - [Modules M0–M4](./dev/research/modules/index.md)
       - [M0 Trace contract](./dev/research/modules/m0-trace.md)
       - [M1 ReAct](./dev/research/modules/m1-react.md)
