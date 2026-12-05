@@ -1,0 +1,32 @@
+   Compiling hyper v1.9.0
+   Compiling toml_edit v0.25.11+spec-1.1.0
+   Compiling tower v0.5.3
+   Compiling indexmap v2.14.0
+   Compiling tower-http v0.6.8
+   Compiling proc-macro-crate v3.5.0
+   Compiling hyper-util v0.1.20
+   Compiling rig-http v0.46.0
+   Compiling av-scenechange v0.14.1
+   Compiling rig-derive v0.46.0
+   Compiling chromiumoxide_types v0.9.1
+   Compiling chrono v0.4.44
+   Compiling tungstenite v0.28.0
+   Compiling hyper-rustls v0.27.9
+   Compiling reqwest v0.13.2
+   Compiling rig-core v0.46.0
+   Compiling rav1e v0.8.1
+   Compiling chromiumoxide_pdl v0.9.1
+   Compiling hive-client v0.9.35 (/workspace/crates/hive-client)
+   Compiling chatty-fabric v0.9.35 (/workspace/crates/chatty-fabric)
+   Compiling ravif v0.13.0
+   Compiling chatty-guard v0.9.35 (/workspace/crates/chatty-guard)
+   Compiling chromiumoxide_cdp v0.9.1
+   Compiling async-tungstenite v0.32.1
+   Compiling zip v9.1.2
+   Compiling image v0.25.10
+   Compiling tempfile v3.27.0
+   Compiling rig-memory v0.46.0
+   Compiling rig-agent v0.46.0
+   Compiling chatty-tool-api v0.9.35 (/workspace/crates/chatty-tool-api)
+   Compiling chromiumoxide v0.9.1
+   Compiling chatty-browser v0.9.35 (/workspace/crates/chatty-browser)
