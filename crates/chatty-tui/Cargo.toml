@@ -58,6 +58,13 @@ tracing-subscriber.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[features]
+# The built-in browser tools (chatty-core's `browser`). Off by default: a
+# released chatty-tui does not carry them. The joint suite's build turns this
+# on so its browser probes can run under Harbor (AGE-2565); the tools still
+# need `browser_enabled` in the execution settings.
+browser = ["chatty-core/browser"]
+
 [dev-dependencies]
 # Scripted stream fixtures shared with chatty-gpui's characterization tests.
 chatty-core = { path = "../chatty-core", features = ["test-support"] }

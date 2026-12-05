@@ -182,6 +182,22 @@ struct Cli {
     #[arg(long, value_delimiter = ',', value_name = "GROUPS")]
     only: Vec<String>,
 
+    /// Turn the built-in browser tools on for this session (browser_navigate,
+    /// browser_snapshot, browser_click, ...). Only in a build with the
+    /// `browser` cargo feature. Needs a workspace: screenshots are written
+    /// there. The first use downloads a pinned Chrome unless one is installed
+    /// or CHATTY_CHROME names one.
+    #[cfg(feature = "browser")]
+    #[arg(long)]
+    browser: bool,
+
+    /// Launch the browser's Chrome with --no-sandbox, for a container whose
+    /// user cannot start Chrome's own sandbox (root in Docker). The container
+    /// is the sandbox then; never use it on a desktop.
+    #[cfg(feature = "browser")]
+    #[arg(long, requires = "browser")]
+    browser_no_sandbox: bool,
+
     /// How the model is offered its tools: `all` (default) sends every
     /// enabled tool's schema with every request; `dynamic` sends a small
     /// core — shell_execute, read_file, write_file, apply_diff, search_code,
@@ -1335,6 +1351,11 @@ fn apply_run_limits(
     if !cli.only.is_empty() {
         apply_tool_only(execution_settings, &cli.only)?;
     }
+    #[cfg(feature = "browser")]
+    if cli.browser {
+        execution_settings.browser_enabled = true;
+        execution_settings.browser_no_sandbox |= cli.browser_no_sandbox;
+    }
     if let Some(tool_loading) = cli.tool_loading {
         execution_settings.tool_loading = tool_loading;
     }
@@ -2267,6 +2288,27 @@ mod cli_smoke_tests {
         for id in experimental {
             assert!(!help.contains(id), "{id} is in --help:\n{help}");
         }
+    }
+
+    /// AGE-2565: `--browser` exists only in a build with the `browser`
+    /// feature, and `--browser-no-sandbox` only together with it.
+    #[cfg(feature = "browser")]
+    #[test]
+    fn browser_flags_parse_and_no_sandbox_needs_browser() {
+        let cli = Cli::try_parse_from(["chatty-tui", "--browser", "--browser-no-sandbox"])
+            .expect("both flags parse");
+        assert!(cli.browser && cli.browser_no_sandbox);
+        let cli = Cli::try_parse_from(["chatty-tui", "--browser"]).expect("--browser parses");
+        assert!(cli.browser && !cli.browser_no_sandbox);
+        assert!(Cli::try_parse_from(["chatty-tui", "--browser-no-sandbox"]).is_err());
+    }
+
+    /// AGE-2565: a build without the feature does not know the flag, so a
+    /// released chatty-tui's command line is unchanged.
+    #[cfg(not(feature = "browser"))]
+    #[test]
+    fn browser_flag_is_unknown_without_the_feature() {
+        assert!(Cli::try_parse_from(["chatty-tui", "--browser"]).is_err());
     }
 
     /// AGE-696: `--team <exact id>` runs an experimental preset, and its
