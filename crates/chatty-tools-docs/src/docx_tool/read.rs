@@ -81,7 +81,7 @@ impl Tool for ReadDocxTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
