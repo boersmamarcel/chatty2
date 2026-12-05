@@ -119,6 +119,8 @@ memvid-core = { workspace = true, optional = true }
 
 # The broker's pure state and the `Transport` seam (ADR-0020, AGE-633).
 chatty-fabric = { path = "../chatty-fabric" }
+# The network and file guards (AGE-2571), re-exported under services::.
+chatty-guard = { path = "../chatty-guard" }
 
 # Hive registry client
 hive-client = { path = "../hive-client" }

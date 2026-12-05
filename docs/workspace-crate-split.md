@@ -20,17 +20,25 @@ chatty-tui  ──depends on──► chatty-core (without it)
 
 The other workspace crates (WASM runtime, module registry, protocol gateway, module
 SDK, Hive clients, research crates) are listed in [system-overview.md](system-overview.md).
-One of them sits *below* chatty-core:
+Two of them sit *below* chatty-core:
 
 | Crate | Purpose |
 |:------|:--------|
 | **chatty-fabric** | The broker's pure state (ADR-0020): who is on the fabric, which runs are in flight, the edge log, and the `Transport` trait `invoke_agent`/`list_agents` call through |
+| **chatty-guard** | The network and file guards (AGE-2571): `ssrf_guard`, `path_validator`, `no_follow_write`, `filesystem_service`, `http_client`. `#![forbid(unsafe_code)]` |
 
 Both chatty-core and chatty-protocol-gateway depend on chatty-fabric, so it depends
 on neither, and never on axum, wasmtime, hive-client, gpui or reqwest
 (`crates/chatty-fabric/tests/no_heavy_deps.rs` fails the build if it does). chatty-core
 payloads (`InvokeAgentProgress`, conversations, usage) cross it as `serde_json::Value`;
 chatty-core converts them at its edge (`services::fabric_transport`, from BI-4).
+
+chatty-guard never depends on chatty-core, a parser, database, browser, UI or keychain
+crate (`crates/chatty-guard/tests/no_heavy_deps.rs` fails the build if it does).
+chatty-core re-exports each module at its old path (`chatty_core::services::ssrf_guard`
+and so on), so no other crate changed. `scripts/check-http-client.sh` (run by
+`scripts/ci-checks.sh`) fails when a tool builds a bare `reqwest::Client` outside the
+allow-list `scripts/check-http-client-allow.txt`.
 
 ## The `gpui-globals` feature
 
