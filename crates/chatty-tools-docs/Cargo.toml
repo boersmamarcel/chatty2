@@ -1,0 +1,29 @@
+[package]
+name = "chatty-tools-docs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The document and data tools: the parsers for the least trusted input the product sees, apart from the agent loop"
+
+# These tools parse untrusted files with large third-party code, so they sit
+# above `chatty-tool-api` and `chatty-guard` and never depend on
+# `chatty-core` or `chatty-secrets`: they cannot name the secret store, the
+# session, the approval stores or the spend gate. `tests/no_heavy_deps.rs`
+# enforces the list.
+[dependencies]
+anyhow.workspace = true
+chatty-guard = { path = "../chatty-guard" }
+chatty-tool-api = { path = "../chatty-tool-api" }
+rig-agent.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+tracing.workspace = true
+zip = { workspace = true, optional = true }
+
+[features]
+default = []
+# Zip archives for the agent (AGE-1785): `list_archive` and `extract_archive`.
+archive = ["dep:zip"]
