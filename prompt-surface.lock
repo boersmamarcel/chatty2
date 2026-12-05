@@ -1,0 +1,10 @@
+# What the model sees of chatty-core's tools, as one sha256 per feature set.
+# Written by `scripts/prompt-surface.sh --update`, compared by the test
+# `prompt_surface_matches_lock` and by `scripts/prompt-surface.sh --check`.
+# A line is `<os>:<features> <sha256 of the serialized tool definitions>`.
+# A pull request that only moves code must leave this file untouched.
+linux:archive+browser+docx+duckdb+excel+math-render+mcp+memory+mermaid+pdf+pptx 7737e82e1760384a76e262cb2a5bc717fa3eaa4fc2e195218a1c0289eb5d9eee
+linux:archive+docx+duckdb+excel+math-render+mcp+pdf+pptx 7277ea1506bf47702b69b43d174d22a7018ea9e7262aeb7cb16841d5deaa3dce
+linux:browser+duckdb+math-render+mcp 71feab484aa4a7bf3db3c5ce0a4f7728abf01a69f7a48e798fe25ccf269b1a52
+linux:duckdb+math-render+mcp 1c4c5d63eeaeded572c1e8e408f1bb22b62895da7d671991e1d2b22eed13feb0
+linux:mcp d1db4e82e7c540184b27a4ec63e8f73e0b730867bb96ff6911882a750fa558b0

@@ -385,3 +385,140 @@ async fn tool_block_is_byte_stable() {
     }
     assert_eq!(Sha256::digest(&one), Sha256::digest(&twenty));
 }
+
+// ── The prompt surface lock (AGE-2563) ──────────────────────────────────────
+
+/// Cargo features that add or remove a tool. The lock is keyed by which of
+/// these the test binary was built with.
+const SURFACE_FEATURES: &[(&str, bool)] = &[
+    ("archive", cfg!(feature = "archive")),
+    ("browser", cfg!(feature = "browser")),
+    ("docx", cfg!(feature = "docx")),
+    ("duckdb", cfg!(feature = "duckdb")),
+    ("excel", cfg!(feature = "excel")),
+    ("math-render", cfg!(feature = "math-render")),
+    ("mcp", cfg!(feature = "mcp")),
+    ("memory", cfg!(feature = "memory")),
+    ("mermaid", cfg!(feature = "mermaid")),
+    ("pdf", cfg!(feature = "pdf")),
+    ("pptx", cfg!(feature = "pptx")),
+];
+
+/// Set to print `PROMPT_SURFACE <key> <sha256>` (what `scripts/prompt-surface.sh`
+/// collects) instead of comparing with the lock.
+const SURFACE_PRINT_ENV: &str = "CHATTY_PROMPT_SURFACE_PRINT";
+
+/// Set, with [`SURFACE_PRINT_ENV`], to print the block itself as well.
+const SURFACE_DUMP_ENV: &str = "CHATTY_PROMPT_SURFACE_DUMP";
+
+/// Stands in for the fixture workspace path, which differs per machine.
+const WORKSPACE_PLACEHOLDER: &str = "<workspace>";
+
+/// `<os>:<feature>+<feature>…` for the features this binary was built with.
+fn prompt_surface_key() -> String {
+    let features: Vec<&str> = SURFACE_FEATURES
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(name, _)| *name)
+        .collect();
+    format!("{}:{}", std::env::consts::OS, features.join("+"))
+}
+
+/// The widest tool set a build can offer without a network or a model: the
+/// shell, the browser (built, never launched) and everything
+/// [`fixture_execution_settings`] already turns on. Git stays off: its tools
+/// exist only inside a repository, and the fixture workspace is not one.
+fn surface_execution_settings() -> ExecutionSettingsModel {
+    ExecutionSettingsModel {
+        enabled: true,
+        browser_enabled: true,
+        ..fixture_execution_settings()
+    }
+}
+
+/// The tool definitions the provider request carries for the widest tool set,
+/// with the machine's workspace path replaced.
+async fn prompt_surface_block() -> String {
+    let _ = crate::init_repositories();
+    let context = AgentBuildContext {
+        pending_approvals: Some(ExecutionApprovalStore::new().get_pending_approvals()),
+        pending_clarifications: Some(ClarificationStore::new().get_pending_clarifications()),
+        pending_write_approvals: Some(WriteApprovalStore::new().get_pending_approvals()),
+        pending_artifacts: Some(Default::default()),
+        ..AgentBuildContext::from_services(AgentServices {
+            exec_settings: Some(surface_execution_settings()),
+            ..AgentServices::default()
+        })
+    };
+    let built = AgentClient::from_model_config_with_tools(
+        &fixture_model_config(),
+        &fixture_provider_config(),
+        context,
+    )
+    .await
+    .expect("the surface agent builds without network access");
+    let definitions = built
+        .client
+        .agent
+        .tool_definitions(None)
+        .await
+        .expect("tool definitions resolve");
+    serde_json::to_string(&definitions)
+        .expect("tool definitions serialize")
+        .replace(&fixture_workspace(), WORKSPACE_PLACEHOLDER)
+}
+
+/// `prompt-surface.lock` at the workspace root: `<key> <sha256>` per line,
+/// `#` comments and blank lines ignored.
+fn locked_surface(key: &str) -> Option<String> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../prompt-surface.lock");
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter_map(|line| line.split_once(' '))
+        .find(|(locked_key, _)| *locked_key == key)
+        .map(|(_, sha)| sha.trim().to_string())
+}
+
+/// The tool names, descriptions, parameter schemas and their order are what
+/// the model sees of the tools. A change that only moves code between crates
+/// must leave them byte-identical, and `prompt-surface.lock` is how that is
+/// checked: this test fails when the block this build produces differs from
+/// the locked one.
+///
+/// A deliberate change (a new tool, a reworded description) updates the lock
+/// in the same pull request: `scripts/prompt-surface.sh --update`. A feature
+/// set or operating system with no line in the lock is not compared.
+#[tokio::test]
+async fn prompt_surface_matches_lock() {
+    use sha2::{Digest, Sha256};
+
+    let key = prompt_surface_key();
+    let block = prompt_surface_block().await;
+    let sha = hex::encode(Sha256::digest(block.as_bytes()));
+
+    if std::env::var(SURFACE_PRINT_ENV).is_ok() {
+        println!("PROMPT_SURFACE {key} {sha}");
+        if std::env::var(SURFACE_DUMP_ENV).is_ok() {
+            println!("{BEGIN}");
+            println!("{block}");
+            println!("{END}");
+        }
+        return;
+    }
+
+    assert!(
+        !block.contains(&fixture_workspace()),
+        "the workspace path is replaced before hashing"
+    );
+    match locked_surface(&key) {
+        Some(locked) => assert_eq!(
+            sha, locked,
+            "the tool block for `{key}` no longer matches prompt-surface.lock.\n\
+             If a tool was added, removed, renamed, reordered or reworded on \
+             purpose, run `scripts/prompt-surface.sh --update` and commit the \
+             lock. A pull request that only moves code must not change it."
+        ),
+        None => eprintln!("prompt-surface.lock has no line for `{key}`: not compared"),
+    }
+}
