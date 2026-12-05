@@ -271,8 +271,10 @@ one crate to another carries the label `move` and changes **nothing else**:
 - `chatty-core` re-exports each moved module at its old path, so no other crate
   changes in the same pull request.
 
-Four checks prove it, and the label makes CI run them (`move-checks`,
-`feature-matrix`):
+Five checks prove it. CI runs them when the pull request carries the label
+`move` **or its branch name contains `-move-`** (the queue names the branch of
+an issue titled "Move …" that way), in the jobs `move-checks` and
+`feature-matrix` and in the last step of `test`:
 
 | Check | Command | Fails when |
 | -- | -- | -- |
@@ -280,6 +282,15 @@ Four checks prove it, and the label makes CI run them (`move-checks`,
 | Same tools for the model | `scripts/prompt-surface.sh --check --all` | the tool names, descriptions, schemas or order differ from `prompt-surface.lock` |
 | Same dependencies | `scripts/check-lock-diff.sh origin/main HEAD` | `Cargo.lock` differs in anything but workspace members |
 | Every feature set compiles | `feature-matrix` in CI | `chatty-core` stops compiling in a set hive builds |
+| The product still works end to end | commit status `suite-smoke`, which `test` waits for | the joint suite's smoke tier (harbor-chatty, 19 tasks, scripted model) does not meet its gate on this commit |
+
+The `suite-smoke` status is posted by a watcher on the maintainer's machine:
+the suite is private and its tasks need Docker, so it cannot run in this
+repository's CI. Nothing to do on your side but wait for it.
+
+**A new repository check goes in `scripts/ci-checks.sh`,** which the `test`
+job runs, never into a workflow file: `.github/**` is a gate path, and a pull
+request that edits one is held for a person.
 
 `cargo test` checks the lock for the default feature set on every pull request
 (`prompt_surface_matches_lock`). When you add, remove, rename or reword a tool
