@@ -1193,6 +1193,8 @@ fn main() {
             // holds (and refreshes) the persisted token pair.
             cx.update(|cx| {
                 settings::controllers::extensions_controller::install_hive_session(cx);
+                // Memory follows the sign-in (AGE-2584).
+                chatty::memory_sync::watch(cx);
             })
             .map_err(|e| warn!(error = ?e, "Failed to start the Hive session"))
             .ok();

@@ -116,7 +116,7 @@ pub(crate) fn gateway_and_roster_from(
 /// Returns `None` if memory is disabled in settings, if init failed, or if the
 /// timeout expires. This prevents a race condition where conversations are created
 /// before the `MemoryService` global has been set.
-async fn await_memory_service(
+pub(crate) async fn await_memory_service(
     cx: &gpui::AsyncApp,
 ) -> Option<crate::chatty::services::MemoryService> {
     // Check if memory is enabled in settings — if not, short-circuit

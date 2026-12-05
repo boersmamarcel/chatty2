@@ -48,6 +48,26 @@ pub fn memory_settings_page() -> SettingPage {
                         "Master toggle for the memory system.",
                     ),
                     SettingItem::new(
+                        "Sync with Hive",
+                        SettingField::render(|_options, _window, cx| {
+                            let syncing = cx
+                                .try_global::<crate::chatty::memory_sync::MemorySyncHandle>()
+                                .is_some_and(|handle| handle.0.is_running());
+                            gpui::div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(if syncing {
+                                    "Syncing with your Hive account"
+                                } else {
+                                    "On this computer only"
+                                })
+                                .into_any_element()
+                        }),
+                    )
+                    .description(
+                        "Signed in to Hive, your memories are kept in your account and shown on the web. Signed out, they stay on this computer.",
+                    ),
+                    SettingItem::new(
                         "Purge All Memory",
                         SettingField::render(|_options, _window, cx| {
                             let has_memory = cx.try_global::<MemoryService>().is_some();
