@@ -1840,6 +1840,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "chatty-browser"
+version = "0.9.35"
+dependencies = [
+ "base64 0.22.1",
+ "chatty-guard",
+ "chatty-tool-api",
+ "chromiumoxide",
+ "chrono",
+ "dirs 6.0.0",
+ "futures",
+ "hex",
+ "hive-client",
+ "image",
+ "nix 0.31.3",
+ "parking_lot",
+ "reqwest 0.13.2",
+ "rig-agent",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "uuid",
+ "which 8.0.6",
+ "zip 9.1.2",
+]
+
+[[package]]
 name = "chatty-core"
 version = "0.9.35"
 dependencies = [

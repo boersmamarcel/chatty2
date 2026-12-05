@@ -1,0 +1,52 @@
+[package]
+name = "chatty-browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The built-in browser: the CDP session, the navigation policy and the agent's browser tools"
+
+# The browser drives a real Chrome over CDP, so it sits above `chatty-tool-api`
+# and `chatty-guard` and never depends on `chatty-core` or `chatty-secrets`: it
+# cannot name the secret store, the session or the spend gate. The heavy
+# dependencies are behind the `browser` feature, which `chatty-core`'s
+# `browser` feature forwards. `tests/no_heavy_deps.rs` enforces the list.
+[dependencies]
+chatty-guard = { path = "../chatty-guard" }
+chatty-tool-api = { path = "../chatty-tool-api" }
+rig-agent.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "sync", "time", "net", "io-util", "process", "fs"] }
+tracing.workspace = true
+base64 = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+chromiumoxide = { workspace = true, optional = true }
+dirs = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+hive-client = { path = "../hive-client", optional = true }
+image = { workspace = true, optional = true }
+parking_lot = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+which = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
+
+[features]
+default = ["browser"]
+# Built-in browser control (AGE-142): chromiumoxide for CDP, zip for unpacking
+# the provisioned Chrome for Testing build, image to decode screencast frames.
+browser = [
+    "dep:base64", "dep:chrono", "dep:chromiumoxide", "dep:dirs", "dep:futures", "dep:hex",
+    "dep:hive-client", "dep:image", "dep:parking_lot", "dep:sha2", "dep:tempfile",
+    "dep:uuid", "dep:which", "dep:zip",
+]
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true

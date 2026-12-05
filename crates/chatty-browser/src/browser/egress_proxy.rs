@@ -39,7 +39,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
-use crate::services::ssrf_guard::{
+use chatty_guard::ssrf_guard::{
     AddressPolicy, GuardedResolver, HostLookup, SystemLookup, is_blocked_hostname,
     is_link_local_ip, is_private_ip,
 };

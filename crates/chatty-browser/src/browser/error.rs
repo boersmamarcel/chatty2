@@ -54,8 +54,8 @@ pub enum BrowserError {
     ControlHeldByUser,
 }
 
-impl From<BrowserError> for crate::tools::ToolError {
+impl From<BrowserError> for chatty_tool_api::tool_error::ToolError {
     fn from(e: BrowserError) -> Self {
-        crate::tools::ToolError::OperationFailed(e.to_string())
+        chatty_tool_api::tool_error::ToolError::OperationFailed(e.to_string())
     }
 }

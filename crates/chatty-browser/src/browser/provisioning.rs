@@ -367,7 +367,7 @@ async fn stream_to_file(
     path: &Path,
     progress: Option<&ProgressSink<'_>>,
 ) -> Result<(), BrowserError> {
-    let client = crate::services::http_client::default_client(120);
+    let client = chatty_guard::http_client::default_client(120);
     let response = client
         .get(url)
         .send()

@@ -23,7 +23,8 @@ use tracing::warn;
 
 use super::error::BrowserError;
 use super::sites::{self, RequestVerdict};
-use crate::settings::models::execution_settings::{ActOnSite, SavedSession, SiteMode};
+use chatty_tool_api::execution_types::{ActOnSite, SiteMode};
+use crate::SavedSession;
 
 /// What the interceptor refused since the last [`SiteGate::take_outcome`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -319,7 +320,7 @@ impl SiteGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::browser::LaunchOptions;
+    use crate::browser::LaunchOptions;
 
     fn gate() -> Arc<SiteGate> {
         let options = LaunchOptions {
