@@ -74,10 +74,10 @@ azure_core.workspace = true
 # Image decoding for the browser screencast (optional — "browser" feature)
 image = { workspace = true, optional = true }
 
-# Excel (optional — enable with "excel" feature)
+# Excel (optional — enable with "excel" feature); the tools live in chatty-tools-docs,
+# core keeps these two for `profile_data`
 calamine = { workspace = true, optional = true }
 rust_xlsxwriter = { workspace = true, optional = true }
-umya-spreadsheet = { workspace = true, optional = true }
 
 # DOCX (optional — enable with "docx" feature)
 docx-rs = { workspace = true, optional = true }
@@ -171,7 +171,7 @@ test-support = []
 # A future TUI crate would NOT enable this feature.
 gpui-globals = ["dep:gpui"]
 # Optional tool/service feature groups
-excel = ["dep:calamine", "dep:rust_xlsxwriter", "dep:umya-spreadsheet"]
+excel = ["chatty-tools-docs/excel", "dep:calamine", "dep:rust_xlsxwriter"]
 docx = ["dep:docx-rs"]
 pdf = ["chatty-tools-docs/pdf"]
 # Slide rasterisation renders the deck to a PDF and pages it with pdfium,

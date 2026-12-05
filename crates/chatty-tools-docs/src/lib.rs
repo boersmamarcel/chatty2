@@ -5,6 +5,9 @@
 #[cfg(feature = "archive")]
 pub mod archive_tool;
 
+#[cfg(feature = "excel")]
+pub mod excel_tool;
+
 #[cfg(feature = "pdf")]
 pub mod pdf_extract_text_tool;
 #[cfg(feature = "pdf")]

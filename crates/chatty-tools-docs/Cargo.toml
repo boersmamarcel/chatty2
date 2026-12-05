@@ -31,6 +31,9 @@ dirs = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 parking_lot = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+calamine = { workspace = true, optional = true }
+rust_xlsxwriter = { workspace = true, optional = true }
+umya-spreadsheet = { workspace = true, optional = true }
 
 [dev-dependencies]
 # tests/pdfium_build.rs compiles scripts/pdfium_build.rs (the build-script helper)
@@ -56,3 +59,5 @@ pdf = ["dep:pdfium-render", "dep:image", "dep:lopdf", "dep:dirs", "dep:hex", "de
 # Slide rasterisation renders the deck to a PDF and pages it with pdfium,
 # so "pptx" pulls in "pdf" rather than silently degrading without it.
 pptx = ["dep:rpptx", "dep:pptx_writer", "pdf"]
+# Spreadsheet tools: `read_excel`, `write_excel` and `edit_excel`.
+excel = ["dep:calamine", "dep:rust_xlsxwriter", "dep:umya-spreadsheet"]

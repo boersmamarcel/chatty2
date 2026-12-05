@@ -8,9 +8,9 @@ use std::sync::Arc;
 use tracing::warn;
 use umya_spreadsheet::{reader, writer};
 
-use crate::models::write_approval_store::{PendingWriteApprovals, WriteOperation};
-use crate::services::filesystem_service::FileSystemService;
-use crate::settings::models::execution_settings::ApprovalMode;
+use chatty_tool_api::write_approval_store::{PendingWriteApprovals, WriteOperation};
+use chatty_guard::filesystem_service::FileSystemService;
+use chatty_tool_api::execution_types::ApprovalMode;
 
 use super::ExcelToolError;
 use super::formula_eval::{
@@ -22,7 +22,7 @@ use super::parsing::{
 use super::write::{CellFormatSpec, formula_warning};
 
 // Re-use the write approval helper from filesystem_write_tool
-use super::super::filesystem_write_tool::request_write_approval;
+use chatty_tool_api::write_approval_store::request_write_approval;
 
 fn excel_cell_value_schema() -> Value {
     serde_json::json!({
@@ -463,7 +463,7 @@ fn apply_preserving_template_edits(
     writer::xlsx::write_writer(&workbook, &mut bytes)
         .map_err(|e| e.to_string())
         .and_then(|()| {
-            crate::services::no_follow_write::write_no_follow(output_canonical, &bytes)
+            chatty_guard::no_follow_write::write_no_follow(output_canonical, &bytes)
                 .map_err(|e| e.to_string())
         })
         .map_err(|e| {
@@ -506,7 +506,7 @@ impl Tool for EditExcelTool {
                          - Add a sheet: {\"path\": \"data.xlsx\", \"operations\": [{\"type\": \"add_sheet\", \"name\": \"NewSheet\", \"data\": [[\"A\",\"B\"],[1,2]]}]}\n\
                          - Delete rows: {\"path\": \"data.xlsx\", \"operations\": [{\"type\": \"delete_rows\", \"sheet\": \"Sheet1\", \"start_row\": 5, \"count\": 3}]}"
                 .to_string()
-            + &crate::tools::path_utils::output_root_note(self.output_root.as_deref(), "output_path")
+            + &chatty_tool_api::path_utils::output_root_note(self.output_root.as_deref(), "output_path")
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -516,7 +516,7 @@ impl Tool for EditExcelTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -526,7 +526,7 @@ impl Tool for EditExcelTool {
     ) -> Result<Self::Output, Self::Error> {
         let canonical = self.service.resolve_path(&args.path).await?;
         let output_canonical = if let Some(ref out) = args.output_path {
-            let out = crate::tools::path_utils::under_output_root(self.output_root.as_deref(), out);
+            let out = chatty_tool_api::path_utils::under_output_root(self.output_root.as_deref(), out);
             self.service.resolve_new_path(&out).await?
         } else {
             canonical.clone()
@@ -573,7 +573,7 @@ impl Tool for EditExcelTool {
             WriteOperation::WriteFile {
                 path: output_canonical.display().to_string(),
                 // `symlink_metadata`: a link is not shown as its target (AGE-1113).
-                is_overwrite: crate::services::no_follow_write::entry_exists(&output_canonical),
+                is_overwrite: chatty_guard::no_follow_write::entry_exists(&output_canonical),
                 content_preview: format!(
                     "Edit Excel: {} operation(s) [{}]",
                     args.operations.len(),
@@ -925,7 +925,7 @@ impl Tool for EditExcelTool {
         let bytes = wb
             .save_to_buffer()
             .map_err(|e| ExcelToolError::WriteError(format!("Failed to save: {}", e)))?;
-        crate::services::no_follow_write::write_no_follow(&output_canonical, &bytes)
+        chatty_guard::no_follow_write::write_no_follow(&output_canonical, &bytes)
             .map_err(|e| ExcelToolError::WriteError(format!("Failed to save: {}", e)))?;
 
         Ok(EditExcelOutput {
@@ -1006,9 +1006,45 @@ mod tests {
         );
     }
 
+    /// Recursively assert that every schema node states or implies a type
+    /// (a copy of chatty-core's `gemini_compat_tests` helper).
+    fn assert_no_empty_types(schema: &serde_json::Value, path: &str) {
+        use serde_json::Value;
+        let Some(node) = schema.as_object() else {
+            return;
+        };
+        let typed = node.get("type").is_some_and(|t| match t {
+            Value::String(t) => !t.is_empty(),
+            Value::Array(types) => !types.is_empty(),
+            _ => false,
+        });
+        let implied = ["properties", "anyOf", "oneOf", "allOf", "enum", "$ref"]
+            .iter()
+            .any(|key| node.contains_key(*key));
+        assert!(
+            typed || implied,
+            "Gemini schema 'type' is empty at path '{path}'"
+        );
+        if let Some(items) = node.get("items") {
+            assert_no_empty_types(items, &format!("{path}.items"));
+        }
+        if let Some(Value::Object(props)) = node.get("properties") {
+            for (key, val) in props {
+                assert_no_empty_types(val, &format!("{path}.{key}"));
+            }
+        }
+        for key in ["anyOf", "oneOf", "allOf"] {
+            if let Some(Value::Array(variants)) = node.get(key) {
+                for (i, variant) in variants.iter().enumerate() {
+                    assert_no_empty_types(variant, &format!("{path}.{key}[{i}]"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn edit_excel_schema_converts_to_gemini_without_empty_types() {
-        crate::tools::gemini_compat_tests::assert_no_empty_types(
+        assert_no_empty_types(
             &edit_excel_parameters_schema(),
             "edit_excel",
         );

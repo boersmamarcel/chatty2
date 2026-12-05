@@ -92,9 +92,9 @@ use rust_xlsxwriter::{Format, Workbook};
 use serde_json::Value;
 use std::sync::Arc;
 
-use crate::models::write_approval_store::WriteApprovalStore;
-use crate::services::filesystem_service::FileSystemService;
-use crate::settings::models::execution_settings::ApprovalMode;
+use chatty_tool_api::write_approval_store::WriteApprovalStore;
+use chatty_guard::filesystem_service::FileSystemService;
+use chatty_tool_api::execution_types::ApprovalMode;
 use rig_agent::tool::{Tool, ToolContext};
 
 #[test]

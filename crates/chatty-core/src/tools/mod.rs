@@ -97,7 +97,7 @@ pub mod doc_retriever_tool;
 #[cfg(feature = "docx")]
 pub mod docx_tool;
 #[cfg(feature = "excel")]
-pub mod excel_tool;
+pub use chatty_tools_docs::excel_tool;
 pub mod execute_code_tool;
 pub mod fetch_tool;
 #[cfg(feature = "duckdb")]

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
-use crate::services::filesystem_service::FileSystemService;
+use chatty_guard::filesystem_service::FileSystemService;
 
 use super::ExcelToolError;
 use super::parsing::{calamine_to_json, format_markdown_table, parse_range};
@@ -91,7 +91,7 @@ impl Tool for ReadExcelTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
