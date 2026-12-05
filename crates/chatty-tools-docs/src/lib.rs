@@ -5,6 +5,9 @@
 #[cfg(feature = "archive")]
 pub mod archive_tool;
 
+#[cfg(feature = "docx")]
+pub mod docx_tool;
+
 #[cfg(feature = "excel")]
 pub mod excel_tool;
 

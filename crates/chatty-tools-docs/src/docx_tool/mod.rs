@@ -18,7 +18,7 @@ mod tests {
 
     use rig_agent::tool::{Tool, ToolContext};
 
-    use crate::services::filesystem_service::FileSystemService;
+    use chatty_guard::filesystem_service::FileSystemService;
 
     use super::read::ReadDocxArgs;
     use super::write::WriteDocxArgs;
@@ -176,8 +176,8 @@ mod tests {
     async fn write_docx_asks_before_writing_under_always_ask() {
         use std::time::Duration;
 
-        use crate::models::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
-        use crate::settings::models::execution_settings::ApprovalMode;
+        use chatty_tool_api::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
+        use chatty_tool_api::execution_types::ApprovalMode;
 
         let tmp = tempfile::tempdir().unwrap();
         let service = Arc::new(
@@ -252,8 +252,8 @@ mod tests {
     async fn write_docx_refuses_a_symlink_at_the_target() {
         use std::time::Duration;
 
-        use crate::models::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
-        use crate::settings::models::execution_settings::ApprovalMode;
+        use chatty_tool_api::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
+        use chatty_tool_api::execution_types::ApprovalMode;
 
         let tmp = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();

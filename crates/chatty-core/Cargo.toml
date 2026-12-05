@@ -79,8 +79,6 @@ image = { workspace = true, optional = true }
 calamine = { workspace = true, optional = true }
 rust_xlsxwriter = { workspace = true, optional = true }
 
-# DOCX (optional — enable with "docx" feature)
-docx-rs = { workspace = true, optional = true }
 
 # DuckDB (optional — enable with "duckdb" feature)
 duckdb = { workspace = true, optional = true }
@@ -172,7 +170,7 @@ test-support = []
 gpui-globals = ["dep:gpui"]
 # Optional tool/service feature groups
 excel = ["chatty-tools-docs/excel", "dep:calamine", "dep:rust_xlsxwriter"]
-docx = ["dep:docx-rs"]
+docx = ["chatty-tools-docs/docx"]
 pdf = ["chatty-tools-docs/pdf"]
 # Slide rasterisation renders the deck to a PDF and pages it with pdfium,
 # so "pptx" pulls in "pdf" rather than silently degrading without it.

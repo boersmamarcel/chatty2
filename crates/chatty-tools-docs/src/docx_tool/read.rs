@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
 
-use crate::services::filesystem_service::FileSystemService;
+use chatty_guard::filesystem_service::FileSystemService;
 
 use super::DocxToolError;
 
