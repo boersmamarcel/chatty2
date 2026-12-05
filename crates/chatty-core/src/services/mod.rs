@@ -102,6 +102,7 @@ pub mod run_budget;
 /// events and the broker's edge log (TB-2 / AGE-664).
 pub mod running_agents;
 pub mod search_service;
+pub mod self_check;
 pub mod shell_service;
 pub mod skill_service;
 /// The spec-run golden hive's HS-1 replays (AGE-690): a small `AgentSpec`
@@ -139,6 +140,7 @@ pub mod terminal;
 pub mod title_generator;
 /// The model's view of its tool-turn budget and the tool-free wrap-up call
 /// that replaces `MaxTurnsError`.
+pub mod tool_surface;
 pub mod turn_budget;
 #[cfg(feature = "math-render")]
 pub mod typst_compiler_service;

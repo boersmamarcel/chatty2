@@ -216,6 +216,15 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
+      # AGE-2567: the built app checks itself without a window: every tool is
+      # in the binary, pdfium binds, DuckDB opens, a formula and a diagram
+      # render. `continue-on-error` until it has been seen green on a release
+      # on this system: it cannot run on a pull request, and a first run must
+      # not be what stops a release.
+      - name: Self-check the desktop app
+        continue-on-error: true
+        run: target/release/chatty --self-check
+
       - name: Check the binaries run on Ubuntu 24.04 (glibc 2.39)
         run: |
           for bin in target/release/chatty target/release/chatty-tui; do
@@ -339,6 +348,15 @@ jobs:
           CHATTY_MACOS_TEAM_ID: ${{ vars.MACOS_SIGNING_ENABLED == 'true' && secrets.NOTARIZE_TEAM_ID || '' }}
         run: cargo build --release
 
+      # AGE-2567: the built app checks itself without a window: every tool is
+      # in the binary, pdfium binds, DuckDB opens, a formula and a diagram
+      # render. `continue-on-error` until it has been seen green on a release
+      # on this system: it cannot run on a pull request, and a first run must
+      # not be what stops a release.
+      - name: Self-check the desktop app
+        continue-on-error: true
+        run: target/release/chatty --self-check
+
       - name: Import code signing certificate
         if: ${{ vars.MACOS_SIGNING_ENABLED == 'true' }}
         env:
@@ -460,6 +478,20 @@ jobs:
           }
         shell: pwsh
 
+      # AGE-2567: the built app checks itself without a window: every tool is
+      # in the binary, pdfium binds, DuckDB opens, a formula and a diagram
+      # render. `continue-on-error` until it has been seen green on a release
+      # on this system: it cannot run on a pull request, and a first run must
+      # not be what stops a release.
+      # The release build is a GUI-subsystem program: PowerShell does not wait
+      # for one and it has no console, so wait for it and read its exit code.
+      - name: Self-check the desktop app
+        continue-on-error: true
+        run: |
+          $check = Start-Process -FilePath "target\release\chatty.exe" -ArgumentList "--self-check" -Wait -PassThru -NoNewWindow
+          Write-Host "self-check exit code: $($check.ExitCode)"
+          if ($check.ExitCode -ne 0) { exit $check.ExitCode }
+        shell: pwsh
 
       # Every Windows release from v0.1.85 to v0.3.49 shipped chatty-tui.exe
       # renamed to chatty.exe, so the Start Menu shortcut opened the CLI.

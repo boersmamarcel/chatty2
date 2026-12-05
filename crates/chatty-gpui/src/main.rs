@@ -34,6 +34,7 @@ pub mod boot_timing;
 mod chatty;
 pub mod cli_installer;
 pub mod global_entity;
+mod self_check;
 mod settings;
 
 use assets::ChattyAssets;
@@ -104,6 +105,11 @@ use actions::set_app_menus;
 use themes::{apply_theme_from_settings, init_themes};
 
 fn main() {
+    // `--self-check` never opens a window: it checks the binary and exits.
+    if let Some(code) = self_check::from_args() {
+        std::process::exit(code);
+    }
+
     boot_timing::mark_process_start();
 
     // Initialize error collector layer
