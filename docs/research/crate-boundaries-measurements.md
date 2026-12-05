@@ -32,3 +32,4 @@ row was taken elsewhere.
 
 | date | commit | label | jobs | cold check s | re-check services s | re-check tools s | test build s | peak GB | test bin MB | lines |
 | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- |
+| 2026-12-05 | `fb299d31` | phase 0 baseline | 12 | 140 | 6 | 6 | 164 | 5.1 | 877 | 187540 |
