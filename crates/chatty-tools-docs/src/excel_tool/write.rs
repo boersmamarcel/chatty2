@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
-use chatty_tool_api::write_approval_store::{PendingWriteApprovals, WriteOperation};
 use chatty_guard::filesystem_service::FileSystemService;
 use chatty_tool_api::execution_types::ApprovalMode;
+use chatty_tool_api::write_approval_store::{PendingWriteApprovals, WriteOperation};
 
 use super::ExcelToolError;
 use super::formula_eval::{CellInput, Evaluation, WorkbookModel, XlValue, evaluate};

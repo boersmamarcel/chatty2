@@ -8,9 +8,9 @@ use std::sync::Arc;
 use tracing::warn;
 use umya_spreadsheet::{reader, writer};
 
-use chatty_tool_api::write_approval_store::{PendingWriteApprovals, WriteOperation};
 use chatty_guard::filesystem_service::FileSystemService;
 use chatty_tool_api::execution_types::ApprovalMode;
+use chatty_tool_api::write_approval_store::{PendingWriteApprovals, WriteOperation};
 
 use super::ExcelToolError;
 use super::formula_eval::{
@@ -526,7 +526,8 @@ impl Tool for EditExcelTool {
     ) -> Result<Self::Output, Self::Error> {
         let canonical = self.service.resolve_path(&args.path).await?;
         let output_canonical = if let Some(ref out) = args.output_path {
-            let out = chatty_tool_api::path_utils::under_output_root(self.output_root.as_deref(), out);
+            let out =
+                chatty_tool_api::path_utils::under_output_root(self.output_root.as_deref(), out);
             self.service.resolve_new_path(&out).await?
         } else {
             canonical.clone()
@@ -1044,10 +1045,7 @@ mod tests {
 
     #[test]
     fn edit_excel_schema_converts_to_gemini_without_empty_types() {
-        assert_no_empty_types(
-            &edit_excel_parameters_schema(),
-            "edit_excel",
-        );
+        assert_no_empty_types(&edit_excel_parameters_schema(), "edit_excel");
     }
 
     #[test]

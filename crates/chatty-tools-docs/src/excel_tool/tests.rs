@@ -92,9 +92,9 @@ use rust_xlsxwriter::{Format, Workbook};
 use serde_json::Value;
 use std::sync::Arc;
 
-use chatty_tool_api::write_approval_store::WriteApprovalStore;
 use chatty_guard::filesystem_service::FileSystemService;
 use chatty_tool_api::execution_types::ApprovalMode;
+use chatty_tool_api::write_approval_store::WriteApprovalStore;
 use rig_agent::tool::{Tool, ToolContext};
 
 #[test]
