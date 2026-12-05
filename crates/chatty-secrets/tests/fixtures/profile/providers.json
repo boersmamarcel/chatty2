@@ -1,0 +1,5 @@
+[
+  {"name": "openrouter", "provider_type": "open_router", "api_key_ref": "provider/openrouter"},
+  {"name": "mcp-demo", "provider_type": "mcp", "api_key_ref": "mcp/demo"},
+  {"name": "hive", "provider_type": "hive", "api_key_ref": "hive/access_token"}
+]

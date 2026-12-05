@@ -1,0 +1,20 @@
+[package]
+name = "chatty-secrets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The secret store: OS keychain, owner-only file fallback, in-memory store"
+
+# Only crates that list this one can name the store. `chatty-guard`'s
+# `tests/no_heavy_deps.rs` keeps it out of the guard crate.
+[dependencies]
+serde_json.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+# OS keychain for provider keys and Hive tokens (AGE-741): macOS Keychain,
+# Windows Credential Manager, Secret Service on Linux. The zbus-based Secret
+# Service client needs no system libdbus; `crypto-rust` avoids OpenSSL.
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+
+[dev-dependencies]
+tempfile.workspace = true
