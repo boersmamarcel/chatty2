@@ -1,7 +1,7 @@
 //! Rasterise `.pptx` slides for the artifact panel (AGE-343).
 //!
 //! `rpptx` has no public per-slide image API, so a deck is rendered once to a
-//! PDF and then paged with the pdfium rasteriser [`super::pdf_thumbnail`]
+//! PDF and then paged with the pdfium rasteriser [`crate::pdf_thumbnail`]
 //! already runs for PDF artifacts. Slide N is page N, so the panel's existing
 //! page chrome works unchanged.
 //!
@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::pdf_thumbnail::{PdfThumbnailError, get_thumbnail_dir, path_hash, render_pdf_page};
+use crate::pdf_thumbnail::{PdfThumbnailError, get_thumbnail_dir, path_hash, render_pdf_page};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PptxRenderError {
@@ -95,15 +95,15 @@ mod tests {
     use rig_agent::tool::{Tool, ToolContext};
 
     use super::*;
-    use crate::services::filesystem_service::FileSystemService;
-    use crate::tools::pptx_tool::WritePptxTool;
-    use crate::tools::pptx_tool::write::{PptxShapeSpec, PptxSlideSpec, WritePptxArgs};
+    use crate::pptx_tool::WritePptxTool;
+    use crate::pptx_tool::write::{PptxShapeSpec, PptxSlideSpec, WritePptxArgs};
+    use chatty_guard::filesystem_service::FileSystemService;
 
     /// A file that is not a deck must surface as an error, not a panic — the
     /// artifact panel turns this into its muted one-liner.
     #[test]
     fn a_non_deck_is_an_error() {
-        let _dir = crate::services::pdf_thumbnail::thumbnail_dir_test_lock();
+        let _dir = crate::pdf_thumbnail::thumbnail_dir_test_lock();
         let dir = tempfile::tempdir().expect("temp dir");
         let fake = dir.path().join("not-a-deck.pptx");
         std::fs::write(&fake, b"hello slides").expect("write");
@@ -142,7 +142,7 @@ mod tests {
         );
         let deck = tmp.path().join("deck.pptx");
         write_three_slides(&service, &deck).await;
-        let _dir = crate::services::pdf_thumbnail::thumbnail_dir_test_lock();
+        let _dir = crate::pdf_thumbnail::thumbnail_dir_test_lock();
 
         assert_eq!(slide_count(&deck).expect("slide count"), 3);
 
@@ -196,7 +196,7 @@ mod tests {
     /// Decks that were all black text on white (2026-11-29) were the reason.
     #[tokio::test]
     async fn a_themed_deck_renders_its_background_and_blocks() {
-        use crate::tools::pptx_tool::write::{TextStyleSpec, ThemeSpec};
+        use crate::pptx_tool::write::{TextStyleSpec, ThemeSpec};
         let tmp = tempfile::tempdir().expect("temp dir");
         let service = Arc::new(
             FileSystemService::new(tmp.path().to_str().expect("utf-8 temp dir"))
@@ -242,7 +242,7 @@ mod tests {
             )
             .await
             .expect("write the themed deck");
-        let _dir = crate::services::pdf_thumbnail::thumbnail_dir_test_lock();
+        let _dir = crate::pdf_thumbnail::thumbnail_dir_test_lock();
 
         let png = render_slide(&deck, 0, 1333).expect("render the slide");
         let image = image::open(&png).expect("decode the raster").to_rgb8();

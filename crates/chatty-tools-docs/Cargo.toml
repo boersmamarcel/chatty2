@@ -22,8 +22,37 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 tracing.workspace = true
 zip = { workspace = true, optional = true }
+pdfium-render = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+lopdf = { workspace = true, optional = true }
+rpptx = { workspace = true, optional = true }
+pptx_writer = { workspace = true, optional = true }
+dirs = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+parking_lot = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+
+[dev-dependencies]
+# tests/pdfium_build.rs compiles scripts/pdfium_build.rs (the build-script helper)
+# as a test target, so it needs the build script's own dependencies.
+reqwest = { version = "0.13.2", features = ["blocking", "rustls"] }
+flate2.workspace = true
+tar.workspace = true
+sha2.workspace = true
+
+[build-dependencies]
+# Pdfium library download
+reqwest = { version = "0.13.2", features = ["blocking", "rustls"] }
+flate2.workspace = true
+tar.workspace = true
+sha2.workspace = true
 
 [features]
 default = []
 # Zip archives for the agent (AGE-1785): `list_archive` and `extract_archive`.
 archive = ["dep:zip"]
+# PDF tools and the pdfium rasteriser (the build script downloads pdfium).
+pdf = ["dep:pdfium-render", "dep:image", "dep:lopdf", "dep:dirs", "dep:hex", "dep:parking_lot", "dep:sha2"]
+# Slide rasterisation renders the deck to a PDF and pages it with pdfium,
+# so "pptx" pulls in "pdf" rather than silently degrading without it.
+pptx = ["dep:rpptx", "dep:pptx_writer", "pdf"]

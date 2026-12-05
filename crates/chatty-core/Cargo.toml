@@ -71,10 +71,8 @@ hex.workspace = true
 azure_identity.workspace = true
 azure_core.workspace = true
 
-# PDF and image (optional — enable with "pdf" feature)
-pdfium-render = { workspace = true, optional = true }
+# Image decoding for the browser screencast (optional — "browser" feature)
 image = { workspace = true, optional = true }
-lopdf = { workspace = true, optional = true }
 
 # Excel (optional — enable with "excel" feature)
 calamine = { workspace = true, optional = true }
@@ -83,10 +81,6 @@ umya-spreadsheet = { workspace = true, optional = true }
 
 # DOCX (optional — enable with "docx" feature)
 docx-rs = { workspace = true, optional = true }
-
-# PPTX (optional — enable with "pptx" feature)
-rpptx = { workspace = true, optional = true }
-pptx_writer = { workspace = true, optional = true }
 
 # DuckDB (optional — enable with "duckdb" feature)
 duckdb = { workspace = true, optional = true }
@@ -157,18 +151,8 @@ chatty-wasm-runtime = { path = "../chatty-wasm-runtime", features = ["test-suppo
 wiremock = "0.6"
 # team_install tests sign spec and module chains under a test root.
 ed25519-dalek.workspace = true
-# tests/pdfium_build.rs compiles scripts/pdfium_build.rs (the build-script helper)
-# as a test target, so it needs the build script's own dependencies.
+# data_query_tool tests fetch from a local server with the blocking client.
 reqwest = { version = "0.13.2", features = ["blocking", "rustls"] }
-flate2.workspace = true
-tar.workspace = true
-
-[build-dependencies]
-# Pdfium library download
-reqwest = { version = "0.13.2", features = ["blocking", "rustls"] }
-flate2.workspace = true
-tar.workspace = true
-sha2.workspace = true
 
 [features]
 default = ["mcp", "memory", "all-tools"]
@@ -189,10 +173,10 @@ gpui-globals = ["dep:gpui"]
 # Optional tool/service feature groups
 excel = ["dep:calamine", "dep:rust_xlsxwriter", "dep:umya-spreadsheet"]
 docx = ["dep:docx-rs"]
-pdf = ["dep:pdfium-render", "dep:image", "dep:lopdf"]
+pdf = ["chatty-tools-docs/pdf"]
 # Slide rasterisation renders the deck to a PDF and pages it with pdfium,
 # so "pptx" pulls in "pdf" rather than silently degrading without it.
-pptx = ["dep:rpptx", "dep:pptx_writer", "pdf"]
+pptx = ["chatty-tools-docs/pptx", "pdf"]
 math-render = ["dep:typst", "dep:typst-svg", "dep:typst-pdf", "dep:typst-layout", "dep:mitex", "dep:typst-assets"]
 mermaid = ["dep:mermaid-rs-renderer", "dep:resvg", "dep:usvg"]
 duckdb = ["dep:duckdb"]

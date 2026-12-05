@@ -115,14 +115,10 @@ pub mod mcp_tool_adapter;
 pub mod passages;
 mod path_utils;
 #[cfg(feature = "pdf")]
-pub mod pdf_extract_text_tool;
-#[cfg(feature = "pdf")]
-pub mod pdf_info_tool;
-#[cfg(feature = "pdf")]
-pub mod pdf_to_image_tool;
+pub use chatty_tools_docs::{pdf_extract_text_tool, pdf_info_tool, pdf_to_image_tool};
 pub mod plugin_tool;
 #[cfg(feature = "pptx")]
-pub mod pptx_tool;
+pub use chatty_tools_docs::pptx_tool;
 pub mod publish_module_tool;
 pub mod read_skill_tool;
 pub mod remember_tool;

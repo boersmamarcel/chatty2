@@ -72,12 +72,10 @@ pub mod message_helpers;
 pub(crate) use chatty_guard::no_follow_write;
 pub use chatty_guard::path_validator;
 #[cfg(feature = "pdf")]
-pub mod pdf_thumbnail;
-#[cfg(feature = "pdf")]
-pub mod pdfium_utils;
+pub use chatty_tools_docs::{pdf_thumbnail, pdfium_utils};
 pub mod plugin_llm;
 #[cfg(feature = "pptx")]
-pub mod pptx_render;
+pub use chatty_tools_docs::pptx_render;
 pub mod project_instructions;
 /// The folders the desktop composer's Project chip offers, with their git
 /// branch (AGE-2359).

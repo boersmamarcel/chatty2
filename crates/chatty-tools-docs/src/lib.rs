@@ -4,3 +4,18 @@
 
 #[cfg(feature = "archive")]
 pub mod archive_tool;
+
+#[cfg(feature = "pdf")]
+pub mod pdf_extract_text_tool;
+#[cfg(feature = "pdf")]
+pub mod pdf_info_tool;
+#[cfg(feature = "pdf")]
+pub mod pdf_thumbnail;
+#[cfg(feature = "pdf")]
+pub mod pdf_to_image_tool;
+#[cfg(feature = "pdf")]
+pub mod pdfium_utils;
+#[cfg(feature = "pptx")]
+pub mod pptx_render;
+#[cfg(feature = "pptx")]
+pub mod pptx_tool;

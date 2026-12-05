@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::warn;
 
-use crate::services::filesystem_service::FileSystemService;
-use crate::services::pdfium_utils::create_pdfium;
-use crate::tools::ToolError;
-use crate::tools::add_attachment_tool::PendingArtifacts;
+use crate::pdfium_utils::create_pdfium;
+use chatty_guard::filesystem_service::FileSystemService;
+use chatty_tool_api::PendingArtifacts;
+use chatty_tool_api::tool_error::ToolError;
 
 #[derive(Deserialize, Serialize)]
 pub struct PdfToImageArgs {
@@ -110,7 +110,7 @@ impl Tool for PdfToImageTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -132,17 +132,15 @@ impl Tool for PdfToImageTool {
             #[cfg(feature = "pptx")]
             "pptx" => {
                 let deck = canonical.clone();
-                tokio::task::spawn_blocking(move || {
-                    crate::services::pptx_render::deck_to_pdf(&deck)
-                })
-                .await
-                .map_err(|e| ToolError::OperationFailed(format!("Task join error: {e}")))?
-                .map_err(|e| {
-                    ToolError::OperationFailed(format!(
-                        "Could not render the deck '{}': {e}",
-                        args.path
-                    ))
-                })?
+                tokio::task::spawn_blocking(move || crate::pptx_render::deck_to_pdf(&deck))
+                    .await
+                    .map_err(|e| ToolError::OperationFailed(format!("Task join error: {e}")))?
+                    .map_err(|e| {
+                        ToolError::OperationFailed(format!(
+                            "Could not render the deck '{}': {e}",
+                            args.path
+                        ))
+                    })?
             }
             _ => {
                 return Err(ToolError::OperationFailed(format!(
@@ -167,7 +165,7 @@ impl Tool for PdfToImageTool {
             })?;
             self.service.resolve_path(dir).await?
         } else {
-            crate::services::pdf_thumbnail::get_thumbnail_dir().map_err(|e| {
+            crate::pdf_thumbnail::get_thumbnail_dir().map_err(|e| {
                 ToolError::OperationFailed(format!("Failed to create temp directory: {}", e))
             })?
         };
@@ -542,7 +540,7 @@ startxref
     /// (clippy's `await_holding_lock`).
     #[test]
     fn test_no_output_dir_renders_into_the_session_thumbnail_dir() {
-        let _dir = crate::services::pdf_thumbnail::thumbnail_dir_test_lock();
+        let _dir = crate::pdf_thumbnail::thumbnail_dir_test_lock();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -565,7 +563,7 @@ startxref
             let _ = fs::remove_file(&pdf_path);
 
             let output = result.expect("renders into the session directory");
-            let session_dir = crate::services::pdf_thumbnail::get_thumbnail_dir().unwrap();
+            let session_dir = crate::pdf_thumbnail::get_thumbnail_dir().unwrap();
             let image = PathBuf::from(&output.images[0]);
             assert!(
                 image.starts_with(&session_dir),
@@ -580,7 +578,7 @@ startxref
 
     #[test]
     fn test_all_pages_out_of_range_errors() {
-        let _dir = crate::services::pdf_thumbnail::thumbnail_dir_test_lock();
+        let _dir = crate::pdf_thumbnail::thumbnail_dir_test_lock();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
