@@ -119,6 +119,7 @@ memvid-core = { workspace = true, optional = true }
 chatty-fabric = { path = "../chatty-fabric" }
 # The network and file guards (AGE-2571), re-exported under services::.
 chatty-guard = { path = "../chatty-guard" }
+chatty-tool-api = { path = "../chatty-tool-api" }
 
 # Hive registry client
 hive-client = { path = "../hive-client" }

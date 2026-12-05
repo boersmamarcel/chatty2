@@ -1,22 +1,14 @@
 use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::oneshot;
-use tracing::{debug, warn};
 
-use crate::models::execution_approval_store::{
-    ApprovalDetail, ApprovalNotification, ApprovalResolution,
-};
-use crate::models::write_approval_store::{
-    PendingWriteApprovals, WriteApprovalDecision, WriteApprovalRequest, WriteOperation,
-};
+use crate::models::write_approval_store::{PendingWriteApprovals, WriteOperation};
 use crate::services::filesystem_service::FileSystemService;
 use crate::settings::models::execution_settings::ApprovalMode;
 use crate::tools::ToolError;
-
-/// Maximum wait time for user approval (5 minutes)
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+pub use chatty_tool_api::write_approval_store::{
+    request_relayed_write_approval, request_write_approval,
+};
 
 /// Maximum characters to show in content preview
 const PREVIEW_MAX_CHARS: usize = 200;
@@ -26,129 +18,6 @@ fn preview(s: &str, max_chars: usize) -> String {
     match s.char_indices().nth(max_chars) {
         None => s.to_string(),
         Some((byte_ix, _)) => format!("{}...", &s[..byte_ix]),
-    }
-}
-
-/// Request user approval for a write operation.
-/// Posts a request to the shared pending approvals store, then waits for the UI to resolve it.
-/// If `approval_mode` is `AutoApproveAll` or `AutoApproveSandboxed`, approves immediately
-/// without user interaction. `AlwaysAsk` prompts for each write.
-///
-/// The mode is the agent's own (`ExecutionSettingsModel::approval_mode` from
-/// its `AgentBuildContext`), never a process-wide setting, so two agents in
-/// one process can run under different policies (AGE-193).
-pub async fn request_write_approval(
-    pending: &PendingWriteApprovals,
-    approval_mode: &ApprovalMode,
-    operation: WriteOperation,
-) -> Result<bool, anyhow::Error> {
-    if matches!(
-        approval_mode,
-        ApprovalMode::AutoApproveAll | ApprovalMode::AutoApproveSandboxed
-    ) {
-        return Ok(true);
-    }
-    ask_write(pending, operation).await
-}
-
-/// Re-raise a write a delegated agent asked for on this agent's own store
-/// (AGE-646), always asking: the worker below would not have asked if its
-/// mode — the root's, mirrored down — let it through. Dropping the future
-/// withdraws the request, as [`request_relayed_execution_approval`] does.
-///
-/// [`request_relayed_execution_approval`]: crate::models::execution_approval_store::request_relayed_execution_approval
-pub async fn request_relayed_write_approval(
-    pending: &PendingWriteApprovals,
-    detail: ApprovalDetail,
-) -> Result<bool, anyhow::Error> {
-    ask_write(pending, WriteOperation::Relayed(detail)).await
-}
-
-async fn ask_write(
-    pending: &PendingWriteApprovals,
-    operation: WriteOperation,
-) -> Result<bool, anyhow::Error> {
-    let id = uuid::Uuid::new_v4().to_string();
-    let (tx, rx) = oneshot::channel();
-
-    // Get description before moving operation into request
-    let description = operation.description();
-    let detail = operation.detail();
-
-    let request = WriteApprovalRequest {
-        id: id.clone(),
-        operation,
-        responder: tx,
-    };
-
-    // Insert the pending request and notify through the store's own
-    // per-turn notifier so the UI can show an approval bar (AGE-246 / D7).
-    {
-        let mut state = pending.lock();
-        state.requests.insert(id.clone(), request);
-        match &state.notifier {
-            Some(tx) => {
-                if let Err(e) = tx.send(ApprovalNotification {
-                    id: id.clone(),
-                    command: description,
-                    is_sandboxed: false,
-                    detail,
-                }) {
-                    warn!(approval_id = %id, error = ?e, "Failed to send write approval notification");
-                }
-            }
-            None => {
-                warn!(approval_id = %id, "Write approval notifier not set - notification not sent!");
-            }
-        }
-    }
-
-    debug!(approval_id = %id, "Waiting for write approval");
-
-    // A request nobody answered — timed out, or the waiting turn was
-    // cancelled — leaves the store and retires its card.
-    let _withdraw = WithdrawWrite { pending, id: &id };
-    match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
-        Ok(Ok(WriteApprovalDecision::Approved)) => {
-            debug!(approval_id = %id, "Write approved");
-            Ok(true)
-        }
-        Ok(Ok(WriteApprovalDecision::Denied)) => {
-            debug!(approval_id = %id, "Write denied");
-            Ok(false)
-        }
-        Ok(Err(_)) => {
-            warn!(approval_id = %id, "Approval channel closed");
-            Ok(false)
-        }
-        Err(_) => {
-            warn!(approval_id = %id, "Write approval timed out");
-            Err(anyhow::anyhow!(
-                "Write approval timed out after {} seconds",
-                APPROVAL_TIMEOUT.as_secs()
-            ))
-        }
-    }
-}
-
-/// Takes an unanswered write request back out of the store and announces it
-/// over, so no card outlives the request.
-struct WithdrawWrite<'a> {
-    pending: &'a PendingWriteApprovals,
-    id: &'a str,
-}
-
-impl Drop for WithdrawWrite<'_> {
-    fn drop(&mut self) {
-        let mut state = self.pending.lock();
-        if state.requests.remove(self.id).is_some()
-            && let Some(tx) = &state.resolution_notifier
-        {
-            let _ = tx.send(ApprovalResolution {
-                id: self.id.to_string(),
-                approved: false,
-            });
-        }
     }
 }
 

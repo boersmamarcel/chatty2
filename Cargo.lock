@@ -1857,6 +1857,7 @@ dependencies = [
  "chatty-module-registry",
  "chatty-secrets",
  "chatty-terminal",
+ "chatty-tool-api",
  "chatty-wasm-runtime",
  "chromiumoxide",
  "chrono",
@@ -2102,6 +2103,25 @@ dependencies = [
  "nix 0.31.3",
  "polling",
  "tracing",
+]
+
+[[package]]
+name = "chatty-tool-api"
+version = "0.9.30"
+dependencies = [
+ "anyhow",
+ "chatty-fabric",
+ "chatty-guard",
+ "parking_lot",
+ "rig-agent",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
