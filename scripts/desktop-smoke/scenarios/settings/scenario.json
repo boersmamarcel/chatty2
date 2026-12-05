@@ -1,0 +1,6 @@
+{
+ "model": "llama3.2:latest",
+ "delay_ms": 2,
+ "title": "Smoke: settings",
+ "turns": [{"replies": [{"text": "SMOKE-DONE-SETTINGS"}]}]
+}

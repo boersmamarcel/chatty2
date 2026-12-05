@@ -1,0 +1,14 @@
+{
+ "model": "llama3.2:latest",
+ "delay_ms": 2,
+ "title": "Smoke: an approval",
+ "turns": [
+  {
+   "match": "marker",
+   "replies": [
+    {"tool_calls": [{"name": "shell_execute", "arguments": {"command": "echo SMOKE-APPROVED-5521 > approved.txt"}}]},
+    {"text": "The marker file is written. SMOKE-DONE-APPROVAL"}
+   ]
+  }
+ ]
+}

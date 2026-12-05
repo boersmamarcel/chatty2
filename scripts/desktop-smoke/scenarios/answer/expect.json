@@ -1,0 +1,5 @@
+{
+ "turns": 1,
+ "tools_offered": ["read_file", "list_directory", "write_file", "fetch"],
+ "stored": ["SMOKE-ANSWER-7311", "What is the capital of the Netherlands?"]
+}

@@ -1,0 +1,6 @@
+{
+ "turns": 2,
+ "tools_offered": ["invoke_agent", "list_agents"],
+ "tool_results": ["SMOKE-CHILD-RESULT-6610"],
+ "stored": ["SMOKE-DONE-DELEGATE"]
+}

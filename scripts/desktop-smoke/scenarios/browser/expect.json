@@ -1,0 +1,6 @@
+{
+ "turns": 1,
+ "tools_offered": ["browser_navigate", "browser_snapshot", "browser_click", "browser_type"],
+ "tool_results": ["Harbour Bakery opens at seven", "SMOKE-PAGE-9034"],
+ "stored": ["SMOKE-DONE-BROWSER"]
+}

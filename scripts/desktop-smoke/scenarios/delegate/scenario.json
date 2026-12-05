@@ -1,0 +1,18 @@
+{
+ "model": "llama3.2:latest",
+ "delay_ms": 2,
+ "title": "Smoke: a worker",
+ "turns": [
+  {
+   "match": "SMOKE-CHILD-TASK",
+   "replies": [{"text": "The worker reports: SMOKE-CHILD-RESULT-6610"}]
+  },
+  {
+   "match": "worker",
+   "replies": [
+    {"tool_calls": [{"name": "invoke_agent", "arguments": {"agent": "local-agent", "prompt": "SMOKE-CHILD-TASK: report back."}}]},
+    {"text": "The worker finished. SMOKE-DONE-DELEGATE"}
+   ]
+  }
+ ]
+}

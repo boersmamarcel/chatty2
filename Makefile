@@ -16,7 +16,7 @@
         test-benford lint-module-sdk test-billing-sdk example-plugin-benford \
         run-gpui run-tui ci clean docs-gen docs-sync docs docs-serve docs-check-links \
         docs-check-nav docs-check-frontmatter docs-check-leakage \
-        docs-check-reference docs-check animations
+        docs-check-reference docs-check animations desktop-smoke
 
 help:
 	@echo "Common targets:"
@@ -51,6 +51,7 @@ help:
 	@echo "  make docs-check-reference  Reference tables match tool_registry.rs and friends"
 	@echo "  make docs-check    All of the docs checks above"
 	@echo "  make animations    Re-record the README/docs GIFs (scripts/animations/README.md)"
+	@echo "  make desktop-smoke Start the desktop app and run scripted turns in it (scripts/desktop-smoke/README.md)"
 	@echo "  make ci            Everything CI runs, in order"
 
 setup:
@@ -193,6 +194,11 @@ docs-check: docs-check-links docs-check-nav docs-check-frontmatter docs-check-le
 
 animations:
 	bash scripts/animations/record.sh --all
+
+# The real desktop app in a virtual display, a scripted model, checks on what
+# it did. Needs a built app: cargo build -p chatty-gpui -p chatty-tui.
+desktop-smoke:
+	bash scripts/desktop-smoke.sh
 
 docs-check-nav:
 	bash scripts/check-docs-nav-drift.sh

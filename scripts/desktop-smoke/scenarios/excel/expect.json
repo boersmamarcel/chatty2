@@ -1,0 +1,7 @@
+{
+ "turns": 1,
+ "tools_offered": ["read_excel", "write_excel", "edit_excel"],
+ "tool_results": ["4182", "South"],
+ "files": [{"path": "totals.xlsx"}],
+ "stored": ["SMOKE-DONE-EXCEL"]
+}

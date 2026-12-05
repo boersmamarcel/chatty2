@@ -1,0 +1,15 @@
+{
+ "model": "llama3.2:latest",
+ "delay_ms": 2,
+ "title": "Smoke: a spreadsheet",
+ "turns": [
+  {
+   "match": "spreadsheet",
+   "replies": [
+    {"tool_calls": [{"name": "write_excel", "arguments": {"path": "totals.xlsx", "sheets": [{"name": "Totals", "data": [["region", "revenue"], ["North", 4182], ["South", 2977]]}]}}]},
+    {"tool_calls": [{"name": "read_excel", "arguments": {"path": "totals.xlsx"}}]},
+    {"text": "The workbook holds two regions. SMOKE-DONE-EXCEL"}
+   ]
+  }
+ ]
+}
