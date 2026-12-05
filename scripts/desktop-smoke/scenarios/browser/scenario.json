@@ -1,0 +1,15 @@
+{
+ "model": "llama3.2:latest",
+ "delay_ms": 2,
+ "title": "Smoke: the browser",
+ "turns": [
+  {
+   "match": "page",
+   "replies": [
+    {"tool_calls": [{"name": "browser_navigate", "arguments": {"url": "file://@WORKSPACE@/page.html"}}]},
+    {"tool_calls": [{"name": "browser_snapshot", "arguments": {}}]},
+    {"text": "The page says the bakery opens at seven. SMOKE-DONE-BROWSER"}
+   ]
+  }
+ ]
+}

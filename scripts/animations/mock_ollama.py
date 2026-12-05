@@ -23,13 +23,20 @@ key, GPU or network. Replies come from a scenario JSON file:
 Within a turn, reply N is used after N tool results have come back since the
 last user message, so a turn can chain tool calls before its final text.
 
-Usage: mock_ollama.py --port 11435 --scenario scenario.json
+Usage: mock_ollama.py --port 11435 --scenario scenario.json [--requests-dir DIR]
+
+With --requests-dir every /api/chat request body is written there as
+chat-0001.json, chat-0002.json, ... (title requests included), so a test can
+check what the app really sent: which tools it offered and what a tool
+returned (scripts/desktop-smoke.sh).
 """
 
 import argparse
 import json
 import re
+import os
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,6 +52,9 @@ def log(msg):
 
 class Handler(BaseHTTPRequestHandler):
     scenario = {}
+    requests_dir = None
+    request_count = 0
+    count_lock = threading.Lock()
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # quieter than the default access log
@@ -106,9 +116,19 @@ class Handler(BaseHTTPRequestHandler):
                 }
             )
         elif self.path.startswith("/api/chat"):
+            self._keep(body)
             self._chat(body)
         else:
             self._json({"error": f"unsupported path {self.path}"}, 404)
+
+    def _keep(self, body):
+        if not self.requests_dir:
+            return
+        with Handler.count_lock:
+            Handler.request_count += 1
+            n = Handler.request_count
+        with open(os.path.join(self.requests_dir, f"chat-{n:04d}.json"), "w") as fh:
+            json.dump(body, fh)
 
     def _model_entry(self):
         return {
@@ -247,9 +267,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=11435)
     ap.add_argument("--scenario", required=True, help="scenario JSON file")
+    ap.add_argument("--requests-dir", help="write every chat request body here")
+    ap.add_argument("--workspace", help="replaces @WORKSPACE@ anywhere in the scenario")
     args = ap.parse_args()
+    if args.requests_dir:
+        os.makedirs(args.requests_dir, exist_ok=True)
+        Handler.requests_dir = args.requests_dir
     with open(args.scenario) as fh:
-        Handler.scenario = json.load(fh)
+        text = fh.read()
+    if args.workspace:
+        # A tool argument can then name a file by its real path (a file:// URL).
+        text = text.replace("@WORKSPACE@", args.workspace)
+    Handler.scenario = json.loads(text)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     log(f"serving {args.scenario} on http://127.0.0.1:{args.port}")
     try:

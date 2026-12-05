@@ -1,0 +1,7 @@
+{
+ "turns": 1,
+ "tools_offered": ["compile_typst", "pdf_extract_text", "pdf_info", "pdf_to_image"],
+ "tool_results": ["SMOKE-PDF-4821"],
+ "files": [{"path": "out/note.pdf", "contains": ["^%PDF-"]}],
+ "stored": ["SMOKE-DONE-PDF"]
+}

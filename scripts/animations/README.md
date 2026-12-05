@@ -105,3 +105,14 @@ work. Prefer flows that open a panel by clicking a card or that auto-open
 feature GIFs, which `make docs-sync` copies into the book (see the list in
 `scripts/docs-sync.sh`). Keep new docs GIFs under about 3 MB, or link to them
 instead of embedding.
+
+## The same driver, as a test
+
+`scripts/desktop-smoke.sh` runs scenarios of the same shape through this
+driver with `--no-video --scenarios scripts/desktop-smoke/scenarios`, and
+checks what the app did instead of recording it. See
+[`scripts/desktop-smoke/README.md`](../desktop-smoke/README.md). Three things
+here exist for it: `wait_request N` (block until the app has sent the model N
+chat requests), `mock_ollama.py --requests-dir` (keep every request body) and
+`@WORKSPACE@` in a `scenario.json` (the run's workspace path, for a `file://`
+URL in a tool argument).

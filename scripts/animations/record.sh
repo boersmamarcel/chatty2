@@ -19,6 +19,9 @@
 #                    (default: target/animations)
 #   --keep-mp4       also keep the lossless-ish MP4 next to the GIF
 #   --no-gif         stop after the MP4 (useful while tuning a scenario)
+#   --no-video       record nothing at all, only run the steps and keep the
+#                    last frame (scripts/desktop-smoke.sh)
+#   --scenarios DIR  take scenarios from DIR instead of scripts/animations/scenarios
 #
 # A scenario is a directory under scripts/animations/scenarios/<name>/ with:
 #   scenario.json   replies for mock_ollama.py (see that file's docstring)
@@ -43,7 +46,9 @@ OUT_DIR="$ROOT/assets/animations"
 WORK_DIR="$ROOT/target/animations"
 KEEP_MP4=0
 NO_GIF=0
+NO_VIDEO=0
 ALL=0
+SCENARIO_ROOT=""
 SCENARIOS=()
 
 while [[ $# -gt 0 ]]; do
@@ -53,6 +58,8 @@ while [[ $# -gt 0 ]]; do
     --work) WORK_DIR="$2"; shift 2 ;;
     --keep-mp4) KEEP_MP4=1; shift ;;
     --no-gif) NO_GIF=1; shift ;;
+    --no-video) NO_VIDEO=1; NO_GIF=1; shift ;;
+    --scenarios) SCENARIO_ROOT="$(cd "$2" && pwd)"; shift 2 ;;
     --all) ALL=1; shift ;;
     -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
@@ -60,12 +67,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ -n "$SCENARIO_ROOT" ]] || SCENARIO_ROOT="$HERE/scenarios"
 if [[ $ALL -eq 1 ]]; then
-  for d in "$HERE"/scenarios/*/; do SCENARIOS+=("$(basename "$d")"); done
+  for d in "$SCENARIO_ROOT"/*/; do SCENARIOS+=("$(basename "$d")"); done
 fi
 if [[ ${#SCENARIOS[@]} -eq 0 ]]; then
   echo "no scenario given; try --all or one of:" >&2
-  ls "$HERE/scenarios" >&2
+  ls "$SCENARIO_ROOT" >&2
   exit 2
 fi
 
@@ -145,13 +153,23 @@ wait_reply() {
   done
   sleep "${2:-1.5}"
 }
+# Block until the scripted model has been sent at least N chat requests (title
+# requests included): `wait_request 2 60` returns once the app has asked for
+# its first tool call and is waiting, e.g. for an approval.
+wait_request() {
+  local want="$1" deadline=$(( SECONDS + ${2:-60} ))
+  while (( $(ls "$RUN_DIR/requests" 2>/dev/null | wc -l) < want )); do
+    (( SECONDS > deadline )) && { echo "wait_request: timed out" >&2; return 1; }
+    sleep 0.25
+  done
+}
 collapse_sidebar() { press ctrl+b; sleep 0.6; }
 screenshot() { xwd -silent -id "$WIN" | convert xwd:- "$RUN_DIR/$1.png"; }
 # ─────────────────────────────────────────────────────────────────────────────
 
 record_one() {
   local name="$1"
-  local scen="$HERE/scenarios/$name"
+  local scen="$SCENARIO_ROOT/$name"
   [[ -f "$scen/scenario.json" && -f "$scen/steps.sh" ]] || { echo "not a scenario: $scen" >&2; return 1; }
 
   # Per-scenario knobs (physical window size, GPUI scale, GIF width, fps).
@@ -181,7 +199,8 @@ record_one() {
   [[ -f "$scen/setup.sh" ]] && ( set -e; source "$scen/setup.sh" )
 
   MOCK_LOG="$RUN_DIR/mock.log"
-  python3 "$HERE/mock_ollama.py" --port "$port" --scenario "$scen/scenario.json" 2> "$MOCK_LOG" &
+  python3 "$HERE/mock_ollama.py" --port "$port" --scenario "$scen/scenario.json" \
+    --requests-dir "$RUN_DIR/requests" --workspace "$RUN_DIR/workspace" 2> "$MOCK_LOG" &
   PIDS+=($!)
   # The update check would otherwise report "Update failed" in the footer on
   # an offline machine; park it on a proxy that never answers.
@@ -232,23 +251,30 @@ PY
   eval "$(xdotool getwindowgeometry --shell "$WIN")"
   WIN_X=$X; WIN_Y=$Y
 
-  local mp4="$RUN_DIR/$name.mp4"
-  ffmpeg -loglevel error -y -f x11grab -draw_mouse 0 -framerate 30 -video_size "${WIDTH}x${HEIGHT}" \
-    -i ":$display+$WIN_X,$WIN_Y" -c:v libx264 -preset ultrafast -qp 0 -pix_fmt yuv444p "$mp4" &
-  local ff_pid=$!
-  PIDS+=($ff_pid)
-  sleep 1
+  local mp4="$RUN_DIR/$name.mp4" ff_pid=""
+  if [[ $NO_VIDEO -eq 0 ]]; then
+    ffmpeg -loglevel error -y -f x11grab -draw_mouse 0 -framerate 30 -video_size "${WIDTH}x${HEIGHT}" \
+      -i ":$display+$WIN_X,$WIN_Y" -c:v libx264 -preset ultrafast -qp 0 -pix_fmt yuv444p "$mp4" &
+    ff_pid=$!
+    PIDS+=($ff_pid)
+    sleep 1
+  fi
 
-  echo "==> $name: recording on :$display (window ${WIDTH}x${HEIGHT} @ ${SCALE}x)"
+  echo "==> $name: running on :$display (window ${WIDTH}x${HEIGHT} @ ${SCALE}x)"
   local ok=0
   ( set -e; source "$scen/steps.sh" ) || ok=$?
   sleep 0.5
   xwd -silent -id "$WIN" | convert xwd:- "$RUN_DIR/final.png"
-  kill -INT "$ff_pid" 2>/dev/null || true
-  wait "$ff_pid" 2>/dev/null || true
+  if [[ -n "$ff_pid" ]]; then
+    kill -INT "$ff_pid" 2>/dev/null || true
+    wait "$ff_pid" 2>/dev/null || true
+  fi
+  # Whether the app survived its steps, for a caller that checks the run.
+  if kill -0 "$app_pid" 2>/dev/null; then echo yes > "$RUN_DIR/app.alive"; else echo no > "$RUN_DIR/app.alive"; fi
   kill "$app_pid" 2>/dev/null || true
   cleanup
   [[ $ok -eq 0 ]] || { echo "steps.sh failed ($ok); logs in $RUN_DIR" >&2; return "$ok"; }
+  [[ $NO_VIDEO -eq 0 ]] || return 0
 
   if [[ $NO_GIF -eq 1 ]]; then
     echo "    video: $mp4"

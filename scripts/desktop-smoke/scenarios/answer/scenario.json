@@ -1,0 +1,13 @@
+{
+ "model": "llama3.2:latest",
+ "delay_ms": 2,
+ "title": "Smoke: an answer",
+ "turns": [
+  {
+   "match": "capital",
+   "replies": [
+    {"text": "The capital of the Netherlands is Amsterdam. SMOKE-ANSWER-7311"}
+   ]
+  }
+ ]
+}

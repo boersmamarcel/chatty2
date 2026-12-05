@@ -1,0 +1,15 @@
+{
+ "model": "llama3.2:latest",
+ "delay_ms": 2,
+ "title": "Smoke: a PDF",
+ "turns": [
+  {
+   "match": "letter",
+   "replies": [
+    {"tool_calls": [{"name": "compile_typst", "arguments": {"content": "#set page(paper: \"a5\")\n= Delivery note\nReference SMOKE-PDF-4821, three boxes.\n", "output_path": "out/note.pdf"}}]},
+    {"tool_calls": [{"name": "pdf_extract_text", "arguments": {"path": "out/note.pdf"}}]},
+    {"text": "The note is typeset and its text reads back. SMOKE-DONE-PDF"}
+   ]
+  }
+ ]
+}
