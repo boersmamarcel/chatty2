@@ -2099,8 +2099,9 @@ mod memory_turns {
             assert!(turn(&mut session, "what colour is my bike?", None).await);
             assert_eq!(first_user_parts(&daemon), ["what colour is my bike?"]);
         }
-        assert!(!ExecutionSettingsModel::default().memory_auto_recall);
-        assert!(!ExecutionSettingsModel::default().memory_auto_extract);
+        // Both are part of memory (2026-12-05): on by default.
+        assert!(ExecutionSettingsModel::default().memory_auto_recall);
+        assert!(ExecutionSettingsModel::default().memory_auto_extract);
     }
 
     #[tokio::test]

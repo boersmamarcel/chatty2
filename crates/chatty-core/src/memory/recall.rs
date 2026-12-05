@@ -1,10 +1,8 @@
-//! Automatic recall (AGE-2535), opt-in.
+//! Automatic recall (AGE-2535).
 //!
 //! [`recall_block`] turns search hits into the text part that goes ahead of
 //! the user's message; [`recall_for`] runs it against a store and never fails
-//! the turn. Saved exchanges were removed by AGE-2547: the bench showed they
-//! made the model remember less; automatic extraction ([`super::extract`])
-//! replaces them.
+//! the turn.
 
 use super::{MemoryStore, ScoredMemory, SearchQuery};
 
@@ -31,15 +29,7 @@ fn cut(text: &str, max: usize) -> &str {
 pub fn recall_block(hits: &[ScoredMemory]) -> Option<String> {
     let mut left = RECALL_MAX_CHARS;
     let mut lines = Vec::new();
-    let is_exchange =
-        |h: &&ScoredMemory| h.entry.tags.get("kind").map(String::as_str) == Some("exchange");
-    let usable = hits.iter().filter(|h| !h.entry.provenance.tainted);
-    // Notes first, exchanges saved by older versions after; score order kept in each group.
-    let ordered = usable
-        .clone()
-        .filter(|h| !is_exchange(h))
-        .chain(usable.filter(is_exchange));
-    for hit in ordered {
+    for hit in hits.iter().filter(|h| !h.entry.provenance.tainted) {
         if left == 0 {
             break;
         }
@@ -185,18 +175,6 @@ mod tests {
              - (no date) blue bike\n\
              [End of recalled memory. If it does not answer the question, call search_memory before saying you do not know.]"
         );
-    }
-
-    #[test]
-    fn exchanges_come_after_notes_even_when_they_score_higher() {
-        let mut exchange = hit("exchange text", None, false, true);
-        exchange.entry.tags.insert("kind".into(), "exchange".into());
-        exchange.score = 9.0;
-        let note = hit("note text", None, false, true);
-        let block = recall_block(&[exchange, note]).unwrap();
-        let note_at = block.find("note text").unwrap();
-        let exchange_at = block.find("exchange text").unwrap();
-        assert!(note_at < exchange_at, "{block}");
     }
 
     #[test]
