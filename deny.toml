@@ -116,6 +116,11 @@ confidence-threshold = 0.8
 # license gate stays strict for everything else.
 
 [[licenses.clarify]]
+crate = "chatty-browser"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
 crate = "chatty-core"
 expression = "MIT"
 license-files = []
@@ -132,6 +137,11 @@ license-files = []
 
 [[licenses.clarify]]
 crate = "chatty-gpui"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "chatty-guard"
 expression = "MIT"
 license-files = []
 
@@ -156,12 +166,27 @@ expression = "MIT"
 license-files = []
 
 [[licenses.clarify]]
+crate = "chatty-secrets"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
 crate = "chatty-terminal"
 expression = "MIT"
 license-files = []
 
 [[licenses.clarify]]
+crate = "chatty-tool-api"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
 crate = "chatty-trace"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "chatty-tools-docs"
 expression = "MIT"
 license-files = []
 
