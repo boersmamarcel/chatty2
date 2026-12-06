@@ -9,17 +9,18 @@ use rig_core::completion::Message;
 use rig_core::completion::message::{AssistantContent, Text, UserContent};
 
 use crate::factories::AgentClient;
-use crate::factories::agent_factory::{AgentBuildContext, ollama_think};
+use crate::factories::agent_factory::AgentBuildContext;
+use crate::models::agent_task::AgentTaskSnapshot;
 use crate::models::history_compat;
 use crate::models::message_types::{SystemTrace, ToolSource, TraceItem};
+use crate::models::stream_error_kind::is_kept_failed_turn_note;
 use crate::models::token_usage::{ConversationTokenUsage, ModelRef, TokenPricing, TokenUsage};
+use crate::models::tool_round_trips::{enforce_tool_round_trips, is_tool_result_message};
 use crate::repositories::ConversationData;
-use crate::services::AgentTaskSnapshot;
 use crate::services::shell_service::ShellSession;
-use crate::services::{enforce_tool_round_trips, is_tool_result_message};
-use crate::settings::models::models_store::ModelConfig;
+use crate::settings::models::models_store::{ModelConfig, ollama_think};
 use crate::settings::models::providers_store::ProviderConfig;
-use crate::tools::PendingArtifacts;
+use chatty_tool_api::PendingArtifacts;
 
 /// User feedback signal for an individual assistant message
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -577,7 +578,7 @@ impl Conversation {
 
     /// [`finalize_turn`](Self::finalize_turn) for a turn a stall or a
     /// connection failure ended (AGE-1438; see
-    /// [`kept_failed_turn_note`](crate::services::kept_failed_turn_note)).
+    /// [`kept_failed_turn_note`](crate::models::stream_error_kind::kept_failed_turn_note)).
     /// Its round-trips are persisted as on any turn, and so is the user
     /// message of a turn that produced nothing, so a "continue" has the task
     /// and the work in context. A turn with no text of its own gets `note`
@@ -623,7 +624,7 @@ impl Conversation {
                 _ => None,
             })
             .collect();
-        crate::services::is_kept_failed_turn_note(&text).then_some(text)
+        is_kept_failed_turn_note(&text).then_some(text)
     }
 
     /// Keep rig's record of the turn in flight until the turn is finalized.

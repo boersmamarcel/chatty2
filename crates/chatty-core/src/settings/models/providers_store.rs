@@ -40,12 +40,11 @@ impl ProviderType {
     }
 
     /// How this provider reports cached prompt tokens relative to its input
-    /// count — see [`crate::services::llm_service::UsageSemantics`] doc for
+    /// count — see [`UsageSemantics`] doc for
     /// the two conventions. The match is exhaustive (no `_` arm) so adding a
     /// provider forces an explicit decision here rather than silently
     /// inheriting a default.
-    pub fn usage_semantics(&self) -> crate::services::llm_service::UsageSemantics {
-        use crate::services::llm_service::UsageSemantics;
+    pub fn usage_semantics(&self) -> UsageSemantics {
         match self {
             // OpenRouter's completion responses are OpenAI-compatible.
             ProviderType::OpenRouter => UsageSemantics::InputIncludesCache,
@@ -55,6 +54,23 @@ impl ProviderType {
             ProviderType::AzureOpenAI => UsageSemantics::InputIncludesCache,
         }
     }
+}
+
+/// How a provider reports cached prompt tokens relative to its input count.
+///
+/// Anthropic's native API reports `input_tokens` without cache reads and
+/// writes; OpenAI-compatible usage (OpenRouter, Azure, Ollama, …) reports
+/// `cached_tokens` as a subset of `prompt_tokens`. rig forwards each
+/// provider's convention unchanged, so chatty normalises once here to
+/// "input = uncached". Every provider chatty talks to today speaks the
+/// OpenAI-compatible shape; the other variant exists so a native Anthropic
+/// route can't silently double-count when one is added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageSemantics {
+    /// `input_tokens` already excludes cached tokens (Anthropic native).
+    InputExcludesCache,
+    /// `input_tokens` includes cached tokens (OpenAI-compatible).
+    InputIncludesCache,
 }
 
 /// The Ollama endpoint used when a provider names none — the same default
@@ -327,8 +343,8 @@ fn is_private_host(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::UsageSemantics;
     use super::*;
-    use crate::services::llm_service::UsageSemantics;
 
     fn ollama(base_url: Option<&str>) -> ProviderConfig {
         let config = ProviderConfig::new("Ollama".to_string(), ProviderType::Ollama);

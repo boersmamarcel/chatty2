@@ -7,7 +7,6 @@ use crate::models::clarification_store::ClarificationAnswer;
 use crate::models::execution_approval_store::ApprovalDecision;
 use crate::models::write_approval_store::WriteApprovalDecision;
 use crate::repositories::ConversationMetadata;
-use crate::services::hive_sync::TurnStatus;
 use crate::session::{
     AgentSession, AnswerOutcome, HostedFrame, HostedSession, InputAnswer, hosted::FrameSink,
 };
@@ -18,6 +17,23 @@ use super::conversation::{Conversation, ConversationSync};
 /// When the cache exceeds this limit, the least recently used conversations are evicted.
 /// They will be re-loaded from SQLite on demand if the user navigates back.
 const MAX_CACHED_CONVERSATIONS: usize = 10;
+
+/// Whether a conversation's turn is running, from the server's per-user
+/// registry of running turns (HX-8). Live state: shown, never persisted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStatus {
+    #[default]
+    Idle,
+    Running,
+    WaitingForYou,
+    /// The server restarted mid-turn and kept the turn's state (HX-20); the
+    /// user can resume it.
+    Interrupted,
+    /// A status this build does not know; shown as idle.
+    #[serde(other)]
+    Unknown,
+}
 
 /// What the sidebar shows beside a conversation that runs in the cloud
 /// (HX-10).
@@ -293,7 +309,7 @@ impl ConversationsStore {
     /// its hosted client when it has one.
     ///
     /// Handed out together because
-    /// [`turn_transport::begin_turn`](crate::session::transport::begin_turn)
+    /// `session::transport::begin_turn`
     /// needs both mutably and they live in different maps — a caller taking
     /// them one at a time would be borrowing the store twice.
     pub fn turn_targets(

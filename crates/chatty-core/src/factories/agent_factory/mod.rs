@@ -75,7 +75,7 @@ pub use empty_turn_retry::{
 pub(crate) use openai_responses::ensure_tools_reachable;
 #[cfg(test)]
 pub(crate) use provider_builder::openrouter_base_url;
-pub(crate) use provider_builder::{completion_model, ollama_think, request_params};
+pub(crate) use provider_builder::{completion_model, request_params};
 pub use request_recorder::RequestRecorder;
 pub use tool_loading::{ANSWER_GROUP, CORE_TOOLS, LoadToolsTool, PluginGroup, ToolLoader};
 pub use tool_profile::{PROFILE_UNION_SEPARATOR, ToolProfile, tool_profile, tool_profile_names};
