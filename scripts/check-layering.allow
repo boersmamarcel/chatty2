@@ -1,1 +1,3 @@
 # One entry per line: <path-or-glob>: <reason>. A file listed here may reference crate::services, tools, factories or session from models/ or settings/.
+crates/chatty-core/src/models/conversation.rs: follow-up. Conversation owns Arc<AgentClient>, a ShellSession and the InvokeAgentProgressSlot (all need a trait or a generic slot), and builds AgentBuildContext in its constructors.
+crates/chatty-core/src/models/conversations_store.rs: follow-up. The store holds session types (AgentSession, HostedSession, HostedFrame) and calls hive_sync::apply_to_rows/SyncAction (needs RemoteRow) and hive_files::cache_dir; moving them needs a trait or changes who owns the sync rows.

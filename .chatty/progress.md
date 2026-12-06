@@ -52,3 +52,19 @@ re-exported at `services::llm_service::UsageSemantics`; doc link reworded.
 Checks: cargo check -p chatty-core, cargo fmt, tests providers_store (20), llm_service (41), discovery (7) pass.
 Disk was full: deleted target/debug/incremental and stale test binaries (build output only).
 Remaining in check-layering.sh: 18 hits, all in models/conversation.rs (11) and models/conversations_store.rs (7): steps 3 and 5.
+
+## 2026-12-06: steps 3 and 5
+
+Moved down (old paths re-exported, serialized forms unchanged):
+- #3 `AgentTodo`/`AgentTodoStatus`/`AgentTaskSnapshot` -> models/agent_task.rs (re-exported from services::agent_task_controller).
+- #5 `is_tool_result_message`, `enforce_tool_round_trips` and the rest of the pure round-trip helpers -> models/tool_round_trips.rs (glob re-export from services::message_helpers). `exchange_count` stays in services: it needs `is_protocol_follow_up_text` (session::BREVITY_FOLLOW_UP).
+- #9 `StreamErrorKind`, `kept_failed_turn_note`, `is_kept_failed_turn_note` -> models/stream_error_kind.rs (re-exported from services::stream_processor).
+- #2 `ollama_think` -> settings/models/models_store.rs (provider_builder re-exports it, agent_factory mod no longer does; only the crate used it).
+- #6 `PendingArtifacts`: models now names `chatty_tool_api::PendingArtifacts` (what tools re-exports).
+- #12 `TurnStatus` -> models/conversations_store.rs (re-exported from hive_sync::wire; serde form kept).
+- #8, #14 doc links reworded to plain text.
+
+Allow-listed (check-layering.allow, whole file each, reason "follow-up"):
+- models/conversation.rs: #1 AgentClient, #2 AgentBuildContext, #4 ShellSession, #7/#10/#11 InvokeAgentProgressSlot (InvokeAgentProgress drags fabric/tool deps).
+- models/conversations_store.rs: #13 session types, #15-17 SyncAction/apply_to_rows (need RemoteRow), #18 hive_files::cache_dir.
+Checks: cargo check --all-targets, fmt, check-layering OK; tests conversation (51), message_helpers (13), hive_sync (50), agent_task (36), stream_processor (28), models_store (9), provider_builder (19) pass.

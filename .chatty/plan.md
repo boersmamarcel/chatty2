@@ -28,7 +28,7 @@ Marks: [ ] open, [~] in progress, [x] done (with commit).
 - [x] 1. Write `scripts/check-layering.sh` + `scripts/check-layering.allow`
       (`path-or-pattern: reason` per line) and scan. commit: see `git log` (this step's commit)
 - [x] 2. Add one line to `scripts/ci-checks.sh`. commit: see `git log` (steps 2+4 commit)
-- [ ] 3. Remove references in `models/` (move type down / function up / trait inversion, with re-exports).
+- [x] 3. Remove references in `models/` (move type down / function up / trait inversion, with re-exports).
 - [x] 4. Remove references in `settings/`. commit: see `git log` (steps 2+4 commit)
-- [ ] 5. Allow-list the remainder with reasons.
+- [x] 5. Allow-list the remainder with reasons.
 - [ ] 6. Final checks (fmt, test-count, lock-diff, `cargo test -p chatty-core --lib`, untouched paths).

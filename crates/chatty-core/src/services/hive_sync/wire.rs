@@ -43,22 +43,7 @@ pub const FULL_SYNC_CURSOR: &str = "0";
 /// Changes asked for per page. A shorter page is the last one.
 pub const PAGE_LIMIT: usize = 100;
 
-/// Whether a conversation's turn is running, from the server's per-user
-/// registry of running turns (HX-8). Live state: shown, never persisted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnStatus {
-    #[default]
-    Idle,
-    Running,
-    WaitingForYou,
-    /// The server restarted mid-turn and kept the turn's state (HX-20); the
-    /// user can resume it.
-    Interrupted,
-    /// A status this build does not know; shown as idle.
-    #[serde(other)]
-    Unknown,
-}
+pub use crate::models::conversations_store::TurnStatus;
 
 /// One page of `GET /api/conversations?since=…`.
 #[derive(Clone, Debug, Default)]

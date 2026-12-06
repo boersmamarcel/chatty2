@@ -573,19 +573,7 @@ pub(crate) fn thinking_off_params(
     Some(rig_core::json_utils::merge(base, switch))
 }
 
-/// Ollama's per-request `think` switch, from the model's `extra_params.think`
-/// (`"true"` / `"false"`). rig forwards it as the request's top-level `think`
-/// field. A thinking model such as qwen3 sometimes writes its tool call inside
-/// the thinking channel, which Ollama never surfaces as a tool call, so the
-/// turn ends with empty content; `think=false` on a leader or reviewer roster
-/// entry avoids that. Absent or unparsable: the request carries no `think`
-/// key and Ollama's model default applies.
-pub(crate) fn ollama_think(model_config: &ModelConfig) -> Option<bool> {
-    model_config
-        .extra_params
-        .get("think")
-        .and_then(|v| v.trim().parse::<bool>().ok())
-}
+pub(crate) use crate::settings::models::models_store::ollama_think;
 
 /// The OpenAI-compat request's reasoning-mode switch, from the same
 /// `extra_params.think` field `ollama_think` reads (AGE-455). vLLM and other

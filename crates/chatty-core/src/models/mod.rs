@@ -1,3 +1,4 @@
+pub mod agent_task;
 pub mod attachment_validation;
 pub mod clarification_store;
 pub mod conversation;
@@ -6,7 +7,9 @@ pub mod error_store;
 pub mod execution_approval_store;
 pub mod history_compat;
 pub mod message_types;
+pub mod stream_error_kind;
 pub mod token_usage;
+pub mod tool_round_trips;
 pub mod write_approval_store;
 
 pub use clarification_store::ClarificationStore;
