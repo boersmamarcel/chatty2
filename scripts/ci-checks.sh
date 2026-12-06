@@ -18,5 +18,7 @@ run() {
 
 run bash scripts/check-no-core-reexports.sh
 run bash scripts/check-http-client.sh
+run bash scripts/fix-lock-conflict-test.sh
+run bash scripts/check-move-deps-test.sh
 
 exit "$status"

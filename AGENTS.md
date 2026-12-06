@@ -275,6 +275,16 @@ one crate to another carries the label `move` and changes **nothing else**:
 - `chatty-core` re-exports each moved module at its old path, so no other crate
   changes in the same pull request.
 
+**Before a move issue is filed**, measure whether it is a pure move:
+`scripts/check-move-deps.sh <source-crate> <target-crate> <files to move>...`. It
+lists what the files import that the target would lack (`crate::` modules that
+stay behind, the source crate's own paths, third-party dependencies the target
+does not have) and ends with `measured: pure move` or `measured: needs <list>`.
+Paste that last line into the issue. A move that needs something is not filed
+until that something is decided; and a part an earlier NOT DONE already named as
+blocked is not filed again until its blocker is decided. It reads source text, so
+`cargo check -p <target>` in the move itself remains the proof.
+
 Five checks prove it. CI runs them when the pull request carries the label
 `move` **or its branch name contains `-move-`** (the queue names the branch of
 an issue titled "Move …" that way), in the jobs `move-checks` and
@@ -300,6 +310,17 @@ request that edits one is held for a person.
 (`prompt_surface_matches_lock`). When you add, remove, rename or reword a tool
 **on purpose**, run `scripts/prompt-surface.sh --update --all` and commit
 `prompt-surface.lock` with the change; that is not a `move` pull request.
+
+**A branch open across a "Bump version" merge** (a release runs about every two
+hours, a move pull request stays open longer) can conflict on `Cargo.lock`
+alone. Fix it on your own branch, then push normally:
+`scripts/fix-lock-conflict.sh [origin/main]`. It merges the base, keeps your
+`Cargo.lock`, changes only the version of the first-party packages to the new
+workspace version, checks `cargo metadata --locked --offline`, and commits the
+merge. If any other file conflicts, or the lock is still not valid (main changed
+dependencies too), it undoes the merge and exits 2 with a reason: stop and answer
+NOT DONE with that reason. Do not ask a person to merge `main` into your branch;
+once they do, you can no longer push to it.
 
 Record what a move gained with `scripts/measure-build.sh --label "<phase>"`
 (rows in `docs/research/crate-boundaries-measurements.md`).
