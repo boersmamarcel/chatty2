@@ -20,6 +20,7 @@ and seeded into the Extensions store at launch.
 | Google Drive | `https://drivemcp.googleapis.com/mcp/v1` | Streamable HTTP | <https://developers.google.com/drive> |
 | GitHub | `https://api.githubcopilot.com/mcp/` | Streamable HTTP | <https://github.com/github/github-mcp-server> |
 | Linear | `https://mcp.linear.app/mcp` | Streamable HTTP | <https://linear.app/docs/mcp> |
+| Homey | `https://mcp.athom.com` | Streamable HTTP | <https://homey.app/nl-nl/news/ontdek-de-homey-mcp-server/> |
 
 Every entry has `default_enabled: false` — users opt in explicitly from
 **Settings → Extensions → Installed**.
@@ -45,6 +46,7 @@ Every entry has `default_enabled: false` — users opt in explicitly from
 | Atlassian | OAuth — Atlassian Cloud sign-in is performed in the browser on first connect. |
 | GitHub | Required: paste a personal access token into the API key field (sent as a bearer token). GitHub does not support OAuth dynamic client registration, so browser sign-in fails without one. |
 | Linear | OAuth — sign in with your Linear workspace; or paste a Linear API key into the API key field. |
+| Homey | OAuth — sign in with your Homey account when prompted by the MCP server. |
 | Google Calendar / Gmail / Drive | OAuth — sign in with your Google account when prompted; grant the matching API scope. |
 
 ## Transport caveat
