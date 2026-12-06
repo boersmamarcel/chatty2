@@ -1729,6 +1729,10 @@ mod totals_and_pricing {
     /// A row from before the totals existed restores with both at 0.
     #[tokio::test]
     async fn a_pre_migration_row_restores_with_zero_totals() {
+        // Restoring builds an agent, which reads the repositories. Each test
+        // must set them up itself: under cargo-nextest every test runs in its
+        // own process, so no other test has done it first.
+        let _ = crate::init_repositories();
         let row: ConversationData = serde_json::from_value(serde_json::json!({
             "id": "old-1",
             "title": "Old",
