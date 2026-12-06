@@ -50,7 +50,7 @@ impl From<image::ImageError> for PdfThumbnailError {
 }
 
 /// Get or create the session temp directory for PDF thumbnails
-pub(crate) fn get_thumbnail_dir() -> Result<PathBuf, PdfThumbnailError> {
+pub fn get_thumbnail_dir() -> Result<PathBuf, PdfThumbnailError> {
     let mut dir = THUMBNAIL_DIR.lock();
 
     if let Some(ref path) = *dir {
@@ -134,7 +134,7 @@ fn bind_pdfium() -> Result<PdfiumHandle, PdfThumbnailError> {
     create_pdfium().map_err(|e| PdfThumbnailError::Pdfium(format!("Failed to bind pdfium: {}", e)))
 }
 
-pub(crate) fn path_hash(pdf_path: &Path) -> String {
+pub fn path_hash(pdf_path: &Path) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(pdf_path.to_string_lossy().as_bytes());

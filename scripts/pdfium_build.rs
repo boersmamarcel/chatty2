@@ -83,11 +83,17 @@ const PDFIUM_DOWNLOAD_MAX_ATTEMPTS: u32 = 3;
 const PDFIUM_DOWNLOAD_RETRY_BASE_DELAY_MS: u64 = 500;
 
 fn setup_pdfium() {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    setup_pdfium_in(std::path::Path::new(&manifest_dir));
+}
+
+/// Download pdfium into `<base>/libs/lib`. `chatty-tools-docs` passes the
+/// `chatty-core` directory so the library stays where packaging looks for it.
+fn setup_pdfium_in(base: &std::path::Path) {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
 
-    let libs_dir = std::path::PathBuf::from(&manifest_dir)
+    let libs_dir = base
         .join("libs")
         .join("lib");
     std::fs::create_dir_all(&libs_dir).ok();
@@ -185,7 +191,7 @@ fn setup_pdfium() {
 
     // Tell the binary where to find pdfium at runtime
     println!("cargo:rustc-env=PDFIUM_LIB_DIR={}", libs_dir.display());
-    println!("cargo:rerun-if-changed=libs/lib");
+    println!("cargo:rerun-if-changed={}", libs_dir.display());
 }
 
 /// Run `download` up to [`PDFIUM_DOWNLOAD_MAX_ATTEMPTS`] times, with a bounded
@@ -261,8 +267,8 @@ fn download_and_extract_pdfium(
 // NOTE ON TEST EXECUTION: this file is spliced into two `build.rs` files via
 // `include!`. Cargo compiles `build.rs` as a build-script binary, never as a
 // `#[cfg(test)]` target, so the tests below are run through
-//   cargo test -p chatty-core --test pdfium_build
-// `crates/chatty-core/tests/pdfium_build.rs`, which `include!`s this file too:
+//   cargo test -p chatty-tools-docs --test pdfium_build
+// `crates/chatty-tools-docs/tests/pdfium_build.rs`, which `include!`s this file too:
 #[cfg(test)]
 mod tests {
     use super::*;

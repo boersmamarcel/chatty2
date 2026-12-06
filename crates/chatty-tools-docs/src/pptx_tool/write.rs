@@ -17,10 +17,10 @@ use pptx_writer::units::{Emu, Inches, PlaceholderIndex, ShapeId};
 use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
 
-use crate::models::write_approval_store::{PendingWriteApprovals, WriteOperation};
-use crate::services::filesystem_service::FileSystemService;
-use crate::settings::models::execution_settings::ApprovalMode;
-use crate::tools::filesystem_write_tool::request_write_approval;
+use chatty_guard::filesystem_service::FileSystemService;
+use chatty_tool_api::execution_types::ApprovalMode;
+use chatty_tool_api::write_approval_store::request_write_approval;
+use chatty_tool_api::write_approval_store::{PendingWriteApprovals, WriteOperation};
 
 use super::PptxToolError;
 
@@ -213,7 +213,7 @@ impl Tool for WritePptxTool {
                          Example:\n\
                          {\"path\":\"deck.pptx\",\"slides\":[{\"title\":\"Quarterly Review\",\"shapes\":[{\"type\":\"bullet_list\",\"x\":0.8,\"y\":1.7,\"width\":8.0,\"height\":2.2,\"items\":[\"Revenue grew 18%\",\"Enterprise led expansion\"]},{\"type\":\"table\",\"x\":0.8,\"y\":4.3,\"width\":8.0,\"height\":1.2,\"rows\":[[\"Metric\",\"Value\"],[\"ARR\",\"$2.1M\"]]}]}]}"
                 .to_string()
-            + &crate::tools::path_utils::output_root_note(self.output_root.as_deref(), "path")
+            + &chatty_tool_api::path_utils::output_root_note(self.output_root.as_deref(), "path")
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -328,7 +328,7 @@ impl Tool for WritePptxTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -352,7 +352,7 @@ impl Tool for WritePptxTool {
         }
 
         let path =
-            crate::tools::path_utils::under_output_root(self.output_root.as_deref(), &args.path);
+            chatty_tool_api::path_utils::under_output_root(self.output_root.as_deref(), &args.path);
         let canonical = self.service.resolve_new_path(&path).await?;
 
         if let Some((mode, pending)) = &self.write_approval {
@@ -362,7 +362,7 @@ impl Tool for WritePptxTool {
                 WriteOperation::WriteFile {
                     path: canonical.display().to_string(),
                     // `symlink_metadata`: a link is not shown as its target (AGE-1113).
-                    is_overwrite: crate::services::no_follow_write::entry_exists(&canonical),
+                    is_overwrite: chatty_guard::no_follow_write::entry_exists(&canonical),
                     content_preview: format!("PowerPoint deck with {} slide(s)", args.slides.len()),
                 },
             )
@@ -380,7 +380,7 @@ impl Tool for WritePptxTool {
         let bytes_written = pptx_bytes.len();
 
         // Never through a symlink at the target (AGE-1113).
-        crate::services::no_follow_write::write_no_follow(&canonical, &pptx_bytes)
+        chatty_guard::no_follow_write::write_no_follow(&canonical, &pptx_bytes)
             .map_err(|e| anyhow::anyhow!("Failed to write '{}': {e}", canonical.display()))?;
 
         Ok(WritePptxOutput {
