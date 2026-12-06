@@ -71,9 +71,6 @@ hex.workspace = true
 azure_identity.workspace = true
 azure_core.workspace = true
 
-# Image decoding for the browser screencast (optional — "browser" feature)
-image = { workspace = true, optional = true }
-
 # Excel (optional — enable with "excel" feature); the tools live in chatty-tools-docs,
 # core keeps these two for `profile_data`
 calamine = { workspace = true, optional = true }
@@ -83,10 +80,8 @@ rust_xlsxwriter = { workspace = true, optional = true }
 # DuckDB (optional — enable with "duckdb" feature)
 duckdb = { workspace = true, optional = true }
 
-# Browser control (optional — enable with "browser" feature)
+# Zip archives (optional — "archive" feature); the browser deps moved to chatty-browser
 zip = { workspace = true, optional = true }
-chromiumoxide = { workspace = true, optional = true }
-which = { workspace = true, optional = true }
 
 # Math rendering (optional — enable with "math-render" feature)
 typst = { workspace = true, optional = true }
@@ -110,6 +105,7 @@ memvid-core = { workspace = true, optional = true }
 # The broker's pure state and the `Transport` seam (ADR-0020, AGE-633).
 chatty-fabric = { path = "../chatty-fabric" }
 # The network and file guards (AGE-2571), re-exported under services::.
+chatty-browser = { path = "../chatty-browser", default-features = false }
 chatty-guard = { path = "../chatty-guard" }
 chatty-tool-api = { path = "../chatty-tool-api" }
 # The document and data tools (AGE-2602), re-exported under tools::.
@@ -178,10 +174,9 @@ pptx = ["chatty-tools-docs/pptx", "pdf"]
 math-render = ["chatty-tools-docs/math-render", "dep:typst", "dep:typst-svg", "dep:typst-pdf", "dep:typst-layout", "dep:mitex", "dep:typst-assets"]
 mermaid = ["dep:mermaid-rs-renderer", "dep:resvg", "dep:usvg"]
 duckdb = ["chatty-tools-docs/duckdb", "dep:duckdb"]
-# Built-in browser control (AGE-142). Pulls chromiumoxide for CDP, zip for
-# unpacking the provisioned Chrome for Testing build, and image to decode
-# Page.startScreencast JPEG frames for the artifact viewport (AGE-155).
-browser = ["dep:chromiumoxide", "dep:which", "dep:zip", "dep:image"]
+# Built-in browser control (AGE-142). The code and its heavy dependencies live
+# in chatty-browser; this forwards its `browser` feature.
+browser = ["chatty-browser/browser"]
 # Zip archives for the agent (AGE-1785): `list_archive` and `extract_archive`,
 # read-only towards anything that exists, so a worker with no shell can open a
 # `.zip` attachment and read its members with the document tools.

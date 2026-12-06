@@ -147,7 +147,7 @@ fn check_open(
             if is_loopback_host(host) {
                 return Ok(());
             }
-            crate::services::ssrf_guard::check_public_host_with_bypass(
+            chatty_guard::ssrf_guard::check_public_host_with_bypass(
                 url,
                 allow_private_network_access,
             )

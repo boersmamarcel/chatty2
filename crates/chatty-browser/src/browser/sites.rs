@@ -4,7 +4,8 @@
 //! replace them later, and so they are tested without a browser. When a rule
 //! cannot tell, the answer is "risky".
 
-use crate::settings::models::execution_settings::{ActOnSite, SavedSession, SiteMode};
+use crate::SavedSession;
+use chatty_tool_api::execution_types::{ActOnSite, SiteMode};
 
 /// Word stems that make a control or a request path risky. A token is risky
 /// when it *starts with* one of these (`deleted`, `payment`, `users`).

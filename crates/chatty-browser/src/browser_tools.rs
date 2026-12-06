@@ -32,16 +32,16 @@ use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::models::execution_approval_store::{PendingApprovals, request_execution_approval};
-use crate::settings::models::execution_settings::ApprovalMode;
-use crate::tools::add_attachment_tool::PendingArtifacts;
+use chatty_tool_api::PendingArtifacts;
+use chatty_tool_api::execution_approval_store::{PendingApprovals, request_execution_approval};
+use chatty_tool_api::execution_types::ApprovalMode;
 
-use crate::services::browser::gate::RiskyApproval;
-use crate::services::browser::session::{DEFAULT_TIMEOUT_SECS, with_deadline};
-use crate::services::browser::sites;
-use crate::services::browser::snapshot::{AxNode, flatten_ax_tree};
-use crate::services::browser::{BrowserError, BrowserManager, MAX_TEXT_LEN, NavigationPolicy};
-use crate::tools::ToolError;
+use crate::browser::gate::RiskyApproval;
+use crate::browser::session::{DEFAULT_TIMEOUT_SECS, with_deadline};
+use crate::browser::sites;
+use crate::browser::snapshot::{AxNode, flatten_ax_tree};
+use crate::browser::{BrowserError, BrowserManager, MAX_TEXT_LEN, NavigationPolicy};
+use chatty_tool_api::tool_error::ToolError;
 
 /// Bundle of the nine browser tools, so the agent factory moves one value.
 pub type BrowserTools = (
@@ -184,7 +184,7 @@ impl Tool for BrowserNavigateTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -249,7 +249,7 @@ impl Tool for BrowserSnapshotTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -346,7 +346,7 @@ impl Tool for BrowserScreenshotTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -454,7 +454,7 @@ impl Tool for BrowserConsoleTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -528,7 +528,7 @@ impl Tool for BrowserNetworkTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -540,7 +540,7 @@ impl Tool for BrowserNetworkTool {
         let session = self.manager.session().await?;
         let (entries, dropped) = session.events()?.drain_network();
 
-        let describe = |e: &crate::services::browser::NetworkEntry| match (&e.error, e.status) {
+        let describe = |e: &crate::browser::NetworkEntry| match (&e.error, e.status) {
             (Some(err), _) => format!("FAILED {} — {}", e.url, err),
             (None, Some(status)) => format!("{} {}", status, e.url),
             (None, None) => e.url.clone(),
@@ -619,7 +619,7 @@ impl Tool for BrowserResizeTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -768,7 +768,7 @@ fn type_approval_label(role: &str, name: &str, text: &str, url: &str) -> String 
 }
 
 /// `role "name"`, or just the role for an unnamed element.
-fn describe(node: &crate::services::browser::SnapshotNode) -> String {
+fn describe(node: &crate::browser::SnapshotNode) -> String {
     if node.name.is_empty() {
         node.role.clone()
     } else {
@@ -792,11 +792,11 @@ async fn prepare_action(
     r#ref: &str,
     verb: &str,
     is_click: bool,
-    label: impl FnOnce(&crate::services::browser::SnapshotNode, &str) -> String,
+    label: impl FnOnce(&crate::browser::SnapshotNode, &str) -> String,
 ) -> Result<
     (
-        Arc<crate::services::browser::BrowserSession>,
-        crate::services::browser::SnapshotNode,
+        Arc<crate::browser::BrowserSession>,
+        crate::browser::SnapshotNode,
         bool,
         Option<RiskyApproval>,
     ),
@@ -960,7 +960,7 @@ const CHECK_HTML_CAP: usize = 200_000;
 
 /// Read the main document and say whether it is a site's bot check
 /// (AGE-2047). A page that cannot be read is not a check.
-async fn inspect_page(session: &crate::services::browser::BrowserSession) -> Option<CheckedPage> {
+async fn inspect_page(session: &crate::browser::BrowserSession) -> Option<CheckedPage> {
     let page = session.page().ok()?;
     let status = page
         .evaluate("(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0")
@@ -978,14 +978,12 @@ async fn inspect_page(session: &crate::services::browser::BrowserSession) -> Opt
     let html: String = html.chars().take(CHECK_HTML_CAP).collect();
     let url = page.url().await.ok().flatten().unwrap_or_default();
     let title = page_title(&page).await;
-    let check = crate::services::browser::site_check::detect(
-        &crate::services::browser::site_check::PageFacts {
-            status,
-            url: &url,
-            title: &title,
-            html: &html,
-        },
-    )?;
+    let check = crate::browser::site_check::detect(&crate::browser::site_check::PageFacts {
+        status,
+        url: &url,
+        title: &title,
+        html: &html,
+    })?;
     Some(CheckedPage {
         url,
         title,
@@ -1050,8 +1048,8 @@ const SITE_CHECK_NOTE: &str =
 /// refused while unattended becomes `needs_approval`.
 async fn after_action(
     manager: &BrowserManager,
-    session: &crate::services::browser::BrowserSession,
-    node: &crate::services::browser::SnapshotNode,
+    session: &crate::browser::BrowserSession,
+    node: &crate::browser::SnapshotNode,
     look: bool,
     approval: Option<RiskyApproval>,
     control: &str,
@@ -1119,7 +1117,7 @@ impl Tool for BrowserClickTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -1236,7 +1234,7 @@ impl Tool for BrowserTypeTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -1356,7 +1354,7 @@ impl Tool for BrowserSelectTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -1699,7 +1697,7 @@ mod tests {
     /// in, so it is told so; the desktop text stays as it was.
     #[test]
     fn the_screenshot_note_differs_between_a_headless_and_a_desktop_session() {
-        use crate::services::browser::LaunchOptions;
+        use crate::browser::LaunchOptions;
 
         let desktop = manager();
         let headless = Arc::new(
@@ -1729,7 +1727,7 @@ mod tests {
     }
 
     fn risky_gate(unattended: bool, channel: bool) -> sites::ActionGate {
-        use crate::services::browser::LaunchOptions;
+        use crate::browser::LaunchOptions;
         let m = BrowserManager::lane_a(Some(std::path::PathBuf::from("/ws"))).with_launch_options(
             LaunchOptions {
                 unattended,
@@ -1737,11 +1735,11 @@ mod tests {
             },
         );
         let pending: PendingApprovals = Arc::new(parking_lot::Mutex::new(
-            crate::models::execution_approval_store::PendingApprovalsState::new(),
+            chatty_tool_api::execution_approval_store::PendingApprovalsState::new(),
         ));
-        let act_on = [crate::settings::models::execution_settings::ActOnSite {
+        let act_on = [chatty_tool_api::execution_types::ActOnSite {
             origin: "https://shop.example".into(),
-            mode: crate::settings::models::execution_settings::SiteMode::AskRisky,
+            mode: chatty_tool_api::execution_types::SiteMode::AskRisky,
         }];
         sites::decide(
             &act_on,
@@ -1828,8 +1826,8 @@ mod tests {
     }
 
     fn manager_with_approval() -> BrowserManager {
-        use crate::services::browser::LaunchOptions;
-        use crate::settings::models::execution_settings::ApprovedBrowserAction;
+        use crate::browser::LaunchOptions;
+        use chatty_tool_api::execution_types::ApprovedBrowserAction;
         BrowserManager::lane_a(Some(std::path::PathBuf::from("/ws"))).with_launch_options(
             LaunchOptions {
                 unattended: true,

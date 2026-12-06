@@ -9,6 +9,7 @@ members = [
     "crates/chatty-protocol-gateway",
     "crates/chatty-fabric",
     "crates/chatty-guard",
+    "crates/chatty-browser",
     "crates/chatty-tool-api",
     "crates/chatty-tools-docs",
     "crates/chatty-secrets",

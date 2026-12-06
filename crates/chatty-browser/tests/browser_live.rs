@@ -17,11 +17,11 @@
 
 use std::time::Duration;
 
-use chatty_core::services::browser::{
+use chatty_browser::browser::{
     BrowserManager, BrowserSession, BrowserTab, InputModifiers, KeyInput, MouseAction,
     MouseButtonKind, MouseInput, ScreencastUpdate,
 };
-use chatty_core::tools::browser_tools::{
+use chatty_browser::browser_tools::{
     ClickArgs, NavigateArgs, NoArgs, ResizeArgs, SelectArgs, TypeArgs, build_browser_tools,
 };
 use rig_agent::tool::{Tool, ToolContext};
@@ -345,7 +345,7 @@ fn file_url(dir: &tempfile::TempDir) -> String {
     format!("file://{}", path.display())
 }
 
-fn artifacts() -> chatty_core::tools::add_attachment_tool::PendingArtifacts {
+fn artifacts() -> chatty_tool_api::PendingArtifacts {
     std::sync::Arc::new(std::sync::Mutex::new(Vec::new()))
 }
 
@@ -510,7 +510,7 @@ async fn navigating_invalidates_element_refs() {
 
     // Refs from the first snapshot are refused rather than mis-resolved.
     let stored = manager.snapshot().await.expect("a stored snapshot");
-    let stale = chatty_core::services::browser::Snapshot {
+    let stale = chatty_browser::browser::Snapshot {
         generation: first.snapshot_generation,
         nodes: stored.nodes.clone(),
     };
@@ -1716,7 +1716,7 @@ async fn click_lands_on_what_the_snapshot_showed_and_nothing_else() {
 
     // The old snapshot still resolves the ref (same generation, same node),
     // but the element is no longer what that snapshot showed: refused.
-    let stale = chatty_core::services::browser::Snapshot {
+    let stale = chatty_browser::browser::Snapshot {
         generation: first.snapshot_generation,
         nodes: manager
             .snapshot()
@@ -1724,7 +1724,7 @@ async fn click_lands_on_what_the_snapshot_showed_and_nothing_else() {
             .expect("snapshot")
             .nodes
             .iter()
-            .map(|n| chatty_core::services::browser::SnapshotNode {
+            .map(|n| chatty_browser::browser::SnapshotNode {
                 name: if n.r#ref == save {
                     "Save".to_string()
                 } else {
@@ -2137,7 +2137,7 @@ fn serve_form() -> u16 {
 }
 
 async fn run_form_session(trace: Option<&str>) -> tempfile::TempDir {
-    use chatty_core::services::browser::LaunchOptions;
+    use chatty_browser::browser::LaunchOptions;
     let dir = tempfile::tempdir().expect("tempdir");
     let workspace = std::fs::canonicalize(dir.path()).expect("canonicalize");
     let port = serve_form();
@@ -2207,8 +2207,9 @@ async fn without_a_trace_path_no_har_is_written() {
 
 // ── site grant, modes and saved session (AGE-1915) ──────────────────────────
 
-use chatty_core::services::browser::LaunchOptions;
-use chatty_core::settings::models::execution_settings::{ActOnSite, SavedSession, SiteMode};
+use chatty_browser::SavedSession;
+use chatty_browser::browser::LaunchOptions;
+use chatty_tool_api::execution_types::{ActOnSite, SiteMode};
 
 /// A loopback server that records `METHOD path` and the `Cookie` header of
 /// every request, and serves one page with a Save and a Delete button.

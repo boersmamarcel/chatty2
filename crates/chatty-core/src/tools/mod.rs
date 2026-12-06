@@ -86,8 +86,8 @@ mod archive_read_tests;
 pub mod ask_user_tool;
 pub mod best_of_tool;
 #[cfg(feature = "browser")]
-pub mod browser_tools;
-pub mod browser_use_tool;
+pub use chatty_browser::browser_tools;
+pub use chatty_browser::browser_use_tool;
 pub mod calculate_tool;
 pub mod chart_tool;
 #[cfg(feature = "duckdb")]

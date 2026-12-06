@@ -4,7 +4,7 @@ use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::tools::ToolError;
+use chatty_tool_api::tool_error::ToolError;
 
 /// Base URL for the browser-use cloud API (v2)
 const BROWSER_USE_API_BASE: &str = "https://api.browser-use.com/api/v2";
@@ -68,7 +68,7 @@ pub struct BrowserUseTool {
 impl BrowserUseTool {
     /// Create a new BrowserUseTool with the given API key.
     pub fn new(api_key: String) -> Self {
-        let client = crate::services::http_client::default_client(30);
+        let client = chatty_guard::http_client::default_client(30);
         Self { client, api_key }
     }
 
@@ -195,7 +195,7 @@ impl Tool for BrowserUseTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(

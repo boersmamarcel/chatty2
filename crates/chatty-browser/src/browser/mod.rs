@@ -79,13 +79,13 @@ pub struct LaunchOptions {
     pub trace_path: Option<PathBuf>,
     /// Sites the run may act on without asking, with their modes
     /// (AGE-1915). Only from settings.
-    pub act_on: Vec<crate::settings::models::execution_settings::ActOnSite>,
+    pub act_on: Vec<chatty_tool_api::execution_types::ActOnSite>,
     /// Saved logins. Only those for an `act_on` origin are loaded. Secret.
-    pub sessions: Vec<crate::settings::models::execution_settings::SavedSession>,
+    pub sessions: Vec<crate::SavedSession>,
     /// No person is attached to answer approval cards.
     pub unattended: bool,
     /// One action a person approved (AGE-2043); consumed by the first match.
-    pub approved_action: Option<crate::settings::models::execution_settings::ApprovedBrowserAction>,
+    pub approved_action: Option<chatty_tool_api::execution_types::ApprovedBrowserAction>,
     /// The host wants proof pictures in `outputs/` (AGE-2008).
     pub proof_screenshots: bool,
 }
@@ -127,9 +127,8 @@ pub struct BrowserManager {
     download_progress: tokio::sync::watch::Sender<Option<f32>>,
     launch: LaunchOptions,
     /// The approved action not yet used (AGE-2043).
-    approved_action: parking_lot::Mutex<
-        Option<crate::settings::models::execution_settings::ApprovedBrowserAction>,
-    >,
+    approved_action:
+        parking_lot::Mutex<Option<chatty_tool_api::execution_types::ApprovedBrowserAction>>,
     /// Proof picture counters (AGE-2008).
     proof: parking_lot::Mutex<proof::ProofState>,
 }
@@ -227,7 +226,7 @@ impl BrowserManager {
     }
 
     /// The sites the run may act on, from settings (AGE-1915).
-    pub fn act_on(&self) -> &[crate::settings::models::execution_settings::ActOnSite] {
+    pub fn act_on(&self) -> &[chatty_tool_api::execution_types::ActOnSite] {
         &self.launch.act_on
     }
 

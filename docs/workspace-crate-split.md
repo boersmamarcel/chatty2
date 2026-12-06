@@ -27,6 +27,7 @@ Two of them sit *below* chatty-core:
 | **chatty-fabric** | The broker's pure state (ADR-0020): who is on the fabric, which runs are in flight, the edge log, and the `Transport` trait `invoke_agent`/`list_agents` call through |
 | **chatty-guard** | The network and file guards (AGE-2571): `ssrf_guard`, `path_validator`, `no_follow_write`, `filesystem_service`, `http_client`. `#![forbid(unsafe_code)]` |
 | **chatty-tools-docs** | The document and data tools (AGE-2602, phase 3b). So far the archive tools (`archive_tool`: `list_archive`, `extract_archive`) behind the `archive` feature, which `chatty-core`'s `archive` feature forwards |
+| **chatty-browser** | The built-in browser (AGE-2577): the CDP session (`browser`), `browser_tools`, `browser_use_tool` and `SavedSession`. The heavy dependencies sit behind its `browser` feature, which `chatty-core`'s `browser` feature forwards |
 
 Both chatty-core and chatty-protocol-gateway depend on chatty-fabric, so it depends
 on neither, and never on axum, wasmtime, hive-client, gpui or reqwest
@@ -47,6 +48,13 @@ or the spend gate (`crates/chatty-tools-docs/tests/no_heavy_deps.rs` fails the b
 does). chatty-core re-exports `archive_tool` at `chatty_core::tools::archive_tool`. The one
 test that needs the pdf and docx tools, `a_zip_with_a_pdf_and_a_docx_is_listed_extracted_and_read`,
 stays in chatty-core (`tools/archive_read_tests.rs`).
+
+chatty-browser depends on chatty-tool-api and chatty-guard, never on chatty-core or
+chatty-secrets (`crates/chatty-browser/tests/no_heavy_deps.rs` fails the build if it does).
+chatty-core re-exports `browser` at `chatty_core::services::browser`, `browser_tools` and
+`browser_use_tool` under `chatty_core::tools`, and `SavedSession` from
+`settings::models::execution_settings`; the serde format is unchanged. The 21 live tests
+moved with it (`crates/chatty-browser/tests/browser_live.rs`).
 
 ## The `gpui-globals` feature
 
