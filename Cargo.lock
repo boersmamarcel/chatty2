@@ -1858,6 +1858,7 @@ dependencies = [
  "chatty-secrets",
  "chatty-terminal",
  "chatty-tool-api",
+ "chatty-tools-docs",
  "chatty-wasm-runtime",
  "chromiumoxide",
  "chrono",
@@ -2122,6 +2123,23 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "chatty-tools-docs"
+version = "0.9.30"
+dependencies = [
+ "anyhow",
+ "chatty-guard",
+ "chatty-tool-api",
+ "rig-agent",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "zip 9.1.2",
 ]
 
 [[package]]

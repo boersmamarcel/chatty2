@@ -10,6 +10,7 @@ members = [
     "crates/chatty-fabric",
     "crates/chatty-guard",
     "crates/chatty-tool-api",
+    "crates/chatty-tools-docs",
     "crates/chatty-secrets",
     "crates/hive-client",
     # Nightly chatty × Hive contract and trust suite (PL-E6, AGE-601).
