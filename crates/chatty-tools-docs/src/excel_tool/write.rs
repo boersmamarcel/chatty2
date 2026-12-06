@@ -4,16 +4,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
-use crate::models::write_approval_store::{PendingWriteApprovals, WriteOperation};
-use crate::services::filesystem_service::FileSystemService;
-use crate::settings::models::execution_settings::ApprovalMode;
+use chatty_guard::filesystem_service::FileSystemService;
+use chatty_tool_api::execution_types::ApprovalMode;
+use chatty_tool_api::write_approval_store::{PendingWriteApprovals, WriteOperation};
 
 use super::ExcelToolError;
 use super::formula_eval::{CellInput, Evaluation, WorkbookModel, XlValue, evaluate};
 use super::parsing::{build_format, parse_cell_ref, parse_range, write_cell_value};
 
 // Re-use the write approval helper from filesystem_write_tool
-use super::super::filesystem_write_tool::request_write_approval;
+use chatty_tool_api::write_approval_store::request_write_approval;
 
 #[derive(Deserialize, Serialize)]
 pub struct WriteExcelArgs {
@@ -295,7 +295,7 @@ impl Tool for WriteExcelTool {
                          - Simple data: {\"path\": \"output.xlsx\", \"sheets\": [{\"name\": \"Sheet1\", \"data\": [[\"Name\",\"Age\"],[\"Alice\",30]]}]}\n\
                          - With formatting: {\"path\": \"report.xlsx\", \"sheets\": [{\"name\": \"Sales\", \"data\": [...], \"formatting\": {\"header_bold\": true, \"auto_filter\": true, \"freeze_top_row\": true}, \"column_widths\": [20, 15, 12]}]}"
                 .to_string()
-            + &crate::tools::path_utils::output_root_note(self.output_root.as_deref(), "path")
+            + &chatty_tool_api::path_utils::output_root_note(self.output_root.as_deref(), "path")
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -390,7 +390,7 @@ impl Tool for WriteExcelTool {
     /// Keep the real failure text in front of the user and the model:
     /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
     fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
+        chatty_tool_api::tool_error::map_tool_error(Self::NAME, error)
     }
 
     async fn call(
@@ -399,10 +399,10 @@ impl Tool for WriteExcelTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         let path =
-            crate::tools::path_utils::under_output_root(self.output_root.as_deref(), &args.path);
+            chatty_tool_api::path_utils::under_output_root(self.output_root.as_deref(), &args.path);
         let canonical = self.service.resolve_new_path(&path).await?;
         // `symlink_metadata`: a link is not shown as its target (AGE-1113).
-        let is_overwrite = crate::services::no_follow_write::entry_exists(&canonical);
+        let is_overwrite = chatty_guard::no_follow_write::entry_exists(&canonical);
 
         // Request approval
         let approved = request_write_approval(
@@ -436,7 +436,7 @@ impl Tool for WriteExcelTool {
         let bytes = workbook
             .save_to_buffer()
             .map_err(|e| ExcelToolError::WriteError(format!("Failed to save: {}", e)))?;
-        crate::services::no_follow_write::write_no_follow(&canonical, &bytes)
+        chatty_guard::no_follow_write::write_no_follow(&canonical, &bytes)
             .map_err(|e| ExcelToolError::WriteError(format!("Failed to save: {}", e)))?;
 
         Ok(WriteExcelOutput {
