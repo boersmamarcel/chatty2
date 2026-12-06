@@ -18,9 +18,13 @@ def section(text, start, end):
     j = text.index(end, i)
     return text[i:j]
 
-# ── Tools: every `const NAME: &'static str = "…"` under chatty-core/src/tools ──
+# ── Tools: every `const NAME: &'static str = "…"` under chatty-core/src/tools, and under the
+# crates tools were moved into (chatty-browser, chatty-tools-docs): every other crate's src ──
 src_tools = set()
-for path in Path("crates/chatty-core/src/tools").rglob("*.rs"):
+tool_roots = [Path("crates/chatty-core/src/tools")] + [
+    d / "src" for d in sorted(Path("crates").iterdir()) if d.name != "chatty-core"
+]
+for path in (p for root in tool_roots for p in root.rglob("*.rs")):
     src_tools.update(re.findall(r'const NAME: &\'static str = "([a-z_]+)"', path.read_text()))
 doc_tools = set(re.findall(r'^\s*\("([a-z_]+)",', section(gen, "tools = [", "]\nfor name"), re.M))
 missing = sorted(src_tools - doc_tools)
