@@ -6,6 +6,8 @@ crates/chatty-module-sdk/Cargo.lock
 *.db
 **/libs/
 
+.chatty/
+
 # Local cargo target-dir overrides (machine-specific, never commit)
 /.cargo/
 **/.cargo/config.toml
