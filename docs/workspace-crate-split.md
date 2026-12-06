@@ -26,6 +26,7 @@ Two of them sit *below* chatty-core:
 |:------|:--------|
 | **chatty-fabric** | The broker's pure state (ADR-0020): who is on the fabric, which runs are in flight, the edge log, and the `Transport` trait `invoke_agent`/`list_agents` call through |
 | **chatty-guard** | The network and file guards (AGE-2571): `ssrf_guard`, `path_validator`, `no_follow_write`, `filesystem_service`, `http_client`. `#![forbid(unsafe_code)]` |
+| **chatty-tools-docs** | The document and data tools (AGE-2602, phase 3b). So far the archive tools (`archive_tool`: `list_archive`, `extract_archive`) behind the `archive` feature, which `chatty-core`'s `archive` feature forwards |
 
 Both chatty-core and chatty-protocol-gateway depend on chatty-fabric, so it depends
 on neither, and never on axum, wasmtime, hive-client, gpui or reqwest
@@ -39,6 +40,13 @@ chatty-core re-exports each module at its old path (`chatty_core::services::ssrf
 and so on), so no other crate changed. `scripts/check-http-client.sh` (run by
 `scripts/ci-checks.sh`) fails when a tool builds a bare `reqwest::Client` outside the
 allow-list `scripts/check-http-client-allow.txt`.
+
+chatty-tools-docs depends on chatty-tool-api and chatty-guard, never on chatty-core or
+chatty-secrets, so a parser cannot name the secret store, the session, the approval stores
+or the spend gate (`crates/chatty-tools-docs/tests/no_heavy_deps.rs` fails the build if it
+does). chatty-core re-exports `archive_tool` at `chatty_core::tools::archive_tool`. The one
+test that needs the pdf and docx tools, `a_zip_with_a_pdf_and_a_docx_is_listed_extracted_and_read`,
+stays in chatty-core (`tools/archive_read_tests.rs`).
 
 ## The `gpui-globals` feature
 

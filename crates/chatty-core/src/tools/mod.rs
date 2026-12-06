@@ -80,7 +80,9 @@ mod map_tool_error_tests {
 pub mod add_attachment_tool;
 pub mod agent_todo_tool;
 #[cfg(feature = "archive")]
-pub mod archive_tool;
+pub use chatty_tools_docs::archive_tool;
+#[cfg(all(test, feature = "archive", feature = "pdf", feature = "docx"))]
+mod archive_read_tests;
 pub mod ask_user_tool;
 pub mod best_of_tool;
 #[cfg(feature = "browser")]
