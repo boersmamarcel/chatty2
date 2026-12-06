@@ -41,3 +41,14 @@ Simple moves: #2 (`ollama_think`), #3, #5, #6, #9, #12, #18, #20, #21, #22.
 Doc-link-only (reword, never allow-list): #8, #14, #19.
 Need checking before committing to a category: whether each moved type has dependencies on services
 (done in step 3/4 with `scripts/check-move-deps.sh`).
+
+## 2026-12-06: steps 2 and 4
+
+Step 2: added `run bash scripts/check-layering.sh` to scripts/ci-checks.sh (one line). It fails until step 5.
+Step 4: #19-#21 `UsageSemantics` moved into settings/models/providers_store.rs (next to `ProviderType`),
+re-exported at `services::llm_service::UsageSemantics`; doc link reworded.
+#22: `services::http_client` is only `pub use chatty_guard::http_client`, so discovery.rs now names
+`chatty_guard::http_client::default_client` directly; nothing moved. Same function, same call.
+Checks: cargo check -p chatty-core, cargo fmt, tests providers_store (20), llm_service (41), discovery (7) pass.
+Disk was full: deleted target/debug/incremental and stale test binaries (build output only).
+Remaining in check-layering.sh: 18 hits, all in models/conversation.rs (11) and models/conversations_store.rs (7): steps 3 and 5.

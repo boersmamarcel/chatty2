@@ -43,7 +43,7 @@ pub async fn discover_ollama_models(base_url: &str) -> Result<Vec<(String, Strin
     // system config each time — and carries *no timeout*, so a hung Ollama would
     // stall this call indefinitely. That mattered: discovery runs on startup, and
     // this one line was ~380ms of a ~630ms cold boot (AGE-163).
-    let client = crate::services::http_client::default_client(30);
+    let client = chatty_guard::http_client::default_client(30);
     let response = client.get(&url).send().await?;
 
     if !response.status().is_success() {

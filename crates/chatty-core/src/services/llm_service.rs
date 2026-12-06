@@ -107,22 +107,8 @@ pub enum StreamChunk {
     Error(crate::services::stream_processor::StreamError),
 }
 
-/// How a provider reports cached prompt tokens relative to its input count.
-///
-/// Anthropic's native API reports `input_tokens` without cache reads and
-/// writes; OpenAI-compatible usage (OpenRouter, Azure, Ollama, …) reports
-/// `cached_tokens` as a subset of `prompt_tokens`. rig forwards each
-/// provider's convention unchanged, so chatty normalises once here to
-/// "input = uncached". Every provider chatty talks to today speaks the
-/// OpenAI-compatible shape; the other variant exists so a native Anthropic
-/// route can't silently double-count when one is added.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UsageSemantics {
-    /// `input_tokens` already excludes cached tokens (Anthropic native).
-    InputExcludesCache,
-    /// `input_tokens` includes cached tokens (OpenAI-compatible).
-    InputIncludesCache,
-}
+// `UsageSemantics` lives with `ProviderType` in settings (AGE-2578); same path here.
+pub use crate::settings::models::providers_store::UsageSemantics;
 
 /// Convert rig's per-provider usage into chatty's normalised per-call record.
 ///
