@@ -1,3 +1,8 @@
-# One entry per line: <path-or-glob>: <reason>. A file listed here may reference crate::services, tools, factories or session from models/ or settings/.
-crates/chatty-core/src/models/conversation.rs: follow-up. Conversation owns Arc<AgentClient>, a ShellSession and the InvokeAgentProgressSlot (all need a trait or a generic slot), and builds AgentBuildContext in its constructors.
-crates/chatty-core/src/models/conversations_store.rs: follow-up. The store holds session types (AgentSession, HostedSession, HostedFrame) and calls hive_sync::apply_to_rows/SyncAction (needs RemoteRow) and hive_files::cache_dir; moving them needs a trait or changes who owns the sync rows.
+# One entry per line: <file> <substring>: <reason>. An offending line in <file> that contains <substring> is allowed; any other reference in that file fails. An entry that matches nothing is stale and fails too.
+crates/chatty-core/src/models/conversation.rs AgentClient: follow-up. Conversation owns Arc<AgentClient>; needs a trait or a generic slot.
+crates/chatty-core/src/models/conversation.rs AgentBuildContext: follow-up. Conversation builds AgentBuildContext in its constructors; needs a trait or a move up.
+crates/chatty-core/src/models/conversation.rs ShellSession: follow-up. Conversation owns a ShellSession; needs a trait or a generic slot.
+crates/chatty-core/src/models/conversation.rs InvokeAgentProgressSlot: follow-up. The progress slot type drags fabric/tool dependencies; needs a trait or a generic slot.
+crates/chatty-core/src/models/conversations_store.rs crate::session: follow-up. The store holds session types (AgentSession, HostedSession, HostedFrame); moving them needs a trait or changes who owns them.
+crates/chatty-core/src/models/conversations_store.rs hive_sync: follow-up. The store calls hive_sync::apply_to_rows and SyncAction (need RemoteRow); moving them changes who owns the sync rows.
+crates/chatty-core/src/models/conversations_store.rs hive_files: follow-up. The store calls hive_files::cache_dir; needs a trait or a move down.

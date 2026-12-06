@@ -32,3 +32,5 @@ Marks: [ ] open, [~] in progress, [x] done (with commit).
 - [x] 4. Remove references in `settings/`. commit: see `git log` (steps 2+4 commit)
 - [x] 5. Allow-list the remainder with reasons.
 - [ ] 6. Final checks (fmt, test-count, lock-diff, `cargo test -p chatty-core --lib`, untouched paths).
+
+Fix round 1: allow-list entries are per reference (file + substring), stale entries fail.

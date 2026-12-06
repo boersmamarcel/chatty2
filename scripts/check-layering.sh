@@ -2,8 +2,10 @@
 # Fails when a data module reaches up into behaviour. Files under
 # crates/chatty-core/src/models/ and crates/chatty-core/src/settings/ must not
 # mention crate::services, crate::tools, crate::factories or crate::session,
-# unless the file is listed in scripts/check-layering.allow
-# (one `path-or-glob: reason` per line; `#` starts a comment).
+# unless scripts/check-layering.allow has an entry for that reference: one
+# `<file> <substring>: <reason>` per line (`#` starts a comment). An offending
+# line is allowed only if it is in that file and contains that substring. An
+# entry that matches no offending line is stale and fails the check.
 # `#[cfg(test)] mod` sections and files named *test* are not scanned.
 # Each offending line is printed as file:line:text.
 #
@@ -41,25 +43,33 @@ scan() {
     }' "$@"
 }
 
-allowed() { # $1 = file
-  [ -f "$allow" ] || return 1
-  local key
+# Allow-list entries: parallel arrays of file, substring, and whether it matched.
+efile=(); esub=(); eused=(); eline=()
+if [ -f "$allow" ]; then
+  # Every allow-list line needs a file, a substring and a reason.
+  bad=$(grep -vE '^[[:space:]]*(#|$)' "$allow" | grep -vE '^[^[:space:]]+ .+: .+' || true)
+  if [ -n "$bad" ]; then
+    echo "LAYERING allow-list line not of the form '<file> <substring>: <reason>' in $allow:"
+    echo "$bad"
+    exit 1
+  fi
   while IFS= read -r line; do
     case "$line" in ''|'#'*) continue ;; esac
-    key=${line%%:*}
-    # shellcheck disable=SC2254
-    case "$1" in $key) return 0 ;; esac
+    key=${line%%: *}
+    efile+=("${key%% *}"); esub+=("${key#* }"); eused+=(0); eline+=("$line")
   done < "$allow"
-  return 1
-}
-
-# Every allow-list line needs a reason.
-bad=$(grep -vE '^[[:space:]]*(#|$)' "$allow" 2>/dev/null | grep -vE '^[^:]+: .+' || true)
-if [ -n "$bad" ]; then
-  echo "LAYERING allow-list line without a reason in $allow:"
-  echo "$bad"
-  exit 1
 fi
+
+# allowed FILE TEXT: succeeds if an entry covers it, and marks that entry used.
+allowed() {
+  local i ok=1
+  for i in "${!efile[@]}"; do
+    if [ "${efile[$i]}" = "$1" ] && [[ "$2" == *"${esub[$i]}"* ]]; then
+      eused[$i]=1; ok=0
+    fi
+  done
+  return $ok
+}
 
 fail=0
 files=$(find $roots -name '*.rs' ! -iname '*test*' | sort)
@@ -68,11 +78,20 @@ hits=$(scan $files)
 while IFS= read -r hit; do
   [ -n "$hit" ] || continue
   file=${hit%%:*}
-  if ! allowed "$file"; then
+  rest=${hit#*:}
+  text=${rest#*:}
+  if ! allowed "$file" "$text"; then
     echo "$hit"
     fail=1
   fi
 done <<< "$hits"
+
+for i in "${!efile[@]}"; do
+  if [ "${eused[$i]}" -eq 0 ]; then
+    echo "STALE allow-list entry (matches nothing, remove it): ${eline[$i]%%: *}"
+    fail=1
+  fi
+done
 
 if [ "$fail" -ne 0 ]; then
   echo "  models/ and settings/ are data: move the type down, the function up, or invert with a trait."

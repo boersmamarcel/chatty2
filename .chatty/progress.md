@@ -68,3 +68,9 @@ Allow-listed (check-layering.allow, whole file each, reason "follow-up"):
 - models/conversation.rs: #1 AgentClient, #2 AgentBuildContext, #4 ShellSession, #7/#10/#11 InvokeAgentProgressSlot (InvokeAgentProgress drags fabric/tool deps).
 - models/conversations_store.rs: #13 session types, #15-17 SyncAction/apply_to_rows (need RemoteRow), #18 hive_files::cache_dir.
 Checks: cargo check --all-targets, fmt, check-layering OK; tests conversation (51), message_helpers (13), hive_sync (50), agent_task (36), stream_processor (28), models_store (9), provider_builder (19) pass.
+
+## 2026-12-06: fix round 1 (reviewer: allow-list too coarse)
+
+check-layering.sh now reads entries as `<file> <substring>: <reason>`; an offending line is allowed only in that file and if it contains the substring. Entries that match nothing fail as STALE. Lines without file, substring and reason still fail.
+check-layering.allow rewritten: conversation.rs (AgentClient, AgentBuildContext, ShellSession, InvokeAgentProgressSlot), conversations_store.rs (crate::session, hive_sync, hive_files), each with its follow-up reason.
+Verified: clean run OK; an added `use crate::services::turn_budget;` in models/conversation.rs fails and is named (restored with git checkout); a stale entry fails; fmt-check clean.
