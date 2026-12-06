@@ -95,7 +95,7 @@ pub mod data_query_tool;
 pub mod daytona_tool;
 pub mod doc_retriever_tool;
 #[cfg(feature = "docx")]
-pub mod docx_tool;
+pub use chatty_tools_docs::docx_tool;
 #[cfg(feature = "excel")]
 pub use chatty_tools_docs::excel_tool;
 pub mod execute_code_tool;

@@ -34,6 +34,7 @@ sha2 = { workspace = true, optional = true }
 calamine = { workspace = true, optional = true }
 rust_xlsxwriter = { workspace = true, optional = true }
 umya-spreadsheet = { workspace = true, optional = true }
+docx-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 # tests/pdfium_build.rs compiles scripts/pdfium_build.rs (the build-script helper)
@@ -61,3 +62,5 @@ pdf = ["dep:pdfium-render", "dep:image", "dep:lopdf", "dep:dirs", "dep:hex", "de
 pptx = ["dep:rpptx", "dep:pptx_writer", "pdf"]
 # Spreadsheet tools: `read_excel`, `write_excel` and `edit_excel`.
 excel = ["dep:calamine", "dep:rust_xlsxwriter", "dep:umya-spreadsheet"]
+# Word tools: `read_docx` and `write_docx`.
+docx = ["dep:docx-rs"]
