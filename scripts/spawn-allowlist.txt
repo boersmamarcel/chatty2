@@ -1,0 +1,5 @@
+# Allowed `Command::new` outside crates/chatty-guard/src/process.rs (AGE-2580).
+# One entry per line: <path>|<reason>. Lines starting with # are comments.
+# Test-only code needs no entry when it sits in a column-0 `#[cfg(test)] mod x {`
+# block, in tests.rs, in *_tests.rs or under tests/.
+crates/chatty-core/src/factories/agent_factory/tool_block_determinism.rs|whole module is test-only (declared under #[cfg(test)] in agent_factory/mod.rs)

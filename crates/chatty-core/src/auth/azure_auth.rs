@@ -34,7 +34,7 @@ fn resolve_login_shell_path() -> Option<String> {
     // Stderr is discarded (Stdio::null) to avoid a deadlock: if stderr were
     // piped but never drained, the child could block once the OS pipe buffer
     // fills up (~64 KB), causing a guaranteed timeout on every invocation.
-    let mut child = std::process::Command::new(&shell)
+    let mut child = chatty_guard::process::command(&shell)
         .args(["-l", "-c", &print_cmd])
         .env("TERM", "dumb")
         .stdin(std::process::Stdio::null())

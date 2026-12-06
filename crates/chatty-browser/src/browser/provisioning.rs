@@ -245,7 +245,7 @@ fn system_chrome_candidates() -> Vec<PathBuf> {
 
 /// Read the major version by running the binary with `--version`.
 fn chrome_major_version(exe: &Path) -> Option<u32> {
-    let output = std::process::Command::new(exe)
+    let output = chatty_guard::process::command(exe)
         .arg("--version")
         .output()
         .ok()?;

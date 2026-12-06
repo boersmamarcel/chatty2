@@ -7,4 +7,5 @@ pub mod filesystem_service;
 pub mod http_client;
 pub mod no_follow_write;
 pub mod path_validator;
+pub mod process;
 pub mod ssrf_guard;

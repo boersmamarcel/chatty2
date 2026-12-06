@@ -38,7 +38,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
@@ -234,7 +233,7 @@ impl SandboxBackend for MontySandbox {
         // We use `-c` rather than a temp file to avoid any filesystem side
         // effects, though the code is still subject to the OS temp directory
         // restrictions imposed by the shell service on macOS sandboxes.
-        let mut child = Command::new("python3")
+        let mut child = chatty_guard::process::async_command("python3")
             .arg("-c")
             .arg(&wrapped)
             .stdout(std::process::Stdio::piped())
@@ -309,7 +308,10 @@ impl SandboxBackend for MontySandbox {
         Self: Sized,
     {
         // Check that python3 is present and executable.
-        let result = Command::new("python3").arg("--version").output().await;
+        let result = chatty_guard::process::async_command("python3")
+            .arg("--version")
+            .output()
+            .await;
 
         Ok(result.map(|o| o.status.success()).unwrap_or(false))
     }

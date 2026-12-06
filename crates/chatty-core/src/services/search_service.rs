@@ -2,7 +2,6 @@ use anyhow::{Result, anyhow};
 use regex::Regex;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 use tracing::{debug, warn};
 
 /// A single match from a ripgrep search
@@ -151,12 +150,16 @@ impl CodeSearchService {
             "Running ripgrep search"
         );
 
-        let output = Command::new("rg").args(&args).output().await.map_err(|e| {
-            anyhow!(
-                "Failed to run ripgrep: {}. Ensure 'rg' (ripgrep) is installed.",
-                e
-            )
-        })?;
+        let output = chatty_guard::process::async_command("rg")
+            .args(&args)
+            .output()
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "Failed to run ripgrep: {}. Ensure 'rg' (ripgrep) is installed.",
+                    e
+                )
+            })?;
 
         // ripgrep exits with 0 (matches), 1 (no matches), or 2+ (error)
         if let Some(code) = output.status.code()

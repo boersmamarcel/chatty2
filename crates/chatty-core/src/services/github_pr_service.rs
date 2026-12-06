@@ -223,7 +223,7 @@ async fn resolve_via_gh(
     repo: &GitHubRepo,
     branch: &str,
 ) -> Option<PullRequestSummary> {
-    let command = tokio::process::Command::new("gh")
+    let command = chatty_guard::process::async_command("gh")
         .args(["pr", "view", "--json", GH_JSON_FIELDS])
         .current_dir(workspace_root)
         .output();

@@ -2094,7 +2094,7 @@ fn run_bwrap_probe(bwrap: &str, network_isolation: bool) -> Result<(), String> {
     let dir = session_dir().map_err(|e| e.to_string())?;
     let mut args = ShellSession::bwrap_args(&None, network_isolation, dir.path());
     args.extend(["/bin/bash", "--norc", "--noprofile", "-c", "true"].map(String::from));
-    let mut child = std::process::Command::new(bwrap)
+    let mut child = chatty_guard::process::command(bwrap)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
