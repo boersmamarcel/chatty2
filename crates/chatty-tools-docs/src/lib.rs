@@ -25,3 +25,11 @@ pub mod pdfium_utils;
 pub mod pptx_render;
 #[cfg(feature = "pptx")]
 pub mod pptx_tool;
+
+#[cfg(feature = "duckdb")]
+pub mod data_query_tool;
+
+#[cfg(feature = "math-render")]
+pub mod typst_compiler_service;
+#[cfg(feature = "math-render")]
+pub mod typst_tool;

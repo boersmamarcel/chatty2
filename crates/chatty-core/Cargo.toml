@@ -175,9 +175,9 @@ pdf = ["chatty-tools-docs/pdf"]
 # Slide rasterisation renders the deck to a PDF and pages it with pdfium,
 # so "pptx" pulls in "pdf" rather than silently degrading without it.
 pptx = ["chatty-tools-docs/pptx", "pdf"]
-math-render = ["dep:typst", "dep:typst-svg", "dep:typst-pdf", "dep:typst-layout", "dep:mitex", "dep:typst-assets"]
+math-render = ["chatty-tools-docs/math-render", "dep:typst", "dep:typst-svg", "dep:typst-pdf", "dep:typst-layout", "dep:mitex", "dep:typst-assets"]
 mermaid = ["dep:mermaid-rs-renderer", "dep:resvg", "dep:usvg"]
-duckdb = ["dep:duckdb"]
+duckdb = ["chatty-tools-docs/duckdb", "dep:duckdb"]
 # Built-in browser control (AGE-142). Pulls chromiumoxide for CDP, zip for
 # unpacking the provisioned Chrome for Testing build, and image to decode
 # Page.startScreencast JPEG frames for the artifact viewport (AGE-155).

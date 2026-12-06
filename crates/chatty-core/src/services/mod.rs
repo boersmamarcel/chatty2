@@ -141,7 +141,7 @@ pub mod title_generator;
 pub mod tool_surface;
 pub mod turn_budget;
 #[cfg(feature = "math-render")]
-pub mod typst_compiler_service;
+pub use chatty_tools_docs::typst_compiler_service;
 /// The broker's named virtual agents — each worker's argv and endpoint —
 /// built once for both frontends (ADR-0011 C10 / AGE-377).
 pub mod virtual_agents;

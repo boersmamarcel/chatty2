@@ -35,6 +35,12 @@ calamine = { workspace = true, optional = true }
 rust_xlsxwriter = { workspace = true, optional = true }
 umya-spreadsheet = { workspace = true, optional = true }
 docx-rs = { workspace = true, optional = true }
+duckdb = { workspace = true, optional = true }
+typst = { workspace = true, optional = true }
+typst-pdf = { workspace = true, optional = true }
+typst-layout = { workspace = true, optional = true }
+typst-assets = { workspace = true, optional = true }
+chrono = { workspace = true, features = ["clock"], optional = true }
 
 [dev-dependencies]
 # tests/pdfium_build.rs compiles scripts/pdfium_build.rs (the build-script helper)
@@ -64,3 +70,7 @@ pptx = ["dep:rpptx", "dep:pptx_writer", "pdf"]
 excel = ["dep:calamine", "dep:rust_xlsxwriter", "dep:umya-spreadsheet"]
 # Word tools: `read_docx` and `write_docx`.
 docx = ["dep:docx-rs"]
+# Data query tools: `query_data`, `describe_data` and `profile_data` (DuckDB).
+duckdb = ["dep:duckdb"]
+# The Typst PDF tool `compile_typst` and its compiler.
+math-render = ["dep:typst", "dep:typst-pdf", "dep:typst-layout", "dep:typst-assets", "dep:chrono"]

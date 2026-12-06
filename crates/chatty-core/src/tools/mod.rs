@@ -91,7 +91,7 @@ pub mod browser_use_tool;
 pub mod calculate_tool;
 pub mod chart_tool;
 #[cfg(feature = "duckdb")]
-pub mod data_query_tool;
+pub use chatty_tools_docs::data_query_tool;
 pub mod daytona_tool;
 pub mod doc_retriever_tool;
 #[cfg(feature = "docx")]
@@ -133,7 +133,7 @@ pub mod terminal_run_tool;
 #[cfg(test)]
 pub mod test_helpers;
 #[cfg(feature = "math-render")]
-pub mod typst_tool;
+pub use chatty_tools_docs::typst_tool;
 pub mod view_image_tool;
 pub mod worker_progress;
 
