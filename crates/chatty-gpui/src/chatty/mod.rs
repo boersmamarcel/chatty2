@@ -12,6 +12,7 @@
 
 // Partially local (gpui-specific files + re-exports from core)
 pub mod controllers;
+pub mod memory_sync;
 pub mod models;
 pub mod services;
 pub mod token_budget;
