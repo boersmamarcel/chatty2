@@ -301,6 +301,17 @@ request that edits one is held for a person.
 **on purpose**, run `scripts/prompt-surface.sh --update --all` and commit
 `prompt-surface.lock` with the change; that is not a `move` pull request.
 
+**A branch open across a "Bump version" merge** (a release runs about every two
+hours, a move pull request stays open longer) can conflict on `Cargo.lock`
+alone. Fix it on your own branch, then push normally:
+`scripts/fix-lock-conflict.sh [origin/main]`. It merges the base, keeps your
+`Cargo.lock`, changes only the version of the first-party packages to the new
+workspace version, checks `cargo metadata --locked --offline`, and commits the
+merge. If any other file conflicts, or the lock is still not valid (main changed
+dependencies too), it undoes the merge and exits 2 with a reason: stop and answer
+NOT DONE with that reason. Do not ask a person to merge `main` into your branch;
+once they do, you can no longer push to it.
+
 Record what a move gained with `scripts/measure-build.sh --label "<phase>"`
 (rows in `docs/research/crate-boundaries-measurements.md`).
 
