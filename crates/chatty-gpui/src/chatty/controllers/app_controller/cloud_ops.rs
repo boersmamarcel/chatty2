@@ -18,7 +18,6 @@
 use std::time::UNIX_EPOCH;
 
 use chatty_core::models::clarification_store::ClarifyingQuestion;
-use chatty_core::models::execution_approval_store::ApprovalDetail;
 use chatty_core::services::hive_sync::{
     ApiError, CloudNotice, ConversationDetail, HiveConversationsApi, HttpHiveConversationsApi,
     TurnStatus, adopt_detail,
@@ -26,6 +25,7 @@ use chatty_core::services::hive_sync::{
 use chatty_core::session::{
     AttachOutcome, BrokerRequest, HostedFrame, InputOutcome, connector_settings_url,
 };
+use chatty_tool_api::execution_approval_store::ApprovalDetail;
 use futures::StreamExt;
 
 use super::message_ops_internals::{AttachParams, run_attach_stream};

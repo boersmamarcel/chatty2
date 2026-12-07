@@ -101,7 +101,7 @@ pub struct PendingApprovalInfo {
     pub conversation_id: String,
     /// Who asked, when relayed up a call chain (AGE-646), shown outside the
     /// command rather than folded into it (AGE-751).
-    pub asker: Option<chatty_core::models::execution_approval_store::ApprovalAsker>,
+    pub asker: Option<chatty_tool_api::execution_approval_store::ApprovalAsker>,
 }
 
 /// A clarification request the agent is currently blocked on.
@@ -938,8 +938,8 @@ impl ChatView {
         let Some(conv_id) = self.conversation_id.clone() else {
             return;
         };
-        let manager = chatty_core::services::browser::registry::for_conversation(&conv_id)
-            .unwrap_or_else(|| {
+        let manager =
+            chatty_browser::browser::registry::for_conversation(&conv_id).unwrap_or_else(|| {
                 let settings = cx.try_global::<ExecutionSettingsModel>();
                 let workspace = settings
                     .and_then(|s| s.workspace_dir.clone())
@@ -949,17 +949,14 @@ impl ChatView {
                     .map(|s| s.allow_private_network_access)
                     .unwrap_or(false);
                 let manager = std::sync::Arc::new(if internet_access {
-                    chatty_core::services::browser::BrowserManager::open_web(
+                    chatty_browser::browser::BrowserManager::open_web(
                         workspace,
                         allow_private_network_access,
                     )
                 } else {
-                    chatty_core::services::browser::BrowserManager::lane_a(workspace)
+                    chatty_browser::browser::BrowserManager::lane_a(workspace)
                 });
-                chatty_core::services::browser::registry::register(
-                    conv_id.clone(),
-                    manager.clone(),
-                );
+                chatty_browser::browser::registry::register(conv_id.clone(), manager.clone());
                 manager
             });
         self.artifact_dismissed = false;
@@ -1803,8 +1800,7 @@ impl ChatView {
         let Some(conversation_id) = self.conversation_id.clone() else {
             return;
         };
-        let Some(manager) =
-            chatty_core::services::browser::registry::for_conversation(&conversation_id)
+        let Some(manager) = chatty_browser::browser::registry::for_conversation(&conversation_id)
         else {
             return;
         };
@@ -1879,7 +1875,7 @@ impl ChatView {
     fn last_query_table_preview(
         &self,
         cx: &App,
-    ) -> Option<(String, chatty_core::tools::data_query_tool::TablePreview)> {
+    ) -> Option<(String, chatty_tools_docs::data_query_tool::TablePreview)> {
         let traces = self.history_traces(cx);
         for (msg, hist) in self.messages.iter().zip(traces.iter()).rev() {
             if msg.is_streaming {
@@ -1920,7 +1916,7 @@ impl ChatView {
     fn try_auto_open_query_table(
         &mut self,
         tool_id: &str,
-        preview: chatty_core::tools::data_query_tool::TablePreview,
+        preview: chatty_tools_docs::data_query_tool::TablePreview,
         cx: &mut Context<Self>,
     ) {
         if self.last_auto_opened_table_id.as_deref() == Some(tool_id) {
@@ -2001,7 +1997,7 @@ impl ChatView {
 
     fn show_table(
         &mut self,
-        preview: chatty_core::tools::data_query_tool::TablePreview,
+        preview: chatty_tools_docs::data_query_tool::TablePreview,
         cx: &mut Context<Self>,
     ) {
         self.ensure_artifact_close_wired(cx);
@@ -5172,12 +5168,10 @@ mod delegation_run_tests {
                     "approval-1".into(),
                     "[shell] cargo test".into(),
                     false,
-                    Some(
-                        chatty_core::models::execution_approval_store::ApprovalAsker {
-                            agent: "coder".into(),
-                            chain: vec!["root".into(), "coder".into()],
-                        },
-                    ),
+                    Some(chatty_tool_api::execution_approval_store::ApprovalAsker {
+                        agent: "coder".into(),
+                        chain: vec!["root".into(), "coder".into()],
+                    }),
                     cx,
                 );
                 assert!(v.knows_input("approval-1"));

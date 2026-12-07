@@ -742,8 +742,6 @@ pub(super) mod named_virtual_agents {
     use chatty_core::agent_spec::AgentSpec;
     use chatty_core::factories::{AgentBuildContext, AgentClient, AgentServices};
     use chatty_core::models::clarification_store::ClarificationStore;
-    use chatty_core::models::execution_approval_store::ExecutionApprovalStore;
-    use chatty_core::models::write_approval_store::WriteApprovalStore;
     use chatty_core::services::virtual_agents::resolve_virtual_agents;
     use chatty_core::services::{StreamSurface, scenarios};
     use chatty_core::session::{SessionEvent, TurnPolicy, replay_scenario};
@@ -752,6 +750,8 @@ pub(super) mod named_virtual_agents {
     use chatty_core::settings::models::{ExecutionSettingsModel, ModuleSettingsModel};
     use chatty_core::tools::invoke_agent_tool::{InvokeAgentArgs, InvokeAgentTool};
     use chatty_core::tools::list_agents_tool::{ListAgentsTool, ListAgentsToolArgs};
+    use chatty_tool_api::execution_approval_store::ExecutionApprovalStore;
+    use chatty_tool_api::write_approval_store::WriteApprovalStore;
     use clap::Parser;
     use rig_agent::tool::{Tool, ToolContext};
 
@@ -1067,13 +1067,13 @@ mod declared_roles {
     use chatty_core::agent_spec::AgentSpec;
     use chatty_core::factories::{AgentBuildContext, AgentClient, AgentServices};
     use chatty_core::models::clarification_store::ClarificationStore;
-    use chatty_core::models::execution_approval_store::ExecutionApprovalStore;
-    use chatty_core::models::write_approval_store::WriteApprovalStore;
     use chatty_core::services::virtual_agents::resolve_virtual_agents;
     use chatty_core::settings::models::models_store::ModelConfig;
     use chatty_core::settings::models::providers_store::{ProviderConfig, ProviderType};
     use chatty_core::settings::models::{ExecutionSettingsModel, ModuleSettingsModel};
     use chatty_core::tools::list_agents_tool::{ListAgentsTool, ListAgentsToolArgs};
+    use chatty_tool_api::execution_approval_store::ExecutionApprovalStore;
+    use chatty_tool_api::write_approval_store::WriteApprovalStore;
     use clap::Parser;
     use parking_lot::Mutex;
     use rig_agent::tool::Tool;

@@ -619,8 +619,7 @@ async fn run(cli: Cli, usage: headless::usage_file::UsageRecorder) -> Result<()>
     // timeout and a fallback would lose the keys it cannot resolve.
     let non_interactive = acp_mode || cli.headless || cli.pipe || cli.participant_fd.is_some();
     chatty_core::init_repositories_with(
-        non_interactive
-            .then_some(chatty_core::settings::secret_store::NON_INTERACTIVE_KEYCHAIN_TIMEOUT),
+        non_interactive.then_some(chatty_secrets::NON_INTERACTIVE_KEYCHAIN_TIMEOUT),
     )
     .context("Failed to initialize settings repositories (is HOME set?)")?;
 
@@ -924,7 +923,7 @@ async fn run(cli: Cli, usage: headless::usage_file::UsageRecorder) -> Result<()>
                 execution_settings.workspace_dir.clone(),
                 matches!(
                     execution_settings.approval_mode,
-                    chatty_core::settings::models::execution_settings::ApprovalMode::AutoApproveAll
+                    chatty_tool_api::execution_types::ApprovalMode::AutoApproveAll
                 ),
                 // The leader's tool-group flags ride along with its provider
                 // flags: a worker reads the settings file itself, so without
@@ -1364,7 +1363,7 @@ fn apply_run_limits(
         execution_settings.memory_auto_extract = false;
     }
     if cli.auto_approve {
-        use chatty_core::settings::models::execution_settings::ApprovalMode;
+        use chatty_tool_api::execution_types::ApprovalMode;
         execution_settings.approval_mode = ApprovalMode::AutoApproveAll;
     }
     Ok(max_duration)
@@ -1885,7 +1884,7 @@ async fn discover_openai_compat(
     api_key: Option<&str>,
 ) -> Result<Vec<DiscoveredModel>> {
     let url = format!("{base_url}/models");
-    let client = chatty_core::services::http_client::default_client(15);
+    let client = chatty_guard::http_client::default_client(15);
 
     let mut req = client.get(&url);
     if let Some(key) = api_key {

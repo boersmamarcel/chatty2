@@ -1,6 +1,6 @@
 //! Inline table preview cards and artifact-panel table grid.
 
-use chatty_core::tools::data_query_tool::{INLINE_TABLE_MAX_HEIGHT_PX, TablePreview, TableSource};
+use chatty_tools_docs::data_query_tool::{INLINE_TABLE_MAX_HEIGHT_PX, TablePreview, TableSource};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants};
@@ -9,7 +9,7 @@ use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use super::OpenTable;
 use chatty_core::models::message_types::ToolCallBlock;
 use chatty_core::models::message_types::ToolCallState;
-use chatty_core::tools::data_query_tool::QueryDataOutput;
+use chatty_tools_docs::data_query_tool::QueryDataOutput;
 
 /// Extract structured table preview from a successful `query_data` tool output.
 pub fn extract_table_preview(tool_call: &ToolCallBlock) -> Option<TablePreview> {

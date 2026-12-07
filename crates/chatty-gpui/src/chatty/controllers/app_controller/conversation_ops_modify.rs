@@ -654,7 +654,7 @@ impl ChattyApp {
 
         // Drop the browser-manager registration (AGE-155) — a deleted
         // conversation's screencast, if any, has nothing left to be shown in.
-        chatty_core::services::browser::registry::unregister(&conv_id);
+        chatty_browser::browser::registry::unregister(&conv_id);
 
         // Remove from global store
         cx.update_global::<ConversationsStore, _>(|store, _cx| {

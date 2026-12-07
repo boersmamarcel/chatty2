@@ -239,7 +239,7 @@ pub enum StreamManagerEvent {
         is_sandboxed: bool,
         /// Who asked, when relayed up a call chain (AGE-646), shown outside
         /// the command rather than folded into it (AGE-751).
-        asker: Option<chatty_core::models::execution_approval_store::ApprovalAsker>,
+        asker: Option<chatty_tool_api::execution_approval_store::ApprovalAsker>,
     },
     ApprovalResolved {
         conversation_id: String,

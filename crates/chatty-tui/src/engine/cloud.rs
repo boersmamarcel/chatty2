@@ -18,7 +18,6 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, anyhow};
 use chatty_core::models::clarification_store::{ClarificationAnswer, ClarifyingQuestion};
-use chatty_core::models::execution_approval_store::ApprovalDetail;
 use chatty_core::repositories::{ConversationRepository, ConversationSqliteRepository};
 use chatty_core::services::hive_sync::{
     ALREADY_ANSWERED, ApiError, COULD_NOT_UPDATE, ConversationDetail, HiveConversationsApi,
@@ -29,6 +28,7 @@ use chatty_core::session::{
     AnswerOutcome, AttachOutcome, BrokerRequest, HostedFrame, HostedSession, InputAnswer,
     InputOutcome, connector_settings_url,
 };
+use chatty_tool_api::execution_approval_store::ApprovalDetail;
 
 use super::{ChatEngine, PendingApproval, PendingClarification};
 use crate::events::AppEvent;

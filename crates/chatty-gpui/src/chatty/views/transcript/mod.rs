@@ -22,7 +22,7 @@ pub type OpenArtifact = Rc<dyn Fn(ArtifactOpen, &mut App)>;
 /// Open a structured query snapshot in the artifact table view.
 #[derive(Clone, Debug)]
 pub struct TableOpen {
-    pub preview: chatty_core::tools::data_query_tool::TablePreview,
+    pub preview: chatty_tools_docs::data_query_tool::TablePreview,
 }
 
 pub type OpenTable = Rc<dyn Fn(TableOpen, &mut App)>;

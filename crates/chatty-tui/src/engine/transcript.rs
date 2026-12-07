@@ -170,7 +170,7 @@ impl Transcript {
         id: String,
         command: String,
         is_sandboxed: bool,
-        asker: Option<chatty_core::models::execution_approval_store::ApprovalAsker>,
+        asker: Option<chatty_tool_api::execution_approval_store::ApprovalAsker>,
     ) {
         if let Some(msg) = self.streaming_assistant_or_continuation() {
             msg.blocks.push(MessageBlock::Approval(ApprovalInfo {

@@ -114,12 +114,10 @@ fn formats_a_relayed_approvals_asker_outside_the_command() {
         command: "[shell] echo hi".to_string(),
         is_sandboxed: false,
         decision: None,
-        asker: Some(
-            chatty_core::models::execution_approval_store::ApprovalAsker {
-                agent: "kit-coder-0".to_string(),
-                chain: vec!["root".into(), "kit-lead".into(), "kit-coder".into()],
-            },
-        ),
+        asker: Some(chatty_tool_api::execution_approval_store::ApprovalAsker {
+            agent: "kit-coder-0".to_string(),
+            chain: vec!["root".into(), "kit-lead".into(), "kit-coder".into()],
+        }),
     };
     assert_eq!(
         format_approval_requested(&approval),
@@ -1941,8 +1939,7 @@ mod runner {
             filesystem_write_enabled: true,
             git_enabled: true,
             execute_code_enabled: true,
-            approval_mode:
-                chatty_core::settings::models::execution_settings::ApprovalMode::AutoApproveAll,
+            approval_mode: chatty_tool_api::execution_types::ApprovalMode::AutoApproveAll,
             workspace_dir: Some(workspace.path().to_string_lossy().into_owned()),
             max_agent_turns: 0,
             tool_loading,

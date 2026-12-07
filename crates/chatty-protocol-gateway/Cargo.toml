@@ -37,6 +37,7 @@ chatty-core = { path = "../chatty-core", optional = true, default-features = fal
 # A worker's image artifacts are typed by their bytes with rig's sniff, the
 # check `view_image` uses (AGE-1502). Already in the graph via chatty-core.
 rig-core = { workspace = true, optional = true }
+chatty-tool-api = { path = "../chatty-tool-api", optional = true }
 
 # `dup2`/`fcntl` between fork and exec: the runner hands a worker its end of
 # the socket pair at a fixed descriptor (ADR-0020).
@@ -95,4 +96,4 @@ default = []
 # rather than in either of them because the frame sequence a parent renders
 # has to have exactly one implementation; two would be free to drift, and
 # ADR-0011's first kill criterion is measured by diffing that sequence.
-worker = ["dep:chatty-core", "dep:rig-core"]
+worker = ["dep:chatty-core", "dep:chatty-tool-api", "dep:rig-core"]

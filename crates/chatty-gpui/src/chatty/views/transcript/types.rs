@@ -5,7 +5,7 @@ use std::time::Duration;
 use chatty_core::models::message_types::{
     ApprovalBlock, ClarificationBlock, ThinkingBlock, ToolCallBlock,
 };
-use chatty_core::tools::data_query_tool::TablePreview;
+use chatty_tools_docs::data_query_tool::TablePreview;
 
 use super::swarm_tree::SwarmTree;
 

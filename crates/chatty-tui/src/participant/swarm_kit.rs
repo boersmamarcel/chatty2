@@ -45,7 +45,7 @@ use chatty_core::services::virtual_agents::resolve_virtual_agents;
 use chatty_core::services::worker_start::{STOP_NOTE, WorkerStartFailure, parse_card};
 use chatty_core::services::{STALL_SCALE_ENV, install_progress_channel};
 use chatty_core::settings::models::ModuleSettingsModel;
-use chatty_core::settings::models::execution_settings::{ApprovalMode, ExecutionSettingsModel};
+use chatty_core::settings::models::execution_settings::ExecutionSettingsModel;
 use chatty_core::settings::models::models_store::ModelConfig;
 use chatty_core::settings::models::providers_store::{ProviderConfig, ProviderType};
 use chatty_core::settings::models::search_settings::SearchSettingsModel;
@@ -55,6 +55,7 @@ use chatty_core::tools::invoke_agent_tool::{
 };
 use chatty_core::tools::worker_executable;
 use chatty_fabric::HandoffContract;
+use chatty_tool_api::execution_types::ApprovalMode;
 use rig_agent::tool::{Tool, ToolContext};
 
 use super::broker::Broker;
@@ -2481,13 +2482,13 @@ impl chatty_core::services::lazy_broker::LazyBroker for StartedBroker {
 /// approval its tools raise; `approvals` answers them.
 pub(crate) struct KitRoot {
     agent: std::sync::Arc<chatty_core::factories::AgentClient>,
-    pub approvals: chatty_core::models::execution_approval_store::ExecutionApprovalStore,
+    pub approvals: chatty_tool_api::execution_approval_store::ExecutionApprovalStore,
     raised: tokio::sync::mpsc::UnboundedReceiver<
-        chatty_core::models::execution_approval_store::ApprovalNotification,
+        chatty_tool_api::execution_approval_store::ApprovalNotification,
     >,
     /// Each approval that left the store: answered, or withdrawn.
     pub resolved: tokio::sync::mpsc::UnboundedReceiver<
-        chatty_core::models::execution_approval_store::ApprovalResolution,
+        chatty_tool_api::execution_approval_store::ApprovalResolution,
     >,
     /// Where its `invoke_agent` sends delegation progress; empty until
     /// [`watch_progress`](Self::watch_progress).
@@ -2504,8 +2505,8 @@ impl KitRoot {
     pub(crate) async fn build_with_mode(kit: &SwarmKit, approval_mode: ApprovalMode) -> Self {
         use chatty_core::factories::{AgentBuildContext, AgentClient, AgentServices};
         use chatty_core::models::clarification_store::ClarificationStore;
-        use chatty_core::models::execution_approval_store::ExecutionApprovalStore;
-        use chatty_core::models::write_approval_store::WriteApprovalStore;
+        use chatty_tool_api::execution_approval_store::ExecutionApprovalStore;
+        use chatty_tool_api::write_approval_store::WriteApprovalStore;
 
         let _ = chatty_core::init_repositories();
         let mut approvals = ExecutionApprovalStore::new();
@@ -2598,7 +2599,7 @@ impl KitRoot {
     /// The next approval the root's tools raise.
     pub(crate) async fn next_approval(
         &mut self,
-    ) -> chatty_core::models::execution_approval_store::ApprovalNotification {
+    ) -> chatty_tool_api::execution_approval_store::ApprovalNotification {
         tokio::time::timeout(DEADLINE, self.raised.recv())
             .await
             .expect("an approval is raised before the deadline")
@@ -2606,12 +2607,12 @@ impl KitRoot {
     }
 
     pub(crate) fn deny(&self, id: &str) {
-        use chatty_core::models::execution_approval_store::ApprovalDecision;
+        use chatty_tool_api::execution_approval_store::ApprovalDecision;
         assert!(self.approvals.resolve(id, ApprovalDecision::Denied));
     }
 
     pub(crate) fn approve(&self, id: &str) {
-        use chatty_core::models::execution_approval_store::ApprovalDecision;
+        use chatty_tool_api::execution_approval_store::ApprovalDecision;
         assert!(self.approvals.resolve(id, ApprovalDecision::Approved));
     }
 }

@@ -8,11 +8,15 @@ name = "chatty"
 path = "src/main.rs"
 
 [dependencies]
+chatty-browser = { path = "../chatty-browser", default-features = false }
 chatty-core = { path = "../chatty-core", features = ["gpui-globals", "all-tools"] }
 chatty-fabric = { path = "../chatty-fabric" }
+chatty-guard = { path = "../chatty-guard" }
 chatty-module-registry = { path = "../chatty-module-registry" }
 chatty-protocol-gateway = { path = "../chatty-protocol-gateway" }
 chatty-terminal = { path = "../chatty-terminal" }
+chatty-tool-api = { path = "../chatty-tool-api" }
+chatty-tools-docs = { path = "../chatty-tools-docs" }
 chatty-wasm-runtime = { path = "../chatty-wasm-runtime" }
 
 # GPUI framework

@@ -5,8 +5,8 @@
 //! The coder's `human.approve` goes from its connection straight to the
 //! root's call: the lead never sees it.
 
-use chatty_core::settings::models::execution_settings::ApprovalMode;
 use chatty_core::testing::fake_model::{Reply, Script};
+use chatty_tool_api::execution_types::ApprovalMode;
 
 use super::swarm_kit::{AgentDef, Endpoint, KitRoot, ROOT_MODEL, SwarmKit};
 

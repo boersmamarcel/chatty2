@@ -158,11 +158,7 @@
 
 use crate::participant::{ParticipantFrame, TaskState};
 use chatty_core::models::clarification_store::{ClarificationAnswer, ClarificationStore};
-use chatty_core::models::execution_approval_store::{
-    self as approvals, ApprovalDecision, ApprovalDetail, ExecutionApprovalStore,
-};
 use chatty_core::models::token_usage::TokenUsage;
-use chatty_core::models::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
 use chatty_core::services::a2a_client::wire_usage;
 use chatty_core::services::budget_stop;
 use chatty_core::services::handoff::{self, HandoffContract, HandoffFinisher, HandoffResult};
@@ -173,6 +169,10 @@ use chatty_core::tools::invoke_agent_tool::InvokeAgentProgress;
 use chatty_core::tools::progress_text_for_event;
 use chatty_fabric::wire::{Opaque, TaskMetadata, WorkerSwarmItem};
 use chatty_fabric::{Answer, ApprovalKind, ApprovalRequest, ApprovalVerdict, AskRequest, Question};
+use chatty_tool_api::execution_approval_store::{
+    self as approvals, ApprovalDecision, ApprovalDetail, ExecutionApprovalStore,
+};
+use chatty_tool_api::write_approval_store::{WriteApprovalDecision, WriteApprovalStore};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1626,8 +1626,8 @@ mod tests {
     /// is the only thing that does.
     #[tokio::test]
     async fn human_ask_answered_approve_grants_nothing() {
-        use chatty_core::models::execution_approval_store::request_execution_approval;
-        use chatty_core::settings::models::execution_settings::ApprovalMode;
+        use chatty_tool_api::execution_approval_store::request_execution_approval;
+        use chatty_tool_api::execution_types::ApprovalMode;
 
         let mut execution = ExecutionApprovalStore::new();
         let (raised_tx, mut raised) = mpsc::unbounded_channel();

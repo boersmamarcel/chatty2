@@ -9,7 +9,10 @@ path = "src/main.rs"
 
 [dependencies]
 chatty-core = { path = "../chatty-core", features = ["excel", "pdf", "duckdb"] }
+chatty-guard = { path = "../chatty-guard" }
 chatty-module-registry = { path = "../chatty-module-registry" }
+chatty-secrets = { path = "../chatty-secrets" }
+chatty-tool-api = { path = "../chatty-tool-api" }
 chatty-wasm-runtime = { path = "../chatty-wasm-runtime" }
 # Participant mode (AGE-301): the broker socket's frames and its client half.
 # Already in the graph via chatty-module-registry / chatty-wasm-runtime; this

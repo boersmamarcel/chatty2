@@ -11,10 +11,11 @@ use std::process::Command;
 
 use chatty_core::agent_spec::{AgentSpec, PluginSpec};
 use chatty_core::settings::models::ModuleSettingsModel;
-use chatty_core::settings::models::execution_settings::{ApprovalMode, ExecutionSettingsModel};
+use chatty_core::settings::models::execution_settings::ExecutionSettingsModel;
 use chatty_core::settings::models::models_store::ModelConfig;
 use chatty_core::settings::models::providers_store::{ProviderConfig, ProviderType};
 use chatty_core::testing::fake_model::{FakeDaemon, Reply, Script};
+use chatty_tool_api::execution_types::ApprovalMode;
 use chatty_wasm_runtime::test_support::fixture_path;
 
 const MODEL: &str = "plugin-headless-model";
