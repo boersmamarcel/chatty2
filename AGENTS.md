@@ -38,7 +38,7 @@ crates/
 ├── chatty-tool-api/          # What a tool needs from its host: tool error mapping, path helpers,
 │                             #   write/execution approval stores, execution-settings types (AGE-2574)
 ├── chatty-browser/           # Built-in browser: CDP session, browser tools, SavedSession (AGE-2577)
-├── chatty-tools-docs/        # Document and data tools above chatty-tool-api (archive tools so far, AGE-2602)
+├── chatty-tools-docs/        # Document and data tools above chatty-tool-api (archive tools; phase 3b closed, chart tool and renderers stay in chatty-core, AGE-2646)
 ├── chatty-fabric/            # Broker's pure state: Directory, TaskTable, EdgeLog, Transport trait,
 │                             #   EndpointBudget/RunPermit, swarm.rs (nested-run event forwarding)
 ├── chatty-module-sdk/        # SDK for `wasm32-wasip2` modules (standalone)
