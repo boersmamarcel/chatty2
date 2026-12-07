@@ -2,7 +2,9 @@ name: Ship-auto guard
 
 # Enforces release safety on privileged PRs:
 # - Path deny-list for ANY PR labeled release:patch|minor|major
-# - For ship:auto subset: patch-only, require release:patch, prefer auto/* branch
+# - For ship:auto subset: patch-only (never release:minor/major), prefer auto/* branch.
+#   release:patch is no longer required (AGE-2653 D3, 2026-12-06): Hive ships with
+#   ship:auto only, and releases are cut by hand or on a schedule, not on every merge.
 #
 # Job always runs so it can be a required status check without blocking ordinary
 # PRs (those take the no-op path when no privileged release labels are present).
@@ -74,10 +76,6 @@ jobs:
           fi
           if echo "$LABELS" | tr ',' '\n' | grep -qx 'release:major'; then
             echo "::error::ship:auto PRs must not carry release:major (patch only)"
-            exit 1
-          fi
-          if ! echo "$LABELS" | tr ',' '\n' | grep -qx 'release:patch'; then
-            echo "::error::ship:auto PRs must also carry release:patch"
             exit 1
           fi
 
