@@ -1,0 +1,20 @@
+# chatty2's policy for Hive (ADR-0115; vault dev/design/repo-policy.md; AGE-2658).
+# Hive reads this file from main when it claims an issue, not from a pull request.
+# Changes to .hive/** always need a person. Hive's compiled gate-path list is a floor
+# this file can add to but never remove from.
+version: 1
+
+done:
+  # Counted as "done" besides the ruleset's required checks (test, check-reserved,
+  # guard). feature-matrix-ok summarises the four feature-matrix jobs (AGE-2663).
+  # The Docs reference drift check runs inside `test` (scripts/ci-checks.sh).
+  also:
+    - feature-matrix-ok
+  # Red on main today: blocks only when red on the pull request while green on its base.
+  baseline_red_ok:
+    - cargo-deny
+
+needs_person:
+  # Hive's floor already holds .github/**, **/CODEOWNERS, the agent presets and the
+  # preamble builder for this repository.
+  gate_paths: []
