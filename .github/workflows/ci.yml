@@ -417,6 +417,23 @@ jobs:
       - name: Check chatty-core (${{ matrix.name }})
         run: cargo check -p chatty-core ${{ matrix.flags }} --locked
 
+  # One check that always reports (AGE-2663): `feature-matrix` is skipped on most
+  # pull requests, and a skipped matrix job never reports its per-entry names, so
+  # those names cannot be required. This job passes when `feature-matrix` passed
+  # or was skipped and fails when it failed or was cancelled. Require this name in
+  # the ruleset, not the matrix entries.
+  feature-matrix-ok:
+    needs: feature-matrix
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: feature-matrix passed or was skipped
+        run: |
+          case "${{ needs.feature-matrix.result }}" in
+            success|skipped) echo "feature-matrix: ${{ needs.feature-matrix.result }}" ;;
+            *) echo "feature-matrix: ${{ needs.feature-matrix.result }}" >&2; exit 1 ;;
+          esac
+
   # The Windows compile, at PR time. `warm-release-cache` below builds Windows
   # too, but only on pushes to main and only on a cache miss, so the first
   # reliable signal was release.yml's build-windows — after the merge, and too
