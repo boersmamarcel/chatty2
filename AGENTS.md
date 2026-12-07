@@ -306,6 +306,11 @@ repository's CI. Nothing to do on your side but wait for it.
 job runs, never into a workflow file: `.github/**` is a gate path, and a pull
 request that edits one is held for a person.
 
+A process spawn in chatty-core, chatty-browser or chatty-secrets goes through
+`chatty_guard::process::command` / `async_command`, not `Command::new`;
+`scripts/check-spawn.sh` fails otherwise (test code and files listed in
+`scripts/spawn-allowlist.txt` with a reason are exempt).
+
 `cargo test` checks the lock for the default feature set on every pull request
 (`prompt_surface_matches_lock`). When you add, remove, rename or reword a tool
 **on purpose**, run `scripts/prompt-surface.sh --update --all` and commit
