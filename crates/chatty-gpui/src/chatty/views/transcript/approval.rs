@@ -16,7 +16,7 @@ pub type ApprovalCallback = Arc<dyn Fn(bool, &mut App) + Send + Sync>;
 /// [`ApprovalDetail::description`] builds — the same tag a direct (unrelayed)
 /// approval already carries — never the asker.
 ///
-/// [`ApprovalDetail::description`]: chatty_core::models::execution_approval_store::ApprovalDetail::description
+/// [`ApprovalDetail::description`]: chatty_tool_api::execution_approval_store::ApprovalDetail::description
 fn relayed_approval_title(agent: &str, command: &str) -> String {
     if let Some(cmd) = command.strip_prefix("[shell] ") {
         format!("{agent} asks to run `{cmd}`")

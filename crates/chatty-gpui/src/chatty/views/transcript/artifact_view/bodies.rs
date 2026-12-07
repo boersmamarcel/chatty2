@@ -897,7 +897,7 @@ mod pptx_pager_tests {
 #[cfg(test)]
 mod pdf_raster_width_tests {
     use super::{PDF_RASTER_MAX_WIDTH, PDF_RASTER_STEP, pdf_raster_width_for};
-    use chatty_core::services::pdf_thumbnail::PREVIEW_WIDTH;
+    use chatty_tools_docs::pdf_thumbnail::PREVIEW_WIDTH;
 
     #[test]
     fn narrow_panels_keep_the_preview_raster() {

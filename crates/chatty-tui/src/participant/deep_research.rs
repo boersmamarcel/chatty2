@@ -32,11 +32,12 @@ use chatty_core::services::team_report::{
     citations_outside_notes, finish_file, note_in_result, note_urls,
 };
 use chatty_core::session::{AgentSession, AgentSessionConfig, SessionEvent, TurnInput};
-use chatty_core::settings::models::execution_settings::{ApprovalMode, ExecutionSettingsModel};
+use chatty_core::settings::models::execution_settings::ExecutionSettingsModel;
 use chatty_core::settings::models::models_store::ModelConfig;
 use chatty_core::settings::models::providers_store::{ProviderConfig, ProviderType};
 use chatty_core::testing::fake_model::{Reply, Script};
 use chatty_fabric::{EdgeKind, EdgeRow};
+use chatty_tool_api::execution_types::ApprovalMode;
 use serde_json::{Value, json};
 
 use super::swarm_kit::{AgentDef, Endpoint, StartedBroker, SwarmKit};

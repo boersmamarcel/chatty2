@@ -11,8 +11,8 @@
 //! raises it on its store, which is the human's card. The verdict goes
 //! back to the coder's request the same way.
 
-use chatty_core::models::execution_approval_store::ApprovalNotification;
 use chatty_core::testing::fake_model::{RecordedRequest, Reply, Script};
+use chatty_tool_api::execution_approval_store::ApprovalNotification;
 
 use super::swarm_kit::{AgentDef, Endpoint, KitRoot, ROOT_MODEL, SwarmKit};
 

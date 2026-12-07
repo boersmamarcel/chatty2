@@ -12,12 +12,13 @@ use chatty_core::hive::ModuleMeter;
 use chatty_core::services::plugin_llm::PluginLlmProvider;
 #[cfg(unix)]
 use chatty_core::services::virtual_agents::resolve_virtual_agents;
-use chatty_core::settings::models::execution_settings::{ApprovalMode, ExecutionSettingsModel};
+use chatty_core::settings::models::execution_settings::ExecutionSettingsModel;
 use chatty_core::settings::models::extensions_store::ExtensionsModel;
 use chatty_core::settings::models::models_store::{ModelsModel, resolve_model_query};
 use chatty_core::settings::models::providers_store::ProviderModel;
 use chatty_module_registry::{ModuleGrants, ModuleManifest, ModuleRegistry};
 use chatty_protocol_gateway::ProtocolGateway;
+use chatty_tool_api::execution_types::ApprovalMode;
 use chatty_wasm_runtime::{Capability, CompletionResponse, LlmProvider, Message, ResourceLimits};
 use gpui::{App, AsyncApp};
 use std::path::Path;

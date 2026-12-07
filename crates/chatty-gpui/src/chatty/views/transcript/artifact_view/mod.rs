@@ -6,19 +6,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::assets::CustomIcon;
-use chatty_core::services::browser::{
+use chatty_browser::browser::{
     BrowserManager, BrowserSession, BrowserTab, ControlHolder, InputModifiers, KeyInput,
     MouseAction, MouseButtonKind, MouseInput, ScreencastFrame, ScreencastUpdate,
 };
-use chatty_core::services::pdf_thumbnail::{
-    PREVIEW_WIDTH, PdfThumbnailError, pdf_page_count, render_pdf_page,
-};
-use chatty_core::services::pptx_render::{PptxRenderError, render_slide, slide_count};
 use chatty_core::tools::chart_tool::ChartSpec;
-use chatty_core::tools::data_query_tool::{
+use chatty_tools_docs::data_query_tool::{
     FILE_PREVIEW_MAX_ROWS, TablePreview, load_file_table_preview,
 };
-use chatty_core::tools::pptx_tool::{pptx_slides_to_text, read_pptx_slides};
+use chatty_tools_docs::pdf_thumbnail::{
+    PREVIEW_WIDTH, PdfThumbnailError, pdf_page_count, render_pdf_page,
+};
+use chatty_tools_docs::pptx_render::{PptxRenderError, render_slide, slide_count};
+use chatty_tools_docs::pptx_tool::{pptx_slides_to_text, read_pptx_slides};
 use std::ops::Range;
 use tokio::sync::mpsc;
 
@@ -500,7 +500,7 @@ impl ArtifactView {
         self.review_sections.clear();
         self.pause_browser(cx);
         let next_path = match &preview.source {
-            chatty_core::tools::data_query_tool::TableSource::File { path } => {
+            chatty_tools_docs::data_query_tool::TableSource::File { path } => {
                 Some(PathBuf::from(path))
             }
             _ => None,

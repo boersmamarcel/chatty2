@@ -468,7 +468,7 @@ impl ChatView {
         id: String,
         command: String,
         is_sandboxed: bool,
-        asker: Option<chatty_core::models::execution_approval_store::ApprovalAsker>,
+        asker: Option<chatty_tool_api::execution_approval_store::ApprovalAsker>,
         cx: &mut Context<Self>,
     ) {
         debug!(approval_id = %id, command = %command, sandboxed = is_sandboxed, "UI: handle_approval_requested called");

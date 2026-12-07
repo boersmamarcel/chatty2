@@ -142,7 +142,7 @@ pub(super) async fn download_file(
     path: &PathBuf,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = chatty_core::services::http_client::default_client(120);
+    let client = chatty_guard::http_client::default_client(120);
     let response = client.get(url).send().await?;
 
     if !response.status().is_success() {

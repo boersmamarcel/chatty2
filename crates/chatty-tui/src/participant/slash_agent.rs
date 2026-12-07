@@ -159,7 +159,7 @@ async fn slash_agent_delegation_builds_tree() {
 /// the notification was dropped and the worker waited out its timeout.
 #[tokio::test]
 async fn slash_agent_relays_a_worker_approval() {
-    use chatty_core::models::execution_approval_store::ApprovalDecision;
+    use chatty_tool_api::execution_approval_store::ApprovalDecision;
 
     let kit = SwarmKit::start_asking(
         vec![AgentDef::new(ANALYST, ANALYST_MODEL, Endpoint::Ndjson)],

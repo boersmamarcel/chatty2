@@ -87,7 +87,7 @@ pub struct PendingApproval {
     pub id: String,
     pub command: String,
     pub is_sandboxed: bool,
-    pub asker: Option<chatty_core::models::execution_approval_store::ApprovalAsker>,
+    pub asker: Option<chatty_tool_api::execution_approval_store::ApprovalAsker>,
     /// When the prompt appeared. Keys in the first [`APPROVAL_ARM_DELAY`]
     /// are ignored, so a `y` typed into a draft before the prompt showed up
     /// cannot approve it (AGE-1277).
@@ -160,7 +160,7 @@ pub struct ApprovalInfo {
     pub command: String,
     pub is_sandboxed: bool,
     pub decision: Option<bool>,
-    pub asker: Option<chatty_core::models::execution_approval_store::ApprovalAsker>,
+    pub asker: Option<chatty_tool_api::execution_approval_store::ApprovalAsker>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3134,7 +3134,7 @@ mod tests {
                     id: "a1".into(),
                     command: "rm -rf build".into(),
                     is_sandboxed: false,
-                    detail: chatty_core::models::execution_approval_store::ApprovalDetail::exec(
+                    detail: chatty_tool_api::execution_approval_store::ApprovalDetail::exec(
                         "rm -rf build",
                     ),
                 }),

@@ -43,7 +43,7 @@ pub enum AppEvent {
         /// Who asked, when this approval was relayed up a call chain
         /// (AGE-646): shown outside the command, never folded into it
         /// (AGE-751).
-        asker: Option<chatty_core::models::execution_approval_store::ApprovalAsker>,
+        asker: Option<chatty_tool_api::execution_approval_store::ApprovalAsker>,
     },
     ApprovalResolved {
         id: String,

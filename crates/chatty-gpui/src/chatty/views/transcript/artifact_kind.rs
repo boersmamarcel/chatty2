@@ -692,8 +692,8 @@ mod tests {
     /// type already derives `Deserialize` for the model to call it.
     #[tokio::test]
     async fn write_pptx_fixture_reports_slides_and_never_decodes_as_source() {
-        use chatty_core::services::filesystem_service::FileSystemService;
-        use chatty_core::tools::pptx_tool::{WritePptxTool, read_pptx_slides};
+        use chatty_guard::filesystem_service::FileSystemService;
+        use chatty_tools_docs::pptx_tool::{WritePptxTool, read_pptx_slides};
         use rig_agent::tool::{Tool, ToolContext};
         use std::sync::Arc;
 

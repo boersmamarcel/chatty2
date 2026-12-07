@@ -1175,12 +1175,10 @@ mod tests {
             command: "[shell] echo hi".into(),
             is_sandboxed: false,
             decision: None,
-            asker: Some(
-                chatty_core::models::execution_approval_store::ApprovalAsker {
-                    agent: "kit-coder-0".into(),
-                    chain: vec!["root".into(), "kit-lead".into(), "kit-coder".into()],
-                },
-            ),
+            asker: Some(chatty_tool_api::execution_approval_store::ApprovalAsker {
+                agent: "kit-coder-0".into(),
+                chain: vec!["root".into(), "kit-lead".into(), "kit-coder".into()],
+            }),
         };
         let mut lines = Vec::new();
         render_approval(&mut lines, &approval, true);

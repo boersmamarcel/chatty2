@@ -12,13 +12,13 @@ use std::sync::{Arc, Mutex};
 
 use chatty_core::factories::agent_factory::{AgentBuildContext, AgentClient, AgentServices};
 use chatty_core::models::clarification_store::ClarificationStore;
-use chatty_core::models::execution_approval_store::ExecutionApprovalStore;
-use chatty_core::models::write_approval_store::WriteApprovalStore;
 use chatty_core::services::team::load_team;
 use chatty_core::services::virtual_agents::resolve_virtual_agents;
 use chatty_core::settings::models::models_store::ModelConfig;
 use chatty_core::settings::models::providers_store::{ProviderConfig, ProviderType};
 use chatty_core::settings::models::{ExecutionSettingsModel, ModuleSettingsModel};
+use chatty_tool_api::execution_approval_store::ExecutionApprovalStore;
+use chatty_tool_api::write_approval_store::WriteApprovalStore;
 use clap::Parser;
 use serde_json::{Value, json};
 
