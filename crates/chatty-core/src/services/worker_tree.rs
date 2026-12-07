@@ -776,13 +776,13 @@ fn kill_process_group(_group: Option<i32>) {}
 fn shell_command(command: &str) -> tokio::process::Command {
     #[cfg(windows)]
     {
-        let mut cmd = tokio::process::Command::new("cmd");
+        let mut cmd = chatty_guard::process::async_command("cmd");
         cmd.arg("/C").arg(command);
         cmd
     }
     #[cfg(not(windows))]
     {
-        let mut cmd = tokio::process::Command::new("sh");
+        let mut cmd = chatty_guard::process::async_command("sh");
         cmd.arg("-c").arg(command);
         cmd
     }

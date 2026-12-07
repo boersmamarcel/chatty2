@@ -729,7 +729,7 @@ impl McpConnection {
             BrowserPlatform::Other
         };
         let (program, args) = browser_launch_argv(platform, url)?;
-        std::process::Command::new(program).args(args).spawn()?;
+        chatty_guard::process::command(program).args(args).spawn()?;
         Ok(())
     }
 

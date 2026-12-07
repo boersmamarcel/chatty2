@@ -144,7 +144,7 @@ impl GitService {
         let root = validator.workspace_root().to_path_buf();
 
         // Verify git is installed
-        let git_check = tokio::process::Command::new("git")
+        let git_check = chatty_guard::process::async_command("git")
             .arg("--version")
             .output()
             .await
@@ -155,7 +155,7 @@ impl GitService {
         }
 
         // Verify workspace is a git repository
-        let repo_check = tokio::process::Command::new("git")
+        let repo_check = chatty_guard::process::async_command("git")
             .args(["rev-parse", "--git-dir"])
             .current_dir(&root)
             .output()
@@ -557,7 +557,7 @@ impl GitService {
         }
         args.push(branch);
 
-        let output = tokio::process::Command::new("git")
+        let output = chatty_guard::process::async_command("git")
             .args(&args)
             .current_dir(&self.workspace_root)
             .output()

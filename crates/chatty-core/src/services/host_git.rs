@@ -62,7 +62,7 @@ fn pins(root: &Path) -> Result<Option<PathBuf>, String> {
 pub(crate) async fn host_git(root: &Path) -> Result<tokio::process::Command, String> {
     let pinned = pins(root)?;
     let base = || {
-        let mut command = tokio::process::Command::new("git");
+        let mut command = chatty_guard::process::async_command("git");
         command
             .args(HOST_GIT_HARDENING)
             .env("GIT_TERMINAL_PROMPT", "0")

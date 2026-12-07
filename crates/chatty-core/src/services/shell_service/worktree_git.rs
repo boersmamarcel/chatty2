@@ -153,7 +153,7 @@ fn branch_ref(git_dir: &Path) -> Option<String> {
 /// Empty where the host has no identity either.
 pub(super) fn identity(workspace: &Path) -> Vec<(String, String)> {
     let get = |key: &str| {
-        let out = std::process::Command::new("git")
+        let out = chatty_guard::process::command("git")
             .args(["config", "--get", key])
             .current_dir(workspace)
             .stdin(std::process::Stdio::null())

@@ -3,7 +3,7 @@
 //! branch it is on. Kept in `<data dir>/chatty/recent-folders.json`.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// How many folders are remembered.
 pub const MAX_RECENT: usize = 8;
@@ -30,7 +30,7 @@ pub fn folder_info(path: &Path) -> FolderInfo {
         || path.to_string_lossy().to_string(),
         |name| name.to_string_lossy().to_string(),
     );
-    let branch = Command::new("git")
+    let branch = chatty_guard::process::command("git")
         .arg("-C")
         .arg(path)
         .args(["symbolic-ref", "--short", "-q", "HEAD"])
@@ -80,6 +80,7 @@ pub fn note_recent(data_dir: &Path, path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn a_folder_is_remembered_once_and_goes_first() {

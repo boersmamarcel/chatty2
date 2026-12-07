@@ -57,7 +57,7 @@ impl TmuxSource {
     }
 
     async fn tmux(&self, args: &[&str]) -> anyhow::Result<std::process::Output> {
-        let mut command = tokio::process::Command::new("tmux");
+        let mut command = chatty_guard::process::async_command("tmux");
         if let Some(name) = &self.socket_name {
             command.arg("-L").arg(name);
         }
