@@ -26,7 +26,7 @@ Two of them sit *below* chatty-core:
 |:------|:--------|
 | **chatty-fabric** | The broker's pure state (ADR-0020): who is on the fabric, which runs are in flight, the edge log, and the `Transport` trait `invoke_agent`/`list_agents` call through |
 | **chatty-guard** | The network and file guards (AGE-2571): `ssrf_guard`, `path_validator`, `no_follow_write`, `filesystem_service`, `http_client`. `#![forbid(unsafe_code)]` |
-| **chatty-tools-docs** | The document and data tools (AGE-2602, phase 3b). So far the archive tools (`archive_tool`: `list_archive`, `extract_archive`) behind the `archive` feature, which `chatty-core`'s `archive` feature forwards |
+| **chatty-tools-docs** | The document and data tools (AGE-2602, phase 3b). So far the archive tools (`archive_tool`: `list_archive`, `extract_archive`) behind the `archive` feature, which `chatty-core`'s `archive` feature forwards. Phase 3b is closed (see below) |
 | **chatty-browser** | The built-in browser (AGE-2577): the CDP session (`browser`), `browser_tools`, `browser_use_tool` and `SavedSession`. The heavy dependencies sit behind its `browser` feature, which `chatty-core`'s `browser` feature forwards |
 
 Both chatty-core and chatty-protocol-gateway depend on chatty-fabric, so it depends
@@ -48,6 +48,13 @@ or the spend gate (`crates/chatty-tools-docs/tests/no_heavy_deps.rs` fails the b
 does). chatty-core re-exports `archive_tool` at `chatty_core::tools::archive_tool`. The one
 test that needs the pdf and docx tools, `a_zip_with_a_pdf_and_a_docx_is_listed_extracted_and_read`,
 stays in chatty-core (`tools/archive_read_tests.rs`).
+
+Phase 3b is closed. The chart tool (`create_chart`), `chart_svg_renderer`,
+`mermaid_renderer_service` and `math_renderer_service` stay in `chatty-core`, by decision
+[AGE-2646](https://linear.app/agents-research/issue/AGE-2646/decide-where-the-chart-tool-and-its-renderers-live-follow-up-to-age)
+(2026-12-07): the phase isolates parsers of untrusted files, while the chart tool renders specs the
+model writes, and moving them would need a `gpui`-free renderer crate or a seam in `chatty-tool-api`.
+Do not file the move again.
 
 chatty-browser depends on chatty-tool-api and chatty-guard, never on chatty-core or
 chatty-secrets (`crates/chatty-browser/tests/no_heavy_deps.rs` fails the build if it does).
