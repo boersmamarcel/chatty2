@@ -1817,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-browser"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "base64 0.22.1",
  "chatty-guard",
@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-core"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-fabric"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "async-trait",
  "futures",
@@ -1939,14 +1939,14 @@ dependencies = [
 
 [[package]]
 name = "chatty-flow"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "thiserror 2.0.20",
 ]
 
 [[package]]
 name = "chatty-gpui"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-guard"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2015,7 +2015,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-module-registry"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "anyhow",
  "chatty-wasm-runtime",
@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-optimize"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "csv",
  "rand 0.8.8",
@@ -2046,7 +2046,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-playbook"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "serde",
  "serde_json",
@@ -2055,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-protocol-gateway"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2088,7 +2088,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-secrets"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "keyring",
  "serde_json",
@@ -2099,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-terminal"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "alacritty_terminal",
  "nix 0.31.3",
@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-tool-api"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "anyhow",
  "chatty-fabric",
@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-tools-docs"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "anyhow",
  "calamine 0.39.0",
@@ -2167,7 +2167,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-trace"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "serde_json",
  "thiserror 2.0.20",
@@ -2175,7 +2175,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-tui"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "chatty-wasm-runtime"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5686,7 +5686,7 @@ dependencies = [
 
 [[package]]
 name = "hive-client"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -5712,7 +5712,7 @@ dependencies = [
 
 [[package]]
 name = "hive-e2e"
-version = "0.9.37"
+version = "0.9.38"
 dependencies = [
  "axum",
  "base64 0.22.1",
