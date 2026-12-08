@@ -96,7 +96,7 @@ pub(crate) fn register_actions(cx: &mut App) {
     });
     cx.on_action(|_: &Quit, cx: &mut App| {
         debug!("Quit action triggered");
-        chatty::services::cleanup_thumbnails();
+        chatty_tools_docs::pdf_thumbnail::cleanup_thumbnails();
 
         // Stop all active streams gracefully
         if let Some(manager) = cx

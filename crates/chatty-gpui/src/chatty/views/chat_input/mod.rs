@@ -48,7 +48,6 @@ use std::sync::Arc;
 use tracing::{debug, warn};
 
 use super::attachment_validation::validate_attachment;
-use crate::chatty::services::pdf_thumbnail::render_pdf_thumbnail;
 use crate::settings::models::providers_store::ProviderType;
 use chatty_core::at_mention::{AtFiles, mention_blocks};
 use chatty_core::services::composer_context::{
@@ -58,6 +57,7 @@ use chatty_core::services::recent_folders::FolderInfo;
 use chatty_core::services::team_choices::TeamChoice;
 use chatty_core::services::terminal::context::{TerminalContext, split_terminal_context};
 use chatty_core::token_budget::counter::TokenCounter;
+use chatty_tools_docs::pdf_thumbnail::render_pdf_thumbnail;
 use std::collections::HashMap;
 use tokio::sync::RwLock;
 
