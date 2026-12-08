@@ -209,6 +209,18 @@ const CURATED_CATALOG: &[CuratedMcpEntry] = &[
              Alternatively provide a Linear API key as the API key (sent as a bearer token).",
         default_enabled: false,
     },
+    CuratedMcpEntry {
+        id: "mcp-homey",
+        slug: "homey",
+        display_name: "Homey",
+        url: "https://mcp.athom.com",
+        transport: CuratedMcpTransport::StreamableHttp,
+        description: "Check and control your Homey devices and start Flows, Advanced Flows, and \
+             Moods through Athom's hosted MCP server.",
+        docs_url: "https://homey.app/nl-nl/news/ontdek-de-homey-mcp-server/",
+        auth_notes: "OAuth — sign in with your Homey account when prompted by the MCP server.",
+        default_enabled: false,
+    },
 ];
 
 /// Ensure every entry in [`curated_catalog`] is present in the extensions
@@ -269,6 +281,7 @@ mod tests {
         assert!(ids.contains(&"mcp-google-drive"));
         assert!(ids.contains(&"mcp-github"));
         assert!(ids.contains(&"mcp-linear"));
+        assert!(ids.contains(&"mcp-homey"));
     }
 
     #[test]

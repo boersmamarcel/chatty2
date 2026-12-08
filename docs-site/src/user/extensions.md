@@ -38,6 +38,7 @@ A handful of well-known services are pre-loaded under **Installed**, disabled un
 | **Google Calendar**, **Gmail**, **Google Drive** | Events, mail, files | Sign in with your Google account when prompted |
 | **GitHub** | Repositories, issues and pull requests | Required — paste a GitHub personal access token as the API key (browser sign-in is not available) |
 | **Linear** | Issues, projects and comments | Sign in to your Linear workspace, or paste a Linear API key |
+| **Homey** | Check and control devices; start Flows, Advanced Flows and Moods | Sign in with your Homey account |
 
 Sign-in tokens stay on your machine. The maintained list, with each service's connection notes, is on the [curated MCP catalog](../dev/architecture/curated-mcp-catalog.md) page.
 
