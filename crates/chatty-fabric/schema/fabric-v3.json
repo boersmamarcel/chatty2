@@ -427,6 +427,12 @@
           "default": false,
           "type": "boolean"
         },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "prompt": {
           "type": "string"
         },
