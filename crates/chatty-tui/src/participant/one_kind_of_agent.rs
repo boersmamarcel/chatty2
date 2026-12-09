@@ -114,6 +114,7 @@ async fn a_spec_with_a_plugin_is_listed_and_reached_like_any_local_agent() {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await

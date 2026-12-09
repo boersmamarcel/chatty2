@@ -180,6 +180,7 @@ fn invoke(agent: &str) -> CallRequest {
         spawn_context: None,
         remaining: Default::default(),
         run: None,
+        model: None,
     })
 }
 

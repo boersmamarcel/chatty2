@@ -90,6 +90,7 @@ fn invoke(agent: &str, run: Option<&str>) -> InvokeAgentParams {
         spawn_context: None,
         remaining: Remaining::default(),
         run: run.map(str::to_string),
+        model: None,
     }
 }
 

@@ -1726,3 +1726,49 @@ fn best_of_names_only_agents_it_delegates_to() {
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors.iter().all(|e| matches!(e, SpecError::BadBestOf(_))));
 }
+
+/// ADR-0123: a caller's model wins over a spec's default, a pinned spec keeps its own and
+/// says so, and no request keeps the spec's.
+#[test]
+fn a_callers_model_choice_and_a_pinned_spec() {
+    let free = AgentSection {
+        name: "coder".into(),
+        model: Some("claude-sonnet-5-5".into()),
+        ..AgentSection::default()
+    };
+    assert_eq!(
+        free.choose_model(Some("opus")).model.as_deref(),
+        Some("opus")
+    );
+    assert_eq!(
+        free.choose_model(None).model.as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+    assert_eq!(
+        free.choose_model(Some("  ")).model.as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+    assert!(free.choose_model(Some("opus")).note.is_none());
+
+    let pinned = AgentSection {
+        name: "reviewer".into(),
+        model: Some("claude-opus-5-5".into()),
+        model_fixed: true,
+        ..AgentSection::default()
+    };
+    let choice = pinned.choose_model(Some("haiku"));
+    assert_eq!(choice.model.as_deref(), Some("claude-opus-5-5"));
+    assert!(
+        choice
+            .note
+            .unwrap()
+            .contains("the requested `haiku` was not used")
+    );
+
+    let toml = "[agent]\nname = \"reviewer\"\nmodel = \"claude-opus-5-5\"\nmodel_fixed = true\n";
+    let spec: AgentSpec = toml::from_str(toml).unwrap();
+    assert!(spec.agent.model_fixed);
+    let toml = "[agent]\nname = \"coder\"\n";
+    let spec: AgentSpec = toml::from_str(toml).unwrap();
+    assert!(!spec.agent.model_fixed);
+}

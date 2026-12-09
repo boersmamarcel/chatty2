@@ -575,6 +575,7 @@ fn invoke_files_round_trip_absent_empty_and_named() {
                 spawn_context: None,
                 remaining: Default::default(),
                 run: None,
+                model: None,
             }),
         };
         let line = worker.encode(&call).unwrap().unwrap();
@@ -608,6 +609,7 @@ fn calls_map_to_requests_and_back() {
             spawn_context: None,
             remaining: Default::default(),
             run: None,
+            model: None,
         }),
     };
     let line = worker.encode(&invoke).unwrap().unwrap();

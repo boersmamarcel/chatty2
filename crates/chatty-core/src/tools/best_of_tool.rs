@@ -130,6 +130,7 @@ impl BestOfTool {
                     include_trace: true,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await

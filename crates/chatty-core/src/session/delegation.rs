@@ -88,6 +88,7 @@ pub(super) fn delegation_stream(
             include_trace: false,
             handle: None,
             files: None,
+            model: None,
         };
         let call = async move {
             match tool {

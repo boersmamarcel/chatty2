@@ -877,6 +877,7 @@ mod tests {
                         include_trace: false,
                         handle: None,
                         files: None,
+                        model: None,
                     },
                 )
                 .await

@@ -674,6 +674,7 @@ impl SwarmKit {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await
@@ -1747,6 +1748,7 @@ async fn cancel_reaps_the_subtree() {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await
@@ -2247,6 +2249,7 @@ async fn spawn_context_is_clamped() {
                         spawn_context: Some(Box::new(context)),
                         remaining: Default::default(),
                         run: None,
+                        model: None,
                     }))
                     .await
                     .expect("the call goes out");
@@ -3032,6 +3035,7 @@ async fn messages_dropped_with_recipient_e2e() {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await
@@ -3333,6 +3337,7 @@ async fn cancelled_permit_wait_makes_no_model_call() {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await

@@ -56,6 +56,11 @@ pub struct InvokeAgentParams {
     /// only carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<String>>,
+    /// The model the caller chose for the callee (ADR-0123): a tier or an
+    /// exact model id. `None` (absent on the wire) keeps the callee's own.
+    /// The host decides what it runs on; the fabric only carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// What a spawned worker starts from: where its tree goes, what its branch
@@ -534,6 +539,7 @@ mod tests {
                     spawn_context: None,
                     remaining: Default::default(),
                     run: None,
+                    model: None,
                 }))
                 .await
                 .unwrap()

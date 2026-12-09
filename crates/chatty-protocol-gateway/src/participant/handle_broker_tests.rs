@@ -233,6 +233,7 @@ impl Kit {
                 spawn_context: None,
                 remaining: Remaining::default(),
                 run: run.map(str::to_string),
+                model: None,
             }),
         );
         while let Some(event) = stream.next().await {
@@ -487,6 +488,7 @@ async fn an_owners_end_ends_its_handles() {
                     spawn_context: None,
                     remaining: Remaining::default(),
                     run: None,
+                    model: None,
                 }),
             );
             while stream.next().await.is_some() {}

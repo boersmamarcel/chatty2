@@ -28,6 +28,7 @@ fn args(prompt: &str, handle: Option<&str>) -> InvokeAgentArgs {
         include_trace: false,
         handle: handle.map(str::to_string),
         files: None,
+        model: None,
     }
 }
 

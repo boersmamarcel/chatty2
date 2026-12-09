@@ -246,6 +246,7 @@ fn root_call(calls: &BrokerCalls, agent: &str) -> CallStream {
             spawn_context: None,
             remaining: Default::default(),
             run: None,
+            model: None,
         }),
     )
 }

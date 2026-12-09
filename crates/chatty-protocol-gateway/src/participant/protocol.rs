@@ -197,6 +197,11 @@ pub struct DelegatedTask {
     /// already-connected participant, is refused with one, so it is only
     /// ever set on a new worker's task.
     pub files: Option<Vec<String>>,
+    /// The model the call asked for (ADR-0123): stays with the broker, like
+    /// `files`, and the runner applies it when it starts the worker, after
+    /// the spec's pin ([`chatty_core::agent_spec`] `model_fixed`) and the
+    /// host's limits. `None` keeps the worker's own.
+    pub model: Option<String>,
 }
 
 /// What a broker call stamps on the task it starts (DP-2): the gate's
@@ -244,7 +249,14 @@ impl DelegatedTask {
             resume: None,
             attach: None,
             files: None,
+            model: None,
         }
+    }
+
+    /// The model the call asked for (ADR-0123).
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model;
+        self
     }
 
     /// Which of the caller's input files the worker gets (AGE-1735).
