@@ -1150,6 +1150,7 @@ impl InvokeAgentTool {
     /// Delegate to local role `agent` over `transport` (ADR-0020, BI-4):
     /// the same progress, answer and failures as the A2A path, from the
     /// broker's call frames instead of an SSE stream.
+    #[allow(clippy::too_many_arguments)]
     async fn call_over_fabric(
         &self,
         transport: &dyn Transport,
