@@ -250,6 +250,7 @@ async fn stubbed_third_party_peer_question_shows_its_origin() {
                         include_trace: false,
                         handle: None,
                         files: None,
+                        model: None,
                     },
                 )
                 .await
@@ -281,6 +282,7 @@ async fn stubbed_third_party_peer_question_shows_its_origin() {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await

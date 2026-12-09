@@ -159,6 +159,7 @@ async fn broker_run(events: Vec<SessionEvent>) -> BrokerRun {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await;
@@ -579,6 +580,7 @@ mod evidence {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await;
@@ -850,6 +852,7 @@ pub(super) mod named_virtual_agents {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await
@@ -1375,6 +1378,7 @@ mod spend_cap {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await

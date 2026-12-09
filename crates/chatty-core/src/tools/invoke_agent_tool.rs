@@ -189,6 +189,38 @@ pub struct InvokeAgentArgs {
     /// none. Local agents only; the host applies it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<String>>,
+    /// The model the agent should run on (ADR-0123): a tier (`opus`,
+    /// `sonnet`, `haiku`) or an exact model id the host offers. Absent keeps
+    /// the agent's own model. The host checks it against what it offers and
+    /// the run's limits, and an agent whose spec pins its model ignores it.
+    /// Local agents only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// The model tiers `invoke_agent` takes by name (ADR-0123).
+pub const MODEL_TIERS: &[&str] = &["opus", "sonnet", "haiku"];
+
+/// `model` as `invoke_agent` accepts it: a tier, lower-cased, or an exact
+/// model id of plain characters. `Err` says what is accepted.
+pub fn requested_model(model: &str) -> Result<String, String> {
+    let model = model.trim();
+    let lower = model.to_ascii_lowercase();
+    if MODEL_TIERS.contains(&lower.as_str()) {
+        return Ok(lower);
+    }
+    let plain = !model.is_empty()
+        && model.len() <= 128
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:/".contains(&b));
+    if plain && model.bytes().any(|b| b == b'-' || b == b'/') {
+        return Ok(model.to_string());
+    }
+    Err(format!(
+        "`model` is a tier ({}) or an exact model id such as `claude-sonnet-5-5`; got `{model}`",
+        MODEL_TIERS.join(", ")
+    ))
 }
 
 /// Output from the invoke_agent tool
@@ -752,6 +784,15 @@ impl Tool for InvokeAgentTool {
                     "items": { "type": "string" },
                     "description": "Names of your input files the sub-agent may read; omit to \
                                    share all."
+                },
+                "model": {
+                    "type": "string",
+                    "description": "The model the sub-agent runs on: opus, sonnet, haiku, or an \
+                                   exact model id. Omit to keep its own. Choose by the task: \
+                                   follow the issue's recommendation (a model: label or a line in \
+                                   the task) unless you have a reason not to, and weigh the size \
+                                   and risk of the change, what an earlier attempt found, and the \
+                                   budget left. The host may lower it within the run's limits."
                 }
             },
             "required": ["agent", "prompt"]
@@ -809,6 +850,18 @@ impl InvokeAgentTool {
                 "Prompt cannot be empty".to_string(),
             ));
         }
+        // The model the caller chose (ADR-0123), checked before anything starts.
+        let model = match args
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            Some(model) => {
+                Some(requested_model(model).map_err(InvokeAgentError::InvocationFailed)?)
+            }
+            None => None,
+        };
         // A lead that keeps its notes in the workspace offers every note
         // file to its other callees (AGE-1295).
         if let Some(store) = self.note_store.as_ref() {
@@ -877,6 +930,7 @@ impl InvokeAgentTool {
                     args.include_trace,
                     handle,
                     args.files,
+                    model,
                 )
                 .await;
         }
@@ -888,6 +942,13 @@ impl InvokeAgentTool {
                 return Err(InvokeAgentError::InvocationFailed(format!(
                     "'{agent_name}' is a remote agent; handle '{handle}' can only keep a \
                      local agent's conversation. Call it without `handle`."
+                )));
+            }
+            // A remote agent runs on its own model (ADR-0123).
+            if args.model.is_some() {
+                return Err(InvokeAgentError::InvocationFailed(format!(
+                    "'{agent_name}' is a remote agent; `model` can only choose a local \
+                     agent's model. Call it without `model`."
                 )));
             }
             // A remote agent reads none of the caller's input files.
@@ -1089,6 +1150,7 @@ impl InvokeAgentTool {
     /// Delegate to local role `agent` over `transport` (ADR-0020, BI-4):
     /// the same progress, answer and failures as the A2A path, from the
     /// broker's call frames instead of an SSE stream.
+    #[allow(clippy::too_many_arguments)]
     async fn call_over_fabric(
         &self,
         transport: &dyn Transport,
@@ -1097,6 +1159,7 @@ impl InvokeAgentTool {
         include_trace: bool,
         handle: Option<String>,
         files: Option<Vec<String>>,
+        model: Option<String>,
     ) -> Result<InvokeAgentOutput, InvokeAgentError> {
         use futures::StreamExt;
 
@@ -1109,6 +1172,7 @@ impl InvokeAgentTool {
             remaining: self.remaining(),
             run: None,
             files,
+            model,
         });
         let mut stream = transport.call(request).await.map_err(|e| {
             let err_text = format!("\u{26a0}\u{fe0f} Failed to invoke agent '{agent}': {e}");
@@ -1822,6 +1886,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await;
@@ -1873,6 +1938,7 @@ mod tests {
             include_trace: false,
             handle: None,
             files: None,
+            model: None,
         };
 
         for refused in [" ", "nobody", "off"] {
@@ -1905,6 +1971,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await;
@@ -1935,6 +2002,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -2002,6 +2070,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -2033,6 +2102,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await;
@@ -2057,6 +2127,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await;
@@ -2083,6 +2154,7 @@ mod tests {
                     include_trace: false,
                     handle: Some("fixer".to_string()),
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -2180,6 +2252,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files,
+                    model: None,
                 },
             )
             .await
@@ -2208,6 +2281,7 @@ mod tests {
                         include_trace: false,
                         handle: None,
                         files: Some(files),
+                        model: None,
                     },
                 )
                 .await
@@ -2236,6 +2310,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -2259,6 +2334,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -2302,6 +2378,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -2328,6 +2405,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await;
@@ -2349,6 +2427,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await;
@@ -2381,6 +2460,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -2405,6 +2485,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -2424,6 +2505,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -2475,6 +2557,7 @@ mod tests {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await
@@ -2579,6 +2662,7 @@ mod tests {
                         include_trace: false,
                         handle: None,
                         files: None,
+                        model: None,
                     },
                 )
                 .await
@@ -2694,6 +2778,7 @@ mod tests {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -2729,5 +2814,30 @@ mod tests {
             broker.verdicts.lock().as_slice(),
             [("approval-7".to_string(), ApprovalVerdict::Approved)]
         );
+    }
+
+    /// ADR-0123: `model` takes a tier or an exact model id, and refuses anything else.
+    #[test]
+    fn invoke_agent_takes_a_model_tier_or_an_exact_id() {
+        assert_eq!(requested_model("Opus").unwrap(), "opus");
+        assert_eq!(requested_model(" sonnet ").unwrap(), "sonnet");
+        assert_eq!(
+            requested_model("claude-sonnet-5-5").unwrap(),
+            "claude-sonnet-5-5"
+        );
+        assert_eq!(
+            requested_model("anthropic/claude-opus-5-5").unwrap(),
+            "anthropic/claude-opus-5-5"
+        );
+        for bad in ["", "best", "gpt", "claude sonnet", "x;rm", &"a-".repeat(80)] {
+            assert!(requested_model(bad).is_err(), "{bad:?}");
+        }
+        let args: InvokeAgentArgs = serde_json::from_value(
+            serde_json::json!({"agent": "a", "prompt": "p", "model": "opus"}),
+        )
+        .unwrap();
+        assert_eq!(args.model.as_deref(), Some("opus"));
+        let parameters = InvokeAgentTool::new(vec![]).parameters();
+        assert_eq!(parameters["properties"]["model"]["type"], "string");
     }
 }

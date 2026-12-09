@@ -250,6 +250,7 @@ async fn root_call_to(
             spawn_context: None,
             remaining: Default::default(),
             run: None,
+            model: None,
         }),
     );
     let mut batches = Vec::new();

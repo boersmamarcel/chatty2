@@ -345,6 +345,7 @@ async fn stop_targets_one_of_two_parallel_same_spec_calls() {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -359,6 +360,7 @@ async fn stop_targets_one_of_two_parallel_same_spec_calls() {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await

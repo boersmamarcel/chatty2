@@ -236,6 +236,7 @@ fn invoke(agent: &str, remaining: Remaining) -> CallRequest {
         spawn_context: None,
         remaining,
         run: None,
+        model: None,
     })
 }
 

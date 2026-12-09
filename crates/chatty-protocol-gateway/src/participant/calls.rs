@@ -2171,7 +2171,9 @@ impl BrokerCalls {
             .with_identity(self.hosted.as_ref().map(Hosted::identity))
             // Which of the caller's files the worker gets (AGE-1735): the
             // runner applies it when it starts the worker.
-            .with_files(params.files);
+            .with_files(params.files)
+            // The model the caller chose (ADR-0123): the runner applies it.
+            .with_model(params.model);
         let agent = params.agent;
         // A call naming a handle (RC-3) queues on it; the gate decided it
         // may (RC-4).

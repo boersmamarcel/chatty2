@@ -131,6 +131,7 @@ async fn invoke_agent_delegates_to_local_agent_and_returns_its_answer() {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await
@@ -197,6 +198,7 @@ async fn delegate(
                 include_trace,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await;

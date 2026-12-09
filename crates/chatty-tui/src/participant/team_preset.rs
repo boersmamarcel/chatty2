@@ -135,6 +135,7 @@ async fn the_preset_team_lists_both_agents_with_their_profiles_and_delegates_to_
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         )
         .await

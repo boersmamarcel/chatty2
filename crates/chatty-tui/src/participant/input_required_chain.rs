@@ -237,6 +237,7 @@ async fn a_grandchilds_question_reaches_the_parents_popover_and_its_answer_comes
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -326,6 +327,7 @@ async fn child_over_its_connection(broker: &Broker, grandchild: String) -> Strin
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -367,6 +369,7 @@ async fn clarification_relays_across_two_hops() {
                     include_trace: false,
                     handle: None,
                     files: None,
+                    model: None,
                 },
             )
             .await
@@ -421,6 +424,7 @@ async fn a_question_nobody_can_answer_ends_the_delegation() {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         ),
     )

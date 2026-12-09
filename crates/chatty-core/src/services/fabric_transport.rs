@@ -268,6 +268,7 @@ mod tests {
             spawn_context: None,
             remaining: Default::default(),
             run: None,
+            model: None,
         })
     }
 

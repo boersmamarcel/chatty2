@@ -833,6 +833,7 @@ async fn deadline_propagates() {
                     ..Remaining::default()
                 },
                 run: None,
+                model: None,
             }),
         )
         .collect()
@@ -913,6 +914,7 @@ fn decide_invoke(
         spawn_context: None,
         remaining: Remaining::default(),
         run: node.map(|_| "task-1".to_string()),
+        model: None,
     };
     let snapshot = Ok(Snapshot {
         policy: calls.policy.get(),

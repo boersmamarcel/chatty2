@@ -57,6 +57,7 @@ async fn invoke(
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         ),
     )

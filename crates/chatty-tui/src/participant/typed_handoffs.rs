@@ -250,6 +250,7 @@ async fn handoff_invalid_twice_fails_typed() {
                 include_trace: false,
                 handle: None,
                 files: None,
+                model: None,
             },
         ),
     )

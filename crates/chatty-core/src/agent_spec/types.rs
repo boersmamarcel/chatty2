@@ -30,6 +30,11 @@ pub struct AgentSection {
     /// identifier). `None` runs the roster's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The model above is this agent's on purpose (ADR-0123): a caller's
+    /// `invoke_agent` `model` is not used for it, and the caller is told.
+    /// Off by default: a caller may choose the model of its worker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_fixed: bool,
     /// The role's standing instructions, after the base system prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preamble: Option<String>,
@@ -53,6 +58,47 @@ pub struct AgentSection {
     /// the model's setting; with neither set, no cap is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+}
+
+/// The model a delegated worker runs on (ADR-0123), before the host maps a
+/// tier to a model and applies its limits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelChoice {
+    /// What the worker runs on: the caller's request, or the spec's own
+    /// model; `None` is the host's default.
+    pub model: Option<String>,
+    /// Said to the caller when its request was not used.
+    pub note: Option<String>,
+}
+
+impl AgentSection {
+    /// The model this agent runs on when a caller asks for `requested`
+    /// (ADR-0123): a pinned spec keeps its own and says so, otherwise the
+    /// request wins over the spec's model. The one place a host and a local
+    /// runner decide it, so both decide the same way.
+    pub fn choose_model(&self, requested: Option<&str>) -> ModelChoice {
+        match requested.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(requested) if self.model_fixed => ModelChoice {
+                model: self.model.clone(),
+                note: Some(format!(
+                    "'{}' runs on its own model{}; the requested `{requested}` was not used",
+                    self.name,
+                    self.model
+                        .as_deref()
+                        .map(|m| format!(" (`{m}`)"))
+                        .unwrap_or_default()
+                )),
+            },
+            Some(requested) => ModelChoice {
+                model: Some(requested.to_string()),
+                note: None,
+            },
+            None => ModelChoice {
+                model: self.model.clone(),
+                note: None,
+            },
+        }
+    }
 }
 
 /// `[tools]`: what it may call.

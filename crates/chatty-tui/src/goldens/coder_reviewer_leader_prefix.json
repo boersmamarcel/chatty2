@@ -144,6 +144,10 @@
                 "type": "string"
               },
               "description": "Names of your input files the sub-agent may read; omit to share all."
+            },
+            "model": {
+              "type": "string",
+              "description": "The model the sub-agent runs on: opus, sonnet, haiku, or an exact model id. Omit to keep its own. Choose by the task: follow the issue's recommendation (a model: label or a line in the task) unless you have a reason not to, and weigh the size and risk of the change, what an earlier attempt found, and the budget left. The host may lower it within the run's limits."
             }
           },
           "required": [
