@@ -3,13 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tracing::trace;
 
 use rig_core::completion::Message;
 use rig_core::completion::message::{AssistantContent, Text, UserContent};
 
-use crate::factories::AgentClient;
-use crate::factories::agent_factory::AgentBuildContext;
 use crate::models::agent_task::AgentTaskSnapshot;
 use crate::models::history_compat;
 use crate::models::message_types::{SystemTrace, ToolSource, TraceItem};
@@ -17,9 +14,7 @@ use crate::models::stream_error_kind::is_kept_failed_turn_note;
 use crate::models::token_usage::{ConversationTokenUsage, ModelRef, TokenPricing, TokenUsage};
 use crate::models::tool_round_trips::{enforce_tool_round_trips, is_tool_result_message};
 use crate::repositories::ConversationData;
-use crate::services::shell_service::ShellSession;
 use crate::settings::models::models_store::{ModelConfig, ollama_think};
-use crate::settings::models::providers_store::ProviderConfig;
 use chatty_tool_api::PendingArtifacts;
 
 /// User feedback signal for an individual assistant message
@@ -277,12 +272,24 @@ pub struct MessageEntry {
     pub feedback: Option<MessageFeedback>,
 }
 
+/// A value whose concrete type lives above `models` (the agent client, the
+/// shell session, the invoke_agent progress slot). `factories` downcasts it
+/// back in the typed accessors of `Conversation` (ADR-0122).
+pub(crate) type ErasedArc = Arc<dyn std::any::Any + Send + Sync>;
+
+/// The type-erased products of building an agent for a conversation.
+pub(crate) struct ErasedAgent {
+    pub(crate) agent: ErasedArc,
+    pub(crate) shell_session: Option<ErasedArc>,
+    pub(crate) invoke_agent_progress_slot: ErasedArc,
+}
+
 /// A single conversation with an AI agent
 pub struct Conversation {
     id: String,
     title: String,
     model_id: String,
-    agent: Arc<AgentClient>,
+    agent: ErasedArc,
     /// All messages with their metadata, in chronological order.
     entries: Vec<MessageEntry>,
     /// Regeneration records capturing original responses before replacement (DPO preference pairs)
@@ -322,7 +329,7 @@ pub struct Conversation {
     /// Shared state for artifacts queued by AddAttachmentTool during a stream
     pending_artifacts: PendingArtifacts,
     /// Persistent shell session for this conversation (lazily initialized)
-    shell_session: Option<std::sync::Arc<ShellSession>>,
+    shell_session: Option<ErasedArc>,
     /// Per-conversation working directory override (overrides the global workspace_dir setting)
     working_dir: Option<PathBuf>,
     /// Latest persisted agent todo panel snapshot for this conversation.
@@ -334,7 +341,7 @@ pub struct Conversation {
     /// Effective workspace directory the current agent was built with.
     agent_workspace_dir: Option<PathBuf>,
     /// Progress slot for the invoke_agent tool in this conversation's agent.
-    invoke_agent_progress_slot: crate::tools::invoke_agent_tool::InvokeAgentProgressSlot,
+    invoke_agent_progress_slot: ErasedArc,
     /// How many of this conversation's messages automatic memory extraction
     /// has read (AGE-2547). Starts at 0, so a conversation restored or
     /// reloaded extracts its whole history on its first completed turn.
@@ -342,52 +349,24 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    /// Create a new conversation from model and provider config
-    pub async fn new(
+    /// Build a new conversation around an already-built agent. The typed
+    /// `Conversation::new` lives in `factories::conversation_agent`; the
+    /// agent, shell session and progress slot are stored type-erased so this
+    /// module names no factory, service or tool type (ADR-0122).
+    pub(crate) fn new_with_agent(
         id: String,
         title: String,
         model_config: &ModelConfig,
-        provider_config: &ProviderConfig,
-        ctx: AgentBuildContext,
-    ) -> Result<Self> {
-        // Log URL information
-        let url_info = provider_config
-            .base_url
-            .as_ref()
-            .map(|url| format!(" with URL: {}", url))
-            .unwrap_or_else(|| " (using default URL)".to_string());
-        trace!(
-            "Initializing conversation with provider: {:?}{}, model: {}",
-            provider_config.provider_type, url_info, model_config.model_identifier
-        );
-
-        let pending_artifacts: PendingArtifacts =
-            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let agent_workspace_dir = ctx
-            .exec_settings
-            .as_ref()
-            .and_then(|settings| settings.workspace_dir.as_ref())
-            .map(PathBuf::from);
-
-        // Shell session is created inside the factory when execution is enabled.
-        // The factory returns it so we can store it on the Conversation for reuse
-        // across agent rebuilds (MCP changes, model switches).
-        let ctx = AgentBuildContext {
-            pending_artifacts: Some(pending_artifacts.clone()),
-            shell_session: None, // Factory creates session on-demand when execution is enabled
-            ..ctx
-        };
-        let built = AgentClient::from_model_config_with_tools(model_config, provider_config, ctx)
-            .await
-            .context("Failed to create agent from config")?;
-
+        pending_artifacts: PendingArtifacts,
+        agent_workspace_dir: Option<PathBuf>,
+        built: ErasedAgent,
+    ) -> Self {
         let now = SystemTime::now();
-
-        Ok(Self {
+        Self {
             id,
             title,
             model_id: model_config.id.clone(),
-            agent: Arc::new(built.client),
+            agent: built.agent,
             entries: Vec::new(),
             regeneration_records: Vec::new(),
             token_usage: ConversationTokenUsage::new(),
@@ -410,45 +389,18 @@ impl Conversation {
             invoke_agent_progress_slot: built.invoke_agent_progress_slot,
             memory_extract_mark: Arc::default(),
             sync: ConversationSync::LocalOnly,
-        })
+        }
     }
 
-    /// Restore a conversation from persisted data
-    pub async fn from_data(
+    /// Restore a conversation from persisted data around an already-built
+    /// agent. See [`Conversation::new_with_agent`].
+    pub(crate) fn from_data_with_agent(
         data: ConversationData,
         model_config: &ModelConfig,
-        provider_config: &ProviderConfig,
-        ctx: AgentBuildContext,
+        pending_artifacts: PendingArtifacts,
+        agent_workspace_dir: Option<PathBuf>,
+        built: ErasedAgent,
     ) -> Result<Self> {
-        // Log URL information
-        let url_info = provider_config
-            .base_url
-            .as_ref()
-            .map(|url| format!(" with URL: {}", url))
-            .unwrap_or_else(|| " (using default URL)".to_string());
-        trace!(
-            "Restoring conversation {} with provider: {:?}{}, model: {}",
-            data.id, provider_config.provider_type, url_info, model_config.model_identifier
-        );
-
-        let pending_artifacts: PendingArtifacts =
-            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let agent_workspace_dir = ctx
-            .exec_settings
-            .as_ref()
-            .and_then(|settings| settings.workspace_dir.as_ref())
-            .map(PathBuf::from);
-
-        // Reconstruct agent; factory creates shell session on-demand when execution is enabled
-        let ctx = AgentBuildContext {
-            pending_artifacts: Some(pending_artifacts.clone()),
-            shell_session: None, // Factory creates session on-demand
-            ..ctx
-        };
-        let built = AgentClient::from_model_config_with_tools(model_config, provider_config, ctx)
-            .await
-            .context("Failed to create agent from config")?;
-
         let entries = entries_of(&data)?;
 
         // Deserialize regeneration records (with fallback to empty if not present)
@@ -472,7 +424,7 @@ impl Conversation {
             id: data.id,
             title: data.title,
             model_id: data.model_id,
-            agent: Arc::new(built.client),
+            agent: built.agent,
             entries,
             regeneration_records,
             token_usage,
@@ -987,12 +939,6 @@ impl Conversation {
         Ok(())
     }
 
-    /// Get the agent. Returns a cheap `Arc` clone rather than a deep copy of
-    /// rig's `AgentConfig` (finding B1, AGE-219).
-    pub fn agent(&self) -> Arc<AgentClient> {
-        self.agent.clone()
-    }
-
     /// How many messages automatic memory extraction has read (AGE-2547).
     pub fn memory_extract_mark(&self) -> Arc<std::sync::atomic::AtomicUsize> {
         self.memory_extract_mark.clone()
@@ -1003,28 +949,27 @@ impl Conversation {
         self.pending_artifacts.clone()
     }
 
-    /// Get the shell session for this conversation (if enabled)
-    pub fn shell_session(&self) -> Option<std::sync::Arc<ShellSession>> {
+    /// The type-erased agent (typed `agent()` is in `factories`).
+    pub(crate) fn erased_agent(&self) -> ErasedArc {
+        self.agent.clone()
+    }
+
+    /// The type-erased shell session (typed accessor is in `factories`).
+    pub(crate) fn erased_shell_session(&self) -> Option<ErasedArc> {
         self.shell_session.clone()
     }
 
-    /// Get the invoke_agent progress slot for this conversation's agent
-    pub fn invoke_agent_progress_slot(
-        &self,
-    ) -> crate::tools::invoke_agent_tool::InvokeAgentProgressSlot {
+    /// The type-erased progress slot (typed accessor is in `factories`).
+    pub(crate) fn erased_progress_slot(&self) -> ErasedArc {
         self.invoke_agent_progress_slot.clone()
     }
 
-    /// Set the invoke_agent progress slot (after agent rebuild)
-    pub fn set_invoke_agent_progress_slot(
-        &mut self,
-        slot: crate::tools::invoke_agent_tool::InvokeAgentProgressSlot,
-    ) {
+    pub(crate) fn replace_progress_slot(&mut self, slot: ErasedArc) {
         self.invoke_agent_progress_slot = slot;
     }
 
-    /// Set or replace the shell session for this conversation
-    pub fn set_shell_session(&mut self, session: Option<std::sync::Arc<ShellSession>>) {
+    /// Replace the type-erased shell session and stamp the update time.
+    pub(crate) fn replace_shell_session(&mut self, session: Option<ErasedArc>) {
         self.shell_session = session;
         self.updated_at = SystemTime::now();
     }
@@ -1059,9 +1004,9 @@ impl Conversation {
     /// Set the agent and model synchronously (for model switching without
     /// blocking). The model's prices come with it, so the next turn is
     /// costed at the new model's rates.
-    pub fn set_agent(
+    pub(crate) fn replace_agent(
         &mut self,
-        agent: Arc<AgentClient>,
+        agent: ErasedArc,
         model_config: &ModelConfig,
         agent_workspace_dir: Option<PathBuf>,
     ) {
