@@ -2275,3 +2275,82 @@ mod memory_turns {
         assert!(!window.contains("TOOL-INPUT-WORD"), "{window}");
     }
 }
+
+/// AGE-558: a rebuild that installs a new agent between `write_todos` and its
+/// result must not empty the plan. The turn keeps running on the agent it
+/// started with, so the snapshot comes from that agent's controller.
+#[tokio::test]
+async fn a_rebuild_between_write_todos_and_its_result_keeps_the_plan() {
+    use crate::services::AgentTodoStatus;
+
+    let mut session = session_with_conversation().await;
+    let scenario = Scenario {
+        name: "write_todos_then_result",
+        progress: Vec::new(),
+        items: vec![
+            ScriptedItem::Chunk(StreamChunk::ToolCallStarted {
+                id: "t1".into(),
+                name: "write_todos".into(),
+            }),
+            ScriptedItem::Chunk(StreamChunk::ToolCallResult {
+                id: "t1".into(),
+                result: "ok".into(),
+            }),
+            ScriptedItem::Chunk(StreamChunk::Text("Planned.".into())),
+            ScriptedItem::Chunk(StreamChunk::Done),
+        ],
+    };
+
+    let events: Rc<RefCell<Vec<SessionEvent>>> = Rc::default();
+    let sink = events.clone();
+    let turn = session
+        .begin_scripted_turn(TurnInput::text("plan it"), scenario, move |event| {
+            sink.borrow_mut().push(event)
+        })
+        .expect("turn starts");
+
+    // The tool writes into the controller of the agent the turn runs on.
+    let turn_controller = session.conversation().unwrap().agent().task_controller();
+    turn_controller
+        .write_todos(
+            Some("Ship".into()),
+            vec![
+                crate::services::TodoEntry::pending("t1", "Step 1", "")
+                    .with_status(AgentTodoStatus::Pending),
+            ],
+        )
+        .unwrap();
+
+    // The rebuild lands before the tool's result reaches the session.
+    let ctx = session.build_context(AgentBuildContext::from_services(AgentServices::default()));
+    let built = crate::factories::AgentClient::from_model_config_with_tools(
+        &unpriced_model(),
+        &ollama_provider(),
+        ctx,
+    )
+    .await
+    .expect("the agent builds without network access");
+    assert!(session.install_agent(built, &unpriced_model(), None));
+    assert!(
+        session
+            .conversation()
+            .unwrap()
+            .agent()
+            .task_controller()
+            .snapshot()
+            .todos
+            .is_empty(),
+        "the new agent starts with an empty controller"
+    );
+
+    turn.await;
+    let events = Rc::try_unwrap(events).unwrap().into_inner();
+    let mut snapshot = None;
+    for event in &events {
+        if let Some(s) = session.apply(event) {
+            snapshot = Some(s);
+        }
+    }
+    let snapshot = snapshot.expect("the todo tool's result yields a snapshot");
+    assert_eq!(snapshot.todos.len(), 1, "the plan survives the rebuild");
+}
