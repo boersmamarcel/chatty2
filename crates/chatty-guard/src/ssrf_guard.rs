@@ -11,7 +11,7 @@
 //! connector — one lookup for both (AGE-537, AGE-767).
 
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -401,7 +401,7 @@ impl reqwest::dns::Resolve for GuardedResolver {
 /// Link-local (including cloud metadata) is checked first and always blocks,
 /// regardless of `allow_private_network_access` — see [`check_public_host_with_bypass`].
 fn is_blocked_ip(ip: &IpAddr, allow_private_network_access: bool) -> bool {
-    if is_link_local_ip(ip) {
+    if is_metadata(ip) {
         return true;
     }
     if allow_private_network_access {
@@ -420,12 +420,56 @@ pub fn is_blocked_hostname(host: &str) -> bool {
         || h.ends_with(".local")
 }
 
+/// The IPv4 address carried inside an IPv6 one: IPv4-mapped
+/// (`::ffff:a.b.c.d`), IPv4-compatible (`::a.b.c.d`), NAT64
+/// (`64:ff9b::/96`) and 6to4 (`2002::/16`). Such an address is judged as
+/// the IPv4 address it carries.
+fn embedded_v4(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
+    let s = v6.segments();
+    let v4 = |hi: u16, lo: u16| {
+        let [a, b] = hi.to_be_bytes();
+        let [c, d] = lo.to_be_bytes();
+        Ipv4Addr::new(a, b, c, d)
+    };
+    if s[..5] == [0, 0, 0, 0, 0] && (s[5] == 0xffff || s[5] == 0) {
+        // Mapped, or compatible (`::` and `::1` carry 0.0.0.0 / 0.0.0.1,
+        // both inside 0.0.0.0/8, so they stay refused).
+        return Some(v4(s[6], s[7]));
+    }
+    if s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
+        return Some(v4(s[6], s[7]));
+    }
+    if s[0] == 0x2002 {
+        return Some(v4(s[1], s[2]));
+    }
+    None
+}
+
+/// Cloud-metadata and link-local addresses: `169.254.0.0/16`,
+/// `192.0.0.0/24` (holds `192.0.0.192`), `fe80::/10` and the AWS IPv6
+/// metadata address `fd00:ec2::254`, also through an embedded IPv4
+/// address. These are never reachable, whatever the private-network flag.
+fn is_metadata(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            (o[0] == 169 && o[1] == 254) || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        }
+        IpAddr::V6(v6) => {
+            (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6.segments() == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+                || embedded_v4(v6).is_some_and(|v4| is_metadata(&IpAddr::V4(v4)))
+        }
+    }
+}
+
 /// Check if an IP address is in the link-local range: `169.254.0.0/16` for
 /// IPv4 (which includes the AWS/GCP/Azure cloud-metadata address
 /// `169.254.169.254`) and `fe80::/10` for IPv6, including either reached
-/// through an IPv4-mapped IPv6 address. Kept as its own predicate, separate
-/// from [`is_private_ip`], because AGE-459's workspace-level toggle carves
-/// this range out explicitly rather than lumping it in with "private".
+/// through an IPv4 address embedded in an IPv6 one. Kept as its own
+/// predicate, separate from [`is_private_ip`], because AGE-459's
+/// workspace-level toggle carves this range out explicitly rather than
+/// lumping it in with "private".
 pub fn is_link_local_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -434,10 +478,59 @@ pub fn is_link_local_ip(ip: &IpAddr) -> bool {
         }
         IpAddr::V6(v6) => {
             (v6.segments()[0] & 0xffc0) == 0xfe80
-                || v6
-                    .to_ipv4_mapped()
-                    .map(|v4| is_link_local_ip(&IpAddr::V4(v4)))
-                    .unwrap_or(false)
+                || embedded_v4(v6).is_some_and(|v4| is_link_local_ip(&IpAddr::V4(v4)))
+        }
+    }
+}
+
+/// Whether `ip` is outside the public internet: private, loopback,
+/// link-local, multicast, reserved, documentation, Teredo, site-local.
+fn is_non_public(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            // 127.0.0.0/8 loopback
+            o[0] == 127
+            // 10/8, 172.16/12, 192.168/16 RFC-1918
+            || o[0] == 10
+            || (o[0] == 172 && (16..=31).contains(&o[1]))
+            || (o[0] == 192 && o[1] == 168)
+            // 169.254/16 link-local (cloud metadata)
+            || (o[0] == 169 && o[1] == 254)
+            // 0.0.0.0/8 "this" network
+            || o[0] == 0
+            // 100.64.0.0/10 shared address space (CGN)
+            || (o[0] == 100 && (64..=127).contains(&o[1]))
+            // 192.0.0.0/24 IETF protocol assignments (holds 192.0.0.192)
+            || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+            // 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 documentation
+            || (o[0] == 192 && o[1] == 0 && o[2] == 2)
+            || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+            || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+            // 198.18.0.0/15 benchmarking
+            || (o[0] == 198 && (18..=19).contains(&o[1]))
+            // 224.0.0.0/4 multicast and 240.0.0.0/4 reserved
+            || o[0] >= 224
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_loopback()
+            || v6.is_unspecified()
+            // fe80::/10 link-local
+            || (s[0] & 0xffc0) == 0xfe80
+            // fec0::/10 site-local
+            || (s[0] & 0xffc0) == 0xfec0
+            // fc00::/7 unique local
+            || (s[0] & 0xfe00) == 0xfc00
+            // ff00::/8 multicast
+            || (s[0] & 0xff00) == 0xff00
+            // 2001:0::/32 Teredo
+            || (s[0] == 0x2001 && s[1] == 0)
+            // 2001:db8::/32 and 3fff::/20 documentation
+            || (s[0] == 0x2001 && s[1] == 0x0db8)
+            || (s[0] == 0x3fff && s[1] <= 0x0fff)
+            // an embedded IPv4 address is judged as that address
+            || embedded_v4(v6).is_some_and(|v4| is_non_public(&IpAddr::V4(v4)))
         }
     }
 }
@@ -445,41 +538,7 @@ pub fn is_link_local_ip(ip: &IpAddr) -> bool {
 /// Check if an IP address belongs to a private, loopback, link-local, or otherwise
 /// reserved network range that should not be reachable from an open-web request.
 pub fn is_private_ip(ip: &IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            // 127.0.0.0/8 — loopback
-            octets[0] == 127
-            // 10.0.0.0/8 — RFC-1918 private
-            || octets[0] == 10
-            // 172.16.0.0/12 — RFC-1918 private
-            || (octets[0] == 172 && (16..=31).contains(&octets[1]))
-            // 192.168.0.0/16 — RFC-1918 private
-            || (octets[0] == 192 && octets[1] == 168)
-            // 169.254.0.0/16 — link-local (includes AWS/GCP/Azure metadata at 169.254.169.254)
-            || (octets[0] == 169 && octets[1] == 254)
-            // 0.0.0.0/8 — "this" network
-            || octets[0] == 0
-            // 100.64.0.0/10 — shared address space (CGN, often internal)
-            || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-            // 198.18.0.0/15 — benchmarking
-            || (octets[0] == 198 && (18..=19).contains(&octets[1]))
-            // 224.0.0.0/4 — multicast
-            || octets[0] >= 224
-        }
-        IpAddr::V6(v6) => {
-            // ::1 — loopback
-            v6.is_loopback()
-            // fe80::/10 — link-local
-            || (v6.segments()[0] & 0xffc0) == 0xfe80
-            // fc00::/7 — unique local (ULA, RFC-4193)
-            || (v6.segments()[0] & 0xfe00) == 0xfc00
-            // :: — unspecified
-            || v6.is_unspecified()
-            // ::ffff:x.x.x.x — IPv4-mapped, check the embedded v4 address
-            || v6.to_ipv4_mapped().map(|v4| is_private_ip(&IpAddr::V4(v4))).unwrap_or(false)
-        }
-    }
+    is_non_public(ip)
 }
 
 #[cfg(test)]
@@ -907,5 +966,89 @@ mod tests {
     fn check_public_host_with_bypass_on_still_allows_public_hosts() {
         let public = |_: &str| Ok(vec!["93.184.216.34".parse().unwrap()]);
         assert!(check_host_with("https://example.com", true, &public).is_ok());
+    }
+
+    #[test]
+    fn embedded_v4_extracts_every_form() {
+        let e = |s: &str| embedded_v4(&s.parse().unwrap());
+        let v4 = |s: &str| Some(s.parse::<Ipv4Addr>().unwrap());
+        assert_eq!(e("::ffff:1.2.3.4"), v4("1.2.3.4"));
+        assert_eq!(e("::1.2.3.4"), v4("1.2.3.4"));
+        assert_eq!(e("64:ff9b::1.2.3.4"), v4("1.2.3.4"));
+        assert_eq!(e("2002:0102:0304::1"), v4("1.2.3.4"));
+        assert_eq!(e("2606:4700::1"), None);
+        assert_eq!(e("64:ff9b:1::1.2.3.4"), None);
+    }
+
+    #[test]
+    fn is_metadata_table() {
+        for (addr, want) in [
+            ("169.254.169.254", true),
+            ("192.0.0.192", true),
+            ("192.0.0.1", true),
+            ("fe80::1", true),
+            ("fd00:ec2::254", true),
+            ("::ffff:192.0.0.192", true),
+            ("64:ff9b::169.254.169.254", true),
+            ("2002:a9fe:a9fe::1", true),
+            ("::169.254.169.254", true),
+            ("10.0.0.1", false),
+            ("8.8.8.8", false),
+            ("64:ff9b::8.8.8.8", false),
+        ] {
+            assert_eq!(is_metadata(&addr.parse().unwrap()), want, "{addr}");
+        }
+    }
+
+    #[test]
+    fn is_non_public_table() {
+        for (addr, want) in [
+            ("8.8.8.8", false),
+            ("1.1.1.1", false),
+            ("2606:4700:4700::1111", false),
+            ("::ffff:8.8.8.8", false),
+            ("64:ff9b::8.8.8.8", false),
+            ("2002:0808:0808::1", false),
+            ("::8.8.8.8", false),
+            ("::ffff:10.0.0.1", true),
+            ("::10.0.0.1", true),
+            ("::127.0.0.1", true),
+            ("64:ff9b::10.0.0.1", true),
+            ("64:ff9b::7f00:1", true),
+            ("2002:7f00:1::1", true),
+            ("2002:c0a8:101::1", true),
+            ("192.0.0.192", true),
+            ("192.0.0.1", true),
+            ("192.0.2.1", true),
+            ("198.51.100.1", true),
+            ("203.0.113.1", true),
+            ("ff02::1", true),
+            ("ff0e::1", true),
+            ("fec0::1", true),
+            ("2001::1", true),
+            ("2001:0:4136:e378::1", true),
+            ("2001:db8::1", true),
+            ("3fff::1", true),
+            ("fd00::1", true),
+            ("::", true),
+            ("::1", true),
+        ] {
+            assert_eq!(is_non_public(&addr.parse().unwrap()), want, "{addr}");
+            assert_eq!(is_private_ip(&addr.parse().unwrap()), want, "{addr}");
+        }
+    }
+
+    #[test]
+    fn metadata_stays_refused_with_private_access_on() {
+        for addr in [
+            "192.0.0.192",
+            "::ffff:192.0.0.192",
+            "64:ff9b::169.254.169.254",
+            "fe80::1",
+        ] {
+            assert!(is_blocked_ip(&addr.parse().unwrap(), true), "{addr}");
+        }
+        assert!(!is_blocked_ip(&"64:ff9b::10.0.0.1".parse().unwrap(), true));
+        assert!(is_blocked_ip(&"64:ff9b::10.0.0.1".parse().unwrap(), false));
     }
 }
