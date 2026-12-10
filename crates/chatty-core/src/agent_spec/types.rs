@@ -101,6 +101,18 @@ impl AgentSection {
     }
 }
 
+impl AgentSpec {
+    /// Run this spec on the model a caller asked for (ADR-0123), through
+    /// [`AgentSection::choose_model`]: a pinned spec keeps its own, no request
+    /// keeps the spec's. What a delegated worker does with the model its task
+    /// carries, so the desktop runner and a host decide it the same way.
+    pub fn apply_requested_model(&mut self, requested: Option<&str>) -> ModelChoice {
+        let choice = self.agent.choose_model(requested);
+        self.agent.model = choice.model.clone();
+        choice
+    }
+}
+
 /// `[tools]`: what it may call.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
