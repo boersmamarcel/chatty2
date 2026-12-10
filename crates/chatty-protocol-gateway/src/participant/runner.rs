@@ -399,7 +399,7 @@ impl LocalRunner {
             );
         }
 
-        let mut child = self.spawn(&name, &worker_end, cwd.as_deref())?;
+        let mut child = self.spawn(&name, &worker_end, cwd.as_deref(), task.model.as_deref())?;
         // The child holds its copy. The broker must not keep one: a dead
         // child has to read as a closed connection.
         drop(worker_end);
@@ -437,6 +437,7 @@ impl LocalRunner {
         name: &str,
         worker_end: &std::os::unix::net::UnixStream,
         cwd: Option<&std::path::Path>,
+        model: Option<&str>,
     ) -> Result<Child> {
         let fd = worker_end.as_raw_fd();
         if fd <= 2 {
@@ -456,6 +457,12 @@ impl LocalRunner {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+
+        // The call's model (ADR-0123): the child applies it to its spec
+        // through `choose_model`, which `--model` would bypass.
+        if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+            cmd.arg("--requested-model").arg(model);
+        }
 
         if let Some(cwd) = cwd {
             // Both: `current_dir` for anything that reads the process CWD, and
@@ -851,6 +858,28 @@ mod tests {
         );
         assert!(out.ends_with("socket\n"), "{out}");
         assert!(!out.contains("--participant-name"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn the_task_model_reaches_the_child_as_requested_model() {
+        for (model, expected) in [(Some("haiku"), true), (None, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out");
+            let runner = runner(
+                ParticipantRegistry::new(),
+                &format!(
+                    "printf '%s|' \"$0 $*\" > '{out}'; {}",
+                    waiting_worker(),
+                    out = out.display(),
+                ),
+            );
+            let _worker = runner
+                .run_task(DelegatedTask::from_root("x").with_model(model.map(String::from)))
+                .await
+                .unwrap();
+            let out = std::fs::read_to_string(&out).unwrap();
+            assert_eq!(out.contains("--requested-model haiku|"), expected, "{out}");
+        }
     }
 
     #[tokio::test]

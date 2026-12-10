@@ -485,6 +485,13 @@ struct Cli {
     #[arg(long, value_name = "JSON", hide = true, conflicts_with = "team")]
     agent_json: Option<String>,
 
+    /// The model the delegating agent chose for this worker (ADR-0123): set
+    /// by the local runner from the task. Applied to the spec through
+    /// `choose_model` (a pinned spec keeps its own), and beaten by an
+    /// explicit --model.
+    #[arg(long, value_name = "MODEL", hide = true)]
+    requested_model: Option<String>,
+
     /// Install a published team from the Hive marketplace, then exit
     /// (MK-T1): the leader's spec and its members', each signature-checked
     /// against the trusted registry root, and every plugin they lock at its
@@ -1297,6 +1304,12 @@ fn run_spec(
         spec.swarm.delegates_to = vec!["*".to_string()];
         spec
     };
+    if cli.requested_model.is_some() {
+        let choice = spec.apply_requested_model(cli.requested_model.as_deref());
+        if let Some(note) = choice.note {
+            tracing::info!("{note}");
+        }
+    }
     if let Some(model) = cli.model.as_deref() {
         spec.agent.model = Some(model.to_string());
     }

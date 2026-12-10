@@ -1772,3 +1772,23 @@ fn a_callers_model_choice_and_a_pinned_spec() {
     let spec: AgentSpec = toml::from_str(toml).unwrap();
     assert!(!spec.agent.model_fixed);
 }
+
+#[test]
+fn a_requested_model_is_applied_to_the_spec_through_choose_model() {
+    let mut spec = AgentSpec::named("coder");
+    spec.agent.model = Some("claude-sonnet-5-5".into());
+
+    let mut asked = spec.clone();
+    asked.apply_requested_model(Some("haiku"));
+    assert_eq!(asked.agent.model.as_deref(), Some("haiku"));
+
+    let mut none = spec.clone();
+    none.apply_requested_model(None);
+    assert_eq!(none.agent.model.as_deref(), Some("claude-sonnet-5-5"));
+
+    let mut pinned = spec;
+    pinned.agent.model_fixed = true;
+    let choice = pinned.apply_requested_model(Some("haiku"));
+    assert_eq!(pinned.agent.model.as_deref(), Some("claude-sonnet-5-5"));
+    assert!(choice.note.is_some());
+}
