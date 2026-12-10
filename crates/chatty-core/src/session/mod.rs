@@ -224,6 +224,12 @@ pub struct AgentSession {
     /// id → name for the tool calls in flight, so `apply` can tell a todo
     /// tool's result from any other's.
     pending_tool_names: HashMap<String, String>,
+    /// The task controller of the agent the turn in flight runs on. A
+    /// rebuild can install a new agent on the conversation mid-turn while
+    /// the turn keeps its own; the todo tools write into this controller,
+    /// so the plan snapshot is read from it, not from the conversation's
+    /// current agent (AGE-558). `None` between turns.
+    turn_task_controller: Option<AgentTaskController>,
     /// Usage of the most recent turn that reported any.
     last_turn_usage: Option<TokenUsage>,
     /// The reply a turn in flight keeps after the stream error that ended
@@ -282,6 +288,7 @@ impl AgentSession {
             clarifications: ClarificationStore::new(),
             cancel_flag: None,
             pending_tool_names: HashMap::new(),
+            turn_task_controller: None,
             last_turn_usage: None,
             kept_failed_turn_note: None,
             side_usages: Vec::new(),
@@ -567,6 +574,7 @@ impl AgentSession {
             conversation.agent().task_controller().reset();
             self.recovery_attempts.clear();
         }
+        self.turn_task_controller = Some(conversation.agent().task_controller());
         self.cancel_flag = Some(cancel_flag);
         self.pending_tool_names.clear();
         self.kept_failed_turn_note = None;
@@ -706,6 +714,7 @@ impl AgentSession {
         self.clarifications.set_notifier(clarification_tx);
 
         self.cancel_flag = Some(cancel_flag.clone());
+        self.turn_task_controller = Some(task_controller.clone());
         self.pending_tool_names.clear();
         self.kept_failed_turn_note = None;
 
@@ -900,7 +909,10 @@ impl AgentSession {
         if !is_agent_todo_tool(&name) {
             return None;
         }
-        let snapshot = conversation.agent().task_controller().snapshot();
+        let snapshot = match &self.turn_task_controller {
+            Some(controller) => controller.snapshot(),
+            None => conversation.agent().task_controller().snapshot(),
+        };
         conversation.set_agent_task_snapshot(Some(snapshot.clone()));
         Some(snapshot)
     }
@@ -1099,6 +1111,7 @@ impl AgentSession {
         }
         self.cancel_flag = None;
         self.pending_tool_names.clear();
+        let turn_controller = self.turn_task_controller.take();
         // Unblock any `ask_user` still waiting, so a cancelled turn cannot
         // leave a tool parked until its timeout.
         self.clarifications.cancel_all();
@@ -1157,7 +1170,10 @@ impl AgentSession {
         // If the follow-up budget ran out with verification still pending,
         // record it so the plan can say verification was skipped instead of
         // silently freezing on the last todo.
-        let snapshot = conversation.agent().task_controller().snapshot();
+        let snapshot = match &turn_controller {
+            Some(controller) => controller.snapshot(),
+            None => conversation.agent().task_controller().snapshot(),
+        };
         if snapshot.verification_skipped {
             conversation.set_agent_task_snapshot(Some(snapshot));
         }
