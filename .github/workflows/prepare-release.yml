@@ -51,8 +51,23 @@ permissions:
 
 # Serialize release runs — a second merge must wait for the first to finish
 # (cancel-in-progress: false) to avoid partial version bumps or duplicate tags.
+# Only runs that can release share the `prepare-release` group. Every other run
+# (a docs PR, an unlabelled PR, ...) gets a group of its own by run id, so it
+# skips alone and cannot replace a pending release run (GitHub keeps one pending
+# run per group). KEEP THIS EXPRESSION IN STEP with the `if:` of the `prepare` job.
 concurrency:
-  group: prepare-release
+  group: >-
+    ${{ ((github.event_name == 'workflow_dispatch') ||
+    (github.event_name == 'pull_request' &&
+    github.event.pull_request.merged == true &&
+    github.event.pull_request.head.repo.full_name == github.repository &&
+    !startsWith(github.event.pull_request.head.ref, 'docs/') &&
+    !contains(github.event.pull_request.labels.*.name, 'documentation') &&
+    (contains(github.event.pull_request.labels.*.name, 'release:patch') ||
+    contains(github.event.pull_request.labels.*.name, 'release:minor') ||
+    contains(github.event.pull_request.labels.*.name, 'release:major') ||
+    contains(github.event.pull_request.labels.*.name, 'cut-release'))))
+    && 'prepare-release' || format('prepare-release-skip-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -61,6 +76,8 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    # KEEP IN STEP with the top-level `concurrency.group` expression (same release
+    # conditions; the group only omits the dispatch actor check).
     # Closed-system: workflow_dispatch is repository_owner or github-actions[bot]
     # (bot path is only used by ship-auto-merge after a GITHUB_TOKEN squash, which
     # does not emit pull_request.closed). PR-closed path requires same-repo head
