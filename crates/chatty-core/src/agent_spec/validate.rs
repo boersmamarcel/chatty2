@@ -100,6 +100,9 @@ impl AgentSpec {
         {
             errors.push(SpecError::BadCap(cap));
         }
+        if self.budget.max_spawns == Some(0) {
+            errors.push(SpecError::BadMaxSpawns);
+        }
         if self.agent.max_tokens == Some(0) {
             errors.push(SpecError::BadMaxTokens);
         }

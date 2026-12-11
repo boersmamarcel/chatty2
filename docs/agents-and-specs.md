@@ -858,6 +858,7 @@ callers = ["coder-reviewer-leader"]  # optional: only these may call it
 max_agent_turns = 30               # 0 = uncapped; the deadline applies
 max_duration = "30m"
 cap_usd = 2.0                      # per task, the spend gate's cap
+max_spawns = 8                     # agents one task may start; only lowers the host's limit
 ```
 
 A spec is looked up in `<workspace>/.chatty/agents/<name>.toml`, then
@@ -889,6 +890,7 @@ becomes what an agent is built with: the role, the execution settings narrowed b
 | `swarm.callers` | Optional. When set, only these agents (names or `*` globs) may call it. `chatty_core::services::delegation_policy::may_call` checks both specs: the caller's `delegates_to`, then the callee's `exposed` and `callers`. The broker asks it on every worker's `invoke_agent` before anything is spawned, and on the root's when the root runs as a spec (a `--team` leader, an `--agent <spec>` root; a plain root may call anyone), then refuses a call that closes a cycle or goes deeper than 4 levels below the root; the calling model reads `Error: invoke_agent: not_listed: …`, `cycle: root → a → b → a` or `too_deep: depth 5 > max 4` (PL-S2 DP-2). |
 | `budget.max_agent_turns` | Optional. The agent's own turn budget (AGE-440). Absent: an unattended run has no turn cap and a 30-minute time budget. An `AgentSession` whose agent was built from the spec holds a turn to it even when the host's settings cap less tightly or not at all (hive's hosted worker runs on its user's uncapped settings; AGE-992). A run that spends it is not killed: it gets one tool-free call to answer with what it has, and a delegated worker's answer goes to its caller prefixed with `[limit_reached: turns. …]` (`[limit_reached: time. …]` for the deadline), so the caller's `invoke_agent` result says why the answer may be incomplete. |
 | `budget.max_duration` | Optional. The wall-clock budget, as `--max-duration` writes it. |
+| `budget.max_spawns` | Optional. How many agents one task of this spec may start in total, children of children included. It can only lower the host's own limit; `0` is refused (leave it out for the host's limit). Nothing in chatty reads it yet. |
 | `budget.cap_usd` | Optional. Dollars one task may spend before `invoke_agent` refuses to start another delegation (`budget_spent: usd`). |
 
 A called agent runs under the tighter of its own `[budget]` and what its caller has left

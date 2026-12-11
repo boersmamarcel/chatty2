@@ -243,6 +243,7 @@ fn summed_budget(team: &Team, roles: &[&AgentSpec]) -> BudgetSection {
         max_duration: (!durations.is_empty())
             .then(|| format!("{}s", durations.iter().sum::<Duration>().as_secs())),
         cap_usd: roles.iter().map(|spec| spec.budget.cap_usd).sum(),
+        max_spawns: None,
     }
 }
 
@@ -558,6 +559,7 @@ mod tests {
             max_agent_turns: turns,
             max_duration: duration.map(str::to_string),
             cap_usd: usd,
+            max_spawns: None,
         };
         let mut lead = spec("lead", None);
         lead.budget = budget(Some(5), Some("10m"), Some(1.0));

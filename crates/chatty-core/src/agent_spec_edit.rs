@@ -68,7 +68,9 @@ impl From<&SpecError> for FieldError {
             SpecError::BadBestOf(_) | SpecError::BadRounds(_) => SpecField::DelegatesTo,
             SpecError::BadDuration(_) => SpecField::MaxDuration,
             SpecError::BadCap(_) => SpecField::CapUsd,
-            SpecError::BadMaxTokens | SpecError::BadTeamFolder(_) => SpecField::Other,
+            SpecError::BadMaxTokens | SpecError::BadMaxSpawns | SpecError::BadTeamFolder(_) => {
+                SpecField::Other
+            }
         };
         Self::new(field, error.to_string())
     }
