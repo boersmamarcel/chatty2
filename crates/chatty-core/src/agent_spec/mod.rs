@@ -32,6 +32,7 @@
 //! max_agent_turns = 0           # 0 = uncapped, the deadline applies
 //! max_duration = "30m"
 //! cap_usd = 2.0                 # per task, feeds the spend gate
+//! max_spawns = 8                # agents one task may start; only lowers the host's limit
 //! ```
 //!
 //! TOML on disk, the same shape as JSON on the wire. Unknown fields are an

@@ -20,6 +20,8 @@ pub enum SpecError {
     BadCap(f64),
     /// `agent.max_tokens` is zero: no call could answer.
     BadMaxTokens,
+    /// `budget.max_spawns` is zero: the agent could start nobody.
+    BadMaxSpawns,
     /// `swarm.best_of` is malformed: too few solvers, or a name not in
     /// `delegates_to`.
     BadBestOf(String),
@@ -72,6 +74,10 @@ impl std::fmt::Display for SpecError {
             Self::BadDuration(why) => write!(f, "budget.max_duration: {why}"),
             Self::BadCap(cap) => write!(f, "budget.cap_usd {cap} is not a positive amount"),
             Self::BadMaxTokens => write!(f, "agent.max_tokens must be at least 1"),
+            Self::BadMaxSpawns => write!(
+                f,
+                "budget.max_spawns must be at least 1; leave it out for the host's limit"
+            ),
             Self::BadBestOf(why) => write!(f, "swarm.best_of: {why}"),
             Self::BadRounds(why) => write!(f, "swarm.rounds: {why}"),
             Self::BadTeamFolder(folder) => write!(

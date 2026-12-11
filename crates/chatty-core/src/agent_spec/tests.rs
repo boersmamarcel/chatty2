@@ -34,6 +34,7 @@ callers = ["data-lead"]
 max_agent_turns = 0
 max_duration = "30m"
 cap_usd = 2.0
+max_spawns = 8
 "#;
 
 #[test]
@@ -1791,4 +1792,37 @@ fn a_requested_model_is_applied_to_the_spec_through_choose_model() {
     let choice = pinned.apply_requested_model(Some("haiku"));
     assert_eq!(pinned.agent.model.as_deref(), Some("claude-sonnet-5-5"));
     assert!(choice.note.is_some());
+}
+
+#[test]
+fn max_spawns_loads_round_trips_and_zero_is_refused() {
+    let spec = AgentSpec::from_toml(FULL).unwrap();
+    assert_eq!(spec.budget.max_spawns, Some(8));
+    assert_eq!(
+        AgentSpec::from_toml(&spec.to_toml().unwrap()).unwrap(),
+        spec
+    );
+    assert_eq!(
+        AgentSpec::from_json(&spec.to_json().unwrap()).unwrap(),
+        spec
+    );
+
+    // Without the field nothing is written.
+    let bare = AgentSpec::named("local-agent");
+    assert!(!bare.to_toml().unwrap().contains("max_spawns"));
+
+    let mut zero = spec.clone();
+    zero.budget.max_spawns = Some(0);
+    let errors = zero.validate(None).expect_err("zero is refused").0;
+    assert!(errors.contains(&SpecError::BadMaxSpawns));
+    assert!(
+        SpecErrors(errors)
+            .to_string()
+            .contains("max_spawns must be at least 1; leave it out for the host's limit")
+    );
+
+    let err = AgentSpec::from_toml("[agent]\nname = \"x\"\n[budget]\nmax_spawn = 3\n")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("max_spawn"), "{err}");
 }

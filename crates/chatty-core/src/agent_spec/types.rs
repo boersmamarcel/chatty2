@@ -437,6 +437,10 @@ pub struct BudgetSection {
     /// Dollars one task may spend, checked by the spend gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cap_usd: Option<f64>,
+    /// How many agents one task of this spec may start in total, children
+    /// of children included. It can only lower the host's own limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_spawns: Option<u32>,
 }
 
 impl BudgetSection {

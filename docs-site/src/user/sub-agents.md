@@ -138,6 +138,7 @@ A `module_settings.json` that still describes workers inline (the format before 
 | `agent.preamble` | Standing instructions, added to the worker's system prompt. Its first sentence is what the parent reads on the card, so lead with the role. |
 | `agent.max_tokens` | Optional. The most this worker may write in one model call, thinking included. Leave it out to use the model's own `max_tokens`, or no limit when that is unset too: there is no default. If a call is cut off at the limit, the worker is asked once to finish more briefly; if it is cut off again, its answer ends with a note that it may be incomplete. |
 | `budget.max_agent_turns` | How many tool rounds this worker may take before it has to answer. Without it the worker has no turn cap and a 30-minute time budget. This is the worker's own budget — the parent's is **Max Agent Turns** under **Settings → Code Execution**. |
+| `budget.max_spawns` | How many agents one task of this spec may start in total, children of children included. It can only lower the host's own limit; leave it out to use the host's limit. `0` is refused. |
 | `tools.disable` | Tool groups to remove on top of the role (`shell`, `fs-write`, `git`, …). |
 
 A spec in your project folder wins over one of the same name in the data folder, which wins over the built-in ones (the members of the teams below). `chatty-tui --agent <name>` runs the terminal app as any spec.

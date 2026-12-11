@@ -65,6 +65,7 @@ fn spec() -> AgentSpec {
             max_agent_turns: Some(20),
             max_duration: Some("30m".into()),
             cap_usd: Some(2.0),
+            max_spawns: None,
         },
     }
 }
