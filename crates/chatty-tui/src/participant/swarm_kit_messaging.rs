@@ -24,7 +24,6 @@ const SENDER_MODEL: &str = "kit/sender";
 const SIBLING: &str = "kit-sibling";
 const SIBLING_MODEL: &str = "kit/sibling";
 
-/// The tool results a request carries, in order: what the worker's tools
 /// The names of the tools a request offered the model.
 fn offered_tools(request: &RecordedRequest) -> Vec<String> {
     request.json()["tools"]

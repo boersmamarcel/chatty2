@@ -1781,6 +1781,7 @@ async fn cancel_reaps_the_subtree() {
     assert!(subtree(&kit).is_empty(), "nothing new was started either");
 }
 
+/// The tool results a request carries, in order: what the worker's tools
 /// handed its model.
 pub(crate) fn tool_results(request: &RecordedRequest) -> Vec<serde_json::Value> {
     request.json()["messages"]
