@@ -652,6 +652,10 @@ impl ChattyApp {
         let sidebar = self.sidebar_view.clone();
         let chat_view = self.chat_view.clone();
 
+        // Stop the conversation's turn before the store forgets it (AGE-541):
+        // the session and the hosted run are read from the store.
+        stop_turn_for_delete(&mut self.mailboxes, &conv_id, cx);
+
         // Drop the browser-manager registration (AGE-155) — a deleted
         // conversation's screencast, if any, has nothing left to be shown in.
         chatty_browser::browser::registry::unregister(&conv_id);
@@ -857,6 +861,35 @@ fn open_handoff_dialog(conv_id: String, kind: HandoffKind, local_model: String, 
     });
 }
 
+/// Stop a conversation's turn because the conversation is being deleted
+/// (AGE-541): unblock its pending clarifications, tell the server to stop a
+/// hosted run, cancel the stream (`StreamManager::stop_stream` sets the
+/// cancel flag, drops the task and emits `StreamEnded(Cancelled)`) and drop
+/// its mailbox. Like `cancel_active_stream`, but for `conv_id` rather than
+/// the active conversation, and without saving a trace: there is nothing
+/// left to save it to. Must run before the store drops the conversation.
+fn stop_turn_for_delete(
+    mailboxes: &mut std::collections::HashMap<
+        String,
+        chatty_core::session::Mailbox<super::message_ops::QueuedSend>,
+    >,
+    conv_id: &str,
+    cx: &mut App,
+) {
+    if let Some(store) = cx.try_global::<ConversationsStore>() {
+        if let Some(session) = store.get_session(conv_id) {
+            session.clarifications().cancel_all();
+        }
+        if let Some(cancel) = store.get_hosted(conv_id).map(|hosted| hosted.cancel()) {
+            cx.background_spawn(cancel).detach();
+        }
+    }
+    if let Some(manager) = cx.try_global::<GlobalStreamManager>().and_then(|g| g.get()) {
+        manager.update(cx, |mgr, cx| mgr.stop_stream(conv_id, cx));
+    }
+    mailboxes.remove(conv_id);
+}
+
 /// Is the conversation on screen one nobody has written in yet: no
 /// messages, no turn running, and kept on this device only?
 fn active_chat_is_empty(store: &ConversationsStore) -> bool {
@@ -870,8 +903,45 @@ fn active_chat_is_empty(store: &ConversationsStore) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::handoff_offered;
+    use super::{handoff_offered, stop_turn_for_delete};
+    use crate::chatty::models::{ConversationsStore, GlobalStreamManager, StreamManager};
     use crate::settings::models::hive_settings::HiveSettingsModel;
+    use chatty_core::session::Mailbox;
+    use gpui::AppContext as _;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// AGE-541: deleting a conversation stops its running turn and drops its
+    /// mailbox, without a `ChattyApp`.
+    #[gpui::test]
+    fn deleting_a_conversation_stops_its_turn_and_drops_its_mailbox(cx: &mut gpui::TestAppContext) {
+        let conv_id = "conv-being-deleted";
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let manager = cx.update(|cx| {
+            cx.set_global(ConversationsStore::new());
+            let manager = cx.new(|_cx| StreamManager::new());
+            cx.set_global(GlobalStreamManager::new(manager.clone()));
+            manager.update(cx, |mgr, cx| {
+                let task = cx.background_executor().spawn(async { Ok(()) });
+                mgr.register_stream(conv_id.to_string(), task, cancel_flag.clone(), None, cx);
+            });
+            manager
+        });
+        assert!(cx.update(|cx| manager.read(cx).is_streaming(conv_id)));
+
+        let mut mailboxes: HashMap<String, Mailbox<super::super::message_ops::QueuedSend>> =
+            HashMap::new();
+        mailboxes.entry(conv_id.to_string()).or_default();
+        mailboxes.entry("other".to_string()).or_default();
+
+        cx.update(|cx| stop_turn_for_delete(&mut mailboxes, conv_id, cx));
+
+        assert!(!cx.update(|cx| manager.read(cx).is_streaming(conv_id)));
+        assert!(cancel_flag.load(Ordering::SeqCst), "cancel flag set");
+        assert!(!mailboxes.contains_key(conv_id), "mailbox dropped");
+        assert!(mailboxes.contains_key("other"), "other mailboxes kept");
+    }
 
     /// HX-14: the hand-off is offered with a Hive account and not without;
     /// there is no developer switch any more.
