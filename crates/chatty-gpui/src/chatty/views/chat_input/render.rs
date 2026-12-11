@@ -531,6 +531,222 @@ fn render_project_chip(
         })
 }
 
+// Model menu: the composer sits at the bottom of the window, so its menus
+// open upward, or they ran off the window and their trigger's tooltip
+// covered them (AGE-2129).
+fn render_model_popover(state: Entity<ChatInputState>, model_button: Button) -> impl IntoElement {
+    Popover::new("model-menu")
+        .anchor(Corner::BottomRight)
+        .trigger(model_button)
+        .appearance(false)
+        .content(move |_popover, _window, cx| {
+            let popover_entity = cx.entity();
+            let state = state.clone();
+            let models = state.read(cx).available_models.clone();
+            let selected_id = state.read(cx).selected_model_id.clone();
+
+            div()
+                .flex()
+                .flex_col()
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded_md()
+                .shadow_md()
+                .p_1()
+                .min_w(px(200.0))
+                .when(models.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .text_sm()
+                            .text_color(rgb(0x6b7280))
+                            .child("No Models Available"),
+                    )
+                })
+                .when(!models.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .max_h(px(300.0))
+                            .overflow_y_scrollbar()
+                            .flex()
+                            .flex_col()
+                            .children(models.iter().map(|model| {
+                                let id_clone = model.id.clone();
+                                let provider_name = model.provider_type.display_name().to_string();
+                                let state_for_click = state.clone();
+                                let popover_entity = popover_entity.clone();
+                                let is_selected = selected_id.as_ref() == Some(&model.id);
+
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .when(is_selected, |d| d.bg(cx.theme().secondary))
+                                    .hover(|style| style.bg(cx.theme().secondary))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        Icon::new(provider_icon(
+                                                            &model.provider_type,
+                                                        ))
+                                                        .size_3(),
+                                                    )
+                                                    .child(
+                                                        div().text_sm().child(model.name.clone()),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(provider_name),
+                                            ),
+                                    )
+                                    .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                                        state_for_click.update(cx, |s, cx| {
+                                            s.selected_model_id = Some(id_clone.clone());
+                                            cx.emit(ChatInputEvent::ModelChanged(id_clone.clone()));
+                                            cx.notify();
+                                        });
+                                        popover_entity.update(cx, |state, cx| {
+                                            state.dismiss(window, cx);
+                                        });
+                                    })
+                            })),
+                    )
+                })
+        })
+}
+
+// Attachment button with popover (only shown when the model supports images
+// or PDFs).
+fn render_attachment_popover(
+    state: Entity<ChatInputState>,
+    supports_images: bool,
+    supports_pdf: bool,
+) -> Option<AnyElement> {
+    let show_attachment_button = supports_images || supports_pdf;
+    if show_attachment_button {
+        let attach_button = Button::new("attach").label("+").tooltip("Add attachments");
+
+        Some(
+            Popover::new("attachment-menu")
+                .anchor(Corner::BottomLeft)
+                .trigger(attach_button)
+                .appearance(false)
+                .content(move |_, _window, cx| {
+                    let state_img = state.clone();
+                    let state_pdf = state.clone();
+
+                    div()
+                        .flex()
+                        .flex_col()
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded_md()
+                        .shadow_md()
+                        .p_1()
+                        .when(supports_images, |d| {
+                            d.child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(cx.theme().secondary))
+                                    .text_sm()
+                                    .child("Image")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        move |_event, _window, cx| {
+                                            let state = state_img.clone();
+                                            cx.spawn(async move |cx| {
+                                                let receiver = cx
+                                                    .update(|cx| {
+                                                        cx.prompt_for_paths(PathPromptOptions {
+                                                            files: true,
+                                                            directories: false,
+                                                            multiple: true,
+                                                            prompt: Some("Select Images".into()),
+                                                        })
+                                                    })
+                                                    .ok()?;
+
+                                                if let Ok(Some(paths)) = receiver.await.ok()? {
+                                                    state
+                                                        .update(cx, |state, cx| {
+                                                            state.add_attachments(paths, cx);
+                                                        })
+                                                        .ok()?;
+                                                }
+                                                Some(())
+                                            })
+                                            .detach();
+                                        },
+                                    ),
+                            )
+                        })
+                        .when(supports_pdf, |d| {
+                            d.child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(cx.theme().secondary))
+                                    .text_sm()
+                                    .child("PDF")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        move |_event, _window, cx| {
+                                            let state = state_pdf.clone();
+                                            cx.spawn(async move |cx| {
+                                                let receiver = cx
+                                                    .update(|cx| {
+                                                        cx.prompt_for_paths(PathPromptOptions {
+                                                            files: true,
+                                                            directories: false,
+                                                            multiple: true,
+                                                            prompt: Some("Select PDF Files".into()),
+                                                        })
+                                                    })
+                                                    .ok()?;
+
+                                                if let Ok(Some(paths)) = receiver.await.ok()? {
+                                                    state
+                                                        .update(cx, |state, cx| {
+                                                            state.add_attachments(paths, cx);
+                                                        })
+                                                        .ok()?;
+                                                }
+                                                Some(())
+                                            })
+                                            .detach();
+                                        },
+                                    ),
+                            )
+                        })
+                })
+                .into_any_element(),
+        )
+    } else {
+        None
+    }
+}
+
 // ---------------------------------------------------------------------------
 // RenderOnce impl
 // ---------------------------------------------------------------------------
@@ -540,16 +756,12 @@ impl RenderOnce for ChatInput {
         let state_for_send = self.state.clone();
         let state_for_queue = self.state.clone();
         let state_for_stop = self.state.clone();
-        let state_for_model = self.state.clone();
-        let state_for_image = self.state.clone();
-        let state_for_pdf = self.state.clone();
         let state_for_dir_reset = self.state.clone();
         let input_entity = self.state.read(cx).input.clone();
 
         // Read capabilities and attachments
         let supports_images = self.state.read(cx).supports_images;
         let supports_pdf = self.state.read(cx).supports_pdf;
-        let show_attachment_button = supports_images || supports_pdf;
         let attachments = self.state.read(cx).get_attachments().to_vec();
         let terminal_context = self.state.read(cx).terminal_context().cloned();
         let context_paths = self.state.read(cx).context_paths().to_vec();
@@ -629,223 +841,10 @@ impl RenderOnce for ChatInput {
         };
         let model_tooltip = model_display_full;
 
-        // Model popover
-        // The composer sits at the bottom of the window: its menus open
-        // upward, or they ran off the window and their trigger's tooltip
-        // covered them (AGE-2129).
-        let model_popover = Popover::new("model-menu")
-            .anchor(Corner::BottomRight)
-            .trigger(model_button)
-            .appearance(false)
-            .content(move |_popover, _window, cx| {
-                let popover_entity = cx.entity();
-                let state = state_for_model.clone();
-                let models = state.read(cx).available_models.clone();
-                let selected_id = state.read(cx).selected_model_id.clone();
+        let model_popover = render_model_popover(self.state.clone(), model_button);
 
-                div()
-                    .flex()
-                    .flex_col()
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded_md()
-                    .shadow_md()
-                    .p_1()
-                    .min_w(px(200.0))
-                    .when(models.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .text_sm()
-                                .text_color(rgb(0x6b7280))
-                                .child("No Models Available"),
-                        )
-                    })
-                    .when(!models.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .max_h(px(300.0))
-                                .overflow_y_scrollbar()
-                                .flex()
-                                .flex_col()
-                                .children(models.iter().map(|model| {
-                                    let id_clone = model.id.clone();
-                                    let provider_name =
-                                        model.provider_type.display_name().to_string();
-                                    let state_for_click = state.clone();
-                                    let popover_entity = popover_entity.clone();
-                                    let is_selected = selected_id.as_ref() == Some(&model.id);
-
-                                    div()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .when(is_selected, |d| d.bg(cx.theme().secondary))
-                                        .hover(|style| style.bg(cx.theme().secondary))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap_3()
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_2()
-                                                        .child(
-                                                            Icon::new(provider_icon(
-                                                                &model.provider_type,
-                                                            ))
-                                                            .size_3(),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_sm()
-                                                                .child(model.name.clone()),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(provider_name),
-                                                ),
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            move |_event, window, cx| {
-                                                state_for_click.update(cx, |s, cx| {
-                                                    s.selected_model_id = Some(id_clone.clone());
-                                                    cx.emit(ChatInputEvent::ModelChanged(
-                                                        id_clone.clone(),
-                                                    ));
-                                                    cx.notify();
-                                                });
-                                                popover_entity.update(cx, |state, cx| {
-                                                    state.dismiss(window, cx);
-                                                });
-                                            },
-                                        )
-                                })),
-                        )
-                    })
-            });
-
-        // Attachment button with popover (only shown when model supports it)
-        let attachment_popover = if show_attachment_button {
-            let attach_button = Button::new("attach").label("+").tooltip("Add attachments");
-
-            Some(
-                Popover::new("attachment-menu")
-                    .anchor(Corner::BottomLeft)
-                    .trigger(attach_button)
-                    .appearance(false)
-                    .content(move |_, _window, cx| {
-                        let state_img = state_for_image.clone();
-                        let state_pdf = state_for_pdf.clone();
-
-                        div()
-                            .flex()
-                            .flex_col()
-                            .bg(cx.theme().background)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .rounded_md()
-                            .shadow_md()
-                            .p_1()
-                            .when(supports_images, |d| {
-                                d.child(
-                                    div()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(cx.theme().secondary))
-                                        .text_sm()
-                                        .child("Image")
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            move |_event, _window, cx| {
-                                                let state = state_img.clone();
-                                                cx.spawn(async move |cx| {
-                                                    let receiver = cx
-                                                        .update(|cx| {
-                                                            cx.prompt_for_paths(PathPromptOptions {
-                                                                files: true,
-                                                                directories: false,
-                                                                multiple: true,
-                                                                prompt: Some(
-                                                                    "Select Images".into(),
-                                                                ),
-                                                            })
-                                                        })
-                                                        .ok()?;
-
-                                                    if let Ok(Some(paths)) = receiver.await.ok()? {
-                                                        state
-                                                            .update(cx, |state, cx| {
-                                                                state.add_attachments(paths, cx);
-                                                            })
-                                                            .ok()?;
-                                                    }
-                                                    Some(())
-                                                })
-                                                .detach();
-                                            },
-                                        ),
-                                )
-                            })
-                            .when(supports_pdf, |d| {
-                                d.child(
-                                    div()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(cx.theme().secondary))
-                                        .text_sm()
-                                        .child("PDF")
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            move |_event, _window, cx| {
-                                                let state = state_pdf.clone();
-                                                cx.spawn(async move |cx| {
-                                                    let receiver = cx
-                                                        .update(|cx| {
-                                                            cx.prompt_for_paths(PathPromptOptions {
-                                                                files: true,
-                                                                directories: false,
-                                                                multiple: true,
-                                                                prompt: Some(
-                                                                    "Select PDF Files".into(),
-                                                                ),
-                                                            })
-                                                        })
-                                                        .ok()?;
-
-                                                    if let Ok(Some(paths)) = receiver.await.ok()? {
-                                                        state
-                                                            .update(cx, |state, cx| {
-                                                                state.add_attachments(paths, cx);
-                                                            })
-                                                            .ok()?;
-                                                    }
-                                                    Some(())
-                                                })
-                                                .detach();
-                                            },
-                                        ),
-                                )
-                            })
-                    }),
-            )
-        } else {
-            None
-        };
+        let attachment_popover =
+            render_attachment_popover(self.state.clone(), supports_images, supports_pdf);
 
         // The outer wrapper uses flex-col so the slash/@ menus appear above the input box.
         div()
