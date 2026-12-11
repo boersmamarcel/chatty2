@@ -548,7 +548,7 @@ impl ArtifactView {
     fn select_artifact_tab(&mut self, target: ArtifactTabTarget, cx: &mut Context<Self>) {
         match target {
             ArtifactTabTarget::File(ix) => {
-                let Some((path, source, old)) = self.files.get(ix).cloned() else {
+                let Some((path, source, old)) = file_tab_snapshot(&self.files, ix) else {
                     return;
                 };
                 // Already the file on screen and no browser in front of it:
@@ -598,10 +598,12 @@ impl ArtifactView {
         let same_path = self.path.as_ref() == Some(&path);
         self.mode = presentation_on_open(self.mode, same_path);
         let old_snapshot = old.clone();
-        if !self.files.iter().any(|(existing, _, _)| existing == &path) {
-            self.files
-                .push((path.clone(), source.clone(), old_snapshot.clone()));
-        }
+        upsert_file_tab(
+            &mut self.files,
+            path.clone(),
+            source.clone(),
+            old_snapshot.clone(),
+        );
         self.path = Some(path.clone());
         self.workspace_root = workspace_root.clone();
         self.loaded_version = artifact_version(&path);
@@ -1707,4 +1709,69 @@ impl EventEmitter<ArtifactViewEvent> for ArtifactView {}
 
 pub fn new_artifact_view(window: &mut Window, cx: &mut App) -> Entity<ArtifactView> {
     cx.new(|cx| ArtifactView::new(window, cx))
+}
+
+/// Record the latest `(source, old)` for `path`'s file tab (AGE-526): a new
+/// path gets a tab at the end; a path that already has one keeps its place
+/// in the tab bar but its snapshot is replaced, so switching back to it
+/// re-opens the newest text rather than the first version ever seen.
+fn upsert_file_tab(
+    files: &mut Vec<(PathBuf, String, Option<String>)>,
+    path: PathBuf,
+    source: String,
+    old: Option<String>,
+) {
+    if let Some(entry) = files.iter_mut().find(|(existing, _, _)| existing == &path) {
+        entry.1 = source;
+        entry.2 = old;
+    } else {
+        files.push((path, source, old));
+    }
+}
+
+/// The snapshot a click on file tab `ix` re-opens (`select_artifact_tab`).
+fn file_tab_snapshot(
+    files: &[(PathBuf, String, Option<String>)],
+    ix: usize,
+) -> Option<(PathBuf, String, Option<String>)> {
+    files.get(ix).cloned()
+}
+
+#[cfg(test)]
+mod file_tab_tests {
+    // Not `super::*`: that brings in gpui's `test` macro, which shadows `#[test]`.
+    use super::{file_tab_snapshot, upsert_file_tab};
+    use std::path::PathBuf;
+
+    #[test]
+    fn reopening_a_path_refreshes_its_tab_snapshot() {
+        let mut files = Vec::new();
+        let notes = PathBuf::from("notes.md");
+        upsert_file_tab(&mut files, notes.clone(), "v1".into(), None);
+        upsert_file_tab(&mut files, notes.clone(), "v2".into(), Some("v1".into()));
+        upsert_file_tab(&mut files, PathBuf::from("other.md"), "x".into(), None);
+
+        assert_eq!(files.len(), 2);
+        // `notes.md` keeps its place in the tab bar.
+        assert_eq!(files[0].0, notes);
+        // Selecting the `notes.md` tab again re-opens v2, not v1.
+        let (path, source, old) = file_tab_snapshot(&files, 0).expect("notes.md tab");
+        assert_eq!(path, notes);
+        assert_eq!(source, "v2");
+        assert_eq!(old.as_deref(), Some("v1"));
+    }
+
+    #[test]
+    fn file_tab_snapshot_reads_from_files() {
+        let files = vec![
+            (PathBuf::from("a.md"), "a".to_string(), None),
+            (
+                PathBuf::from("b.md"),
+                "b".to_string(),
+                Some("b0".to_string()),
+            ),
+        ];
+        assert_eq!(file_tab_snapshot(&files, 1), Some(files[1].clone()));
+        assert_eq!(file_tab_snapshot(&files, 2), None);
+    }
 }
