@@ -222,6 +222,7 @@ async fn leaf_worker_has_send_message() {
     );
 }
 
+/// How often `needle` occurs in a request's body.
 fn occurrences(request: &RecordedRequest, needle: &str) -> usize {
     String::from_utf8_lossy(&request.body)
         .matches(needle)
