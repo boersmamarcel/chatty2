@@ -11,13 +11,12 @@ use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 
 use super::OpenArtifact;
 use super::artifact_kind::{
-    artifact_file_name, artifact_meta_line, artifact_peek_lines, csv_stat_line, is_image_path,
-    is_pdf_path, is_tabular_path, read_artifact_source, resolve_artifact_path,
+    artifact_file_name, artifact_meta_line, card_preview, is_image_path, read_artifact_source,
+    resolve_artifact_path,
 };
 use crate::settings::models::execution_settings::ExecutionSettingsModel;
 
 const IMAGE_THUMB_PX: f32 = 120.0;
-const PEEK_LINES: usize = 20;
 
 #[derive(IntoElement)]
 pub struct ArtifactCard {
@@ -135,18 +134,9 @@ impl RenderOnce for ArtifactCard {
         let old_content = self.old_content.clone();
         let open = self.open;
         let is_image = is_image_path(&path);
-        let csv_line = if is_tabular_path(&path) {
-            csv_stat_line(&read_artifact_source(&path))
-        } else {
-            None
-        };
-        let peek = if !is_image && !is_pdf_path(&path) {
-            let text = read_artifact_source(&path);
-            let peek = artifact_peek_lines(&text, PEEK_LINES);
-            (!peek.is_empty()).then_some(peek)
-        } else {
-            None
-        };
+        let preview = card_preview(&path);
+        let csv_line = preview.csv_stat;
+        let peek = (!preview.peek.is_empty()).then_some(preview.peek);
         let path_display = path.display().to_string();
         let card_id = format!("artifact-card-{}", path_display);
 
