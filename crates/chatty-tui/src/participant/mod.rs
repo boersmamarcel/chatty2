@@ -74,6 +74,8 @@ mod swarm_forwarding;
 #[cfg(test)]
 pub(crate) mod swarm_kit;
 #[cfg(test)]
+mod swarm_kit_messaging;
+#[cfg(test)]
 mod swarm_trace;
 #[cfg(test)]
 mod team_preset;
