@@ -1009,8 +1009,8 @@ impl ChatView {
     /// Only the messages whose adapt inputs moved are re-adapted — during a
     /// stream that is the one turn being written to, whatever the history costs
     /// (AGE-165). The trace is borrowed rather than cloned for the same reason:
-    /// `history_traces` copies every tool payload in the conversation, which is
-    /// affordable for a one-off lookup and not for a per-frame one.
+    /// cloning every trace copies every tool payload in the conversation, which
+    /// is not affordable per frame.
     fn refresh_turns(&mut self, cx: &App) {
         let started = DEBUG_UI_ENABLED.then(Instant::now);
         let collapsed: Vec<bool> = self
@@ -1678,9 +1678,8 @@ impl ChatView {
     /// Latest PDF produced by a tool (Typst / write…pdf). Used to auto-dock
     /// the artifact panel — non-PDF produced files stay click-to-open only.
     fn last_pdf_artifact(&self, cx: &App) -> Option<(PathBuf, String)> {
-        let traces = self.history_traces(cx);
-        for (msg, hist) in self.messages.iter().zip(traces.iter()).rev() {
-            let Some(trace) = msg.live_trace.as_ref().or(hist.as_ref()) else {
+        for msg in self.messages.iter().rev() {
+            let Some(trace) = message_trace(msg, cx) else {
                 continue;
             };
             for item in trace.items.iter().rev() {
@@ -1729,12 +1728,11 @@ impl ChatView {
         &self,
         cx: &App,
     ) -> Option<(String, chatty_core::tools::chart_tool::ChartSpec)> {
-        let traces = self.history_traces(cx);
-        for (msg, hist) in self.messages.iter().zip(traces.iter()).rev() {
+        for msg in self.messages.iter().rev() {
             if msg.is_streaming {
                 continue;
             }
-            let Some(trace) = msg.live_trace.as_ref().or(hist.as_ref()) else {
+            let Some(trace) = message_trace(msg, cx) else {
                 continue;
             };
             for item in trace.items.iter().rev() {
@@ -1766,9 +1764,8 @@ impl ChatView {
     /// the whole point of the screencast (AGE-155) is watching the agent
     /// drive the page live, not waiting for the turn to finish.
     fn last_browser_tool_call(&self, cx: &App) -> Option<String> {
-        let traces = self.history_traces(cx);
-        for (msg, hist) in self.messages.iter().zip(traces.iter()).rev() {
-            let Some(trace) = msg.live_trace.as_ref().or(hist.as_ref()) else {
+        for msg in self.messages.iter().rev() {
+            let Some(trace) = message_trace(msg, cx) else {
                 continue;
             };
             for item in trace.items.iter().rev() {
@@ -1813,12 +1810,11 @@ impl ChatView {
     }
 
     fn last_attachment_image(&self, cx: &App) -> Option<(String, PathBuf)> {
-        let traces = self.history_traces(cx);
-        for (msg, hist) in self.messages.iter().zip(traces.iter()).rev() {
+        for msg in self.messages.iter().rev() {
             if msg.is_streaming {
                 continue;
             }
-            let Some(trace) = msg.live_trace.as_ref().or(hist.as_ref()) else {
+            let Some(trace) = message_trace(msg, cx) else {
                 continue;
             };
             for item in trace.items.iter().rev() {
@@ -1876,12 +1872,11 @@ impl ChatView {
         &self,
         cx: &App,
     ) -> Option<(String, chatty_tools_docs::data_query_tool::TablePreview)> {
-        let traces = self.history_traces(cx);
-        for (msg, hist) in self.messages.iter().zip(traces.iter()).rev() {
+        for msg in self.messages.iter().rev() {
             if msg.is_streaming {
                 continue;
             }
-            let Some(trace) = msg.live_trace.as_ref().or(hist.as_ref()) else {
+            let Some(trace) = message_trace(msg, cx) else {
                 continue;
             };
             for item in trace.items.iter().rev() {
@@ -2006,25 +2001,6 @@ impl ChatView {
             view.open_table(preview, cx);
         });
         cx.notify();
-    }
-
-    /// Per-message traces, cloned — every tool payload in the conversation.
-    ///
-    /// Still what the `last_*` artifact lookups below read. The transcript
-    /// itself no longer does: `refresh_turns` borrows each trace via
-    /// [`message_trace`] instead, since it runs once per streaming notify.
-    fn history_traces(&self, cx: &App) -> Vec<Option<SystemTrace>> {
-        self.messages
-            .iter()
-            .map(|msg| {
-                msg.live_trace.clone().or_else(|| {
-                    msg.system_trace_view.as_ref().and_then(|view| {
-                        let trace = view.read(cx).get_trace().clone();
-                        trace.has_items().then_some(trace)
-                    })
-                })
-            })
-            .collect()
     }
 
     fn session_file_changes(&self, cx: &App) -> Vec<FileChange> {
@@ -3973,6 +3949,93 @@ mod show_artifact_integration_tests {
                  (which renders as \"Worked for a moment\" regardless of how long it ran)"
             );
         });
+    }
+
+    /// AGE-542: the `last_*` artifact lookups borrow each message's trace
+    /// (stored or live) instead of cloning the whole history every frame.
+    /// Two messages each hold a PDF tool result; the latest one wins.
+    #[gpui::test]
+    fn last_pdf_artifact_picks_the_latest_pdf_through_borrowed_traces(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::chatty::views::message_component::{DisplayMessage, MessageRole};
+        use crate::chatty::views::trace_components::SystemTraceView;
+        use chatty_core::models::message_types::{
+            SystemTrace, ToolCallBlock, ToolCallState, ToolSource,
+        };
+
+        let chat_view = chat_view_harness(cx);
+
+        let dir = std::env::temp_dir().join("age542_last_pdf_artifact");
+        let _ = std::fs::create_dir_all(&dir);
+        let older = dir.join("older.pdf");
+        let newer = dir.join("newer.pdf");
+        std::fs::write(&older, "%PDF-1.4 older").expect("write fixture file");
+        std::fs::write(&newer, "%PDF-1.4 newer").expect("write fixture file");
+
+        let pdf_trace = |id: &str, path: &std::path::Path| {
+            let mut trace = SystemTrace::new();
+            trace.add_tool_call(ToolCallBlock {
+                id: id.to_string(),
+                tool_name: "compile_typst".to_string(),
+                display_name: "compile_typst".to_string(),
+                input: "{}".to_string(),
+                output: Some(format!(
+                    r#"{{"output_path":"{}"}}"#,
+                    path.display().to_string().replace('\\', "\\\\")
+                )),
+                output_preview: None,
+                state: ToolCallState::Success,
+                duration: None,
+                text_before: String::new(),
+                source: ToolSource::Local,
+                execution_engine: None,
+            });
+            trace
+        };
+        let message = |system_trace_view, live_trace| DisplayMessage {
+            role: MessageRole::Assistant,
+            content: "Done.".into(),
+            is_streaming: false,
+            system_trace_view,
+            live_trace,
+            is_markdown: true,
+            attachments: Vec::new(),
+            feedback: None,
+            history_index: None,
+            swarm_tree: None,
+            is_notice: false,
+        };
+
+        cx.update(|cx| {
+            chat_view.update(cx, |view, cx| {
+                // Older turn: finalized, trace stored in its view.
+                let stored_trace = pdf_trace("call-older", &older);
+                let stored = cx.new(|_cx| SystemTraceView::new(stored_trace));
+                view.messages.push(message(Some(stored), None));
+                // Newer turn: trace still live.
+                view.messages
+                    .push(message(None, Some(pdf_trace("call-newer", &newer))));
+            });
+        });
+
+        cx.update(|cx| {
+            let found = chat_view.read(cx).last_pdf_artifact(cx).map(|(p, _)| p);
+            assert_eq!(found, Some(newer.clone()), "the latest PDF must win");
+        });
+
+        // Drop the newer turn: the stored trace of the older one is found.
+        cx.update(|cx| {
+            chat_view.update(cx, |view, _cx| {
+                view.messages.pop();
+            });
+            let found = chat_view.read(cx).last_pdf_artifact(cx).map(|(p, _)| p);
+            assert_eq!(found, Some(older.clone()), "a stored trace is read too");
+        });
+
+        let _ = std::fs::remove_file(&older);
+        let _ = std::fs::remove_file(&newer);
+        let _ = std::fs::remove_dir(&dir);
     }
 }
 
