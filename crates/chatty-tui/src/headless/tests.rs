@@ -2695,6 +2695,9 @@ fn a_budget_stop_from_search_web_or_fetch_ends_the_run() {
 /// writes down its working directory and arguments, then exits.
 #[test]
 fn a_resumed_teams_member_starts_in_the_workspace() {
+    use chatty_core::settings::models::execution_settings::ExecutionSettingsModel;
+    use chatty_core::settings::models::models_store::ModelConfig;
+    use chatty_core::settings::models::providers_store::{ProviderConfig, ProviderType};
     use chatty_core::testing::fake_model::{FakeDaemon, Reply, Script};
     use std::os::unix::fs::PermissionsExt;
 
