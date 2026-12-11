@@ -2688,3 +2688,122 @@ fn a_budget_stop_from_search_web_or_fetch_ends_the_run() {
     assert!(!tool_error_is_budget_stop("read_file", headline));
     assert!(!tool_error_is_budget_stop("search_web", None));
 }
+
+/// AGE-2230: a member of a resumed local team starts in the `--workspace`
+/// directory, as in a fresh run, even when the process itself starts
+/// elsewhere. The member is a stand-in executable (`CHATTY_WORKER_EXE`) that
+/// writes down its working directory and arguments, then exits.
+#[test]
+fn a_resumed_teams_member_starts_in_the_workspace() {
+    use chatty_core::testing::fake_model::{FakeDaemon, Reply, Script};
+    use std::os::unix::fs::PermissionsExt;
+
+    const MODEL: &str = "resume-cwd-model";
+    fn write(path: &std::path::Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let ws = base.join("elsewhere-fs").join("workspace");
+    let start = base.join("start-here");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&start).unwrap();
+    let home = base.join("home");
+    let config = home.join("config").join("chatty");
+
+    let daemon = FakeDaemon::scripted(Script::new().route(
+        MODEL,
+        [
+            Reply::tool_call(
+                "invoke_agent",
+                serde_json::json!({"agent": "developer", "prompt": "build"}),
+            ),
+            Reply::text("done"),
+        ],
+    ));
+    let provider = ProviderConfig::new("Fake".to_string(), ProviderType::Ollama)
+        .with_base_url(daemon.base_url());
+    let model = ModelConfig::new(
+        MODEL.to_string(),
+        MODEL.to_string(),
+        ProviderType::Ollama,
+        MODEL.to_string(),
+    );
+    let execution = ExecutionSettingsModel {
+        workspace_dir: Some(base.join("not-the-workspace").to_string_lossy().into_owned()),
+        fetch_enabled: false,
+        memory_enabled: false,
+        approval_mode: chatty_tool_api::execution_types::ApprovalMode::AutoApproveAll,
+        ..ExecutionSettingsModel::default()
+    };
+    write(&config.join("providers.json"), &serde_json::json!([provider]).to_string());
+    write(&config.join("models.json"), &serde_json::json!([model]).to_string());
+    write(
+        &config.join("execution_settings.json"),
+        &serde_json::to_string(&execution).unwrap(),
+    );
+    let agents = ws.join(".chatty/agents");
+    write(
+        &agents.join("lead.toml"),
+        &format!("[agent]\nname = \"lead\"\nmodel = \"{MODEL}\"\n[tools]\nprofile = \"coordinator\"\n[swarm]\ndelegates_to = [\"developer\"]\n"),
+    );
+    write(
+        &agents.join("developer.toml"),
+        &format!("[agent]\nname = \"developer\"\nmodel = \"{MODEL}\"\n"),
+    );
+    write(
+        &ws.join(".chatty/teams/devteam/team.json"),
+        r#"{"leader":"lead","agents":["developer"]}"#,
+    );
+    // An earlier session's record makes this a resumed team.
+    write(
+        &ws.join(".chatty/team-state/devteam.json"),
+        r#"{"schema":1,"outcome":"deadline","final_answer":"x","open_todos":[]}"#,
+    );
+    let seen = base.join("member-cwd.txt");
+    let member = base.join("member.sh");
+    write(
+        &member,
+        &format!("#!/bin/sh\npwd -P > '{0}'\necho \"$@\" >> '{0}'\nexit 1\n", seen.display()),
+    );
+    std::fs::set_permissions(&member, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = std::process::Command::new(chatty_tui_binary())
+        .args(["--headless", "-m", "Work.", "--team", "devteam", "--workspace"])
+        .arg(&ws)
+        .current_dir(&start)
+        .env("CHATTY_WORKER_EXE", &member)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env("CHATTY_SECRET_STORE", "file")
+        .output()
+        .expect("chatty-tui runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Resuming team devteam"),
+        "the run is a resumed one:\n{stderr}"
+    );
+    let text = std::fs::read_to_string(&seen)
+        .unwrap_or_else(|e| panic!("the member never started ({e}):\n{stderr}"));
+    let mut lines = text.lines();
+    assert_eq!(
+        std::path::Path::new(lines.next().unwrap()),
+        ws.as_path(),
+        "the member's working directory is --workspace"
+    );
+    assert!(
+        lines.next().unwrap_or("").contains(&format!("--workspace {}", ws.display())),
+        "the member is given --workspace: {text}"
+    );
+}
+
+/// The `chatty-tui` binary the tests' workers run: the one next to the
+/// test binary's profile directory.
+fn chatty_tui_binary() -> std::path::PathBuf {
+    chatty_core::tools::worker_executable()
+}
