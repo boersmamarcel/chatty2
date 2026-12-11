@@ -417,7 +417,7 @@ impl DesktopSink {
         // (AGE-151).
         self.weak_ctrl
             .update(&mut self.cx, |app, cx| {
-                app.send_protocol_follow_up(prompt, cx);
+                app.send_protocol_follow_up(&conv_id, prompt, cx);
             })
             .map_err(|e| {
                 warn!(

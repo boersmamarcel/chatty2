@@ -56,6 +56,39 @@ pub(super) struct QueuedSend {
     pub delegation: Option<Delegation>,
 }
 
+/// Where a protocol follow-up for `conv_id` goes (AGE-525).
+#[derive(Debug)]
+pub(super) enum FollowUpPlacement {
+    /// The conversation is on screen or its turn runs: hand it to `route`.
+    Route(QueuedSend),
+    /// A background conversation: put in its mailbox without dispatching;
+    /// the mailbox's decision (queued, or refused).
+    Held(Decision<QueuedSend>),
+}
+
+/// Decide where a protocol follow-up for `conv_id` goes, without looking at
+/// which conversation is on screen beyond `on_screen`. A background
+/// conversation that is not streaming keeps it at the front of its own
+/// mailbox as a follow-up; it runs when the user next sends there.
+pub(super) fn place_follow_up(
+    mailboxes: &mut std::collections::HashMap<String, chatty_core::session::Mailbox<QueuedSend>>,
+    conv_id: &str,
+    on_screen: bool,
+    turn_active: bool,
+    send: QueuedSend,
+) -> FollowUpPlacement {
+    if on_screen || turn_active {
+        return FollowUpPlacement::Route(send);
+    }
+    // `turn_active: true` so the mailbox queues it at the front instead of
+    // asking for a dispatch, which would send into the conversation on screen.
+    let decision = mailboxes
+        .entry(conv_id.to_string())
+        .or_default()
+        .arrive(Arrival::FollowUp(send), true);
+    FollowUpPlacement::Held(decision)
+}
+
 impl ChattyApp {
     /// Send a message to the LLM and stream the response.
     ///
@@ -238,7 +271,16 @@ impl ChattyApp {
     /// showing a user bubble. The plan UI (To-dos card / strip) is the only
     /// visible signal for todo-protocol nudges. Queued behind the streaming
     /// turn if there is one (AGE-242 / D3; one slot).
-    pub(super) fn send_protocol_follow_up(&mut self, message: String, cx: &mut Context<Self>) {
+    ///
+    /// It goes to `conv_id`, the conversation whose turn asked for it, never
+    /// to whichever one is on screen (AGE-525): a conversation in the
+    /// background keeps it queued until the user next sends there.
+    pub(super) fn send_protocol_follow_up(
+        &mut self,
+        conv_id: &str,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
         let send = QueuedSend {
             message,
             attachments: vec![],
@@ -246,12 +288,22 @@ impl ChattyApp {
             context_blocks: Vec::new(),
             delegation: None,
         };
-        let Some(conv_id) = self.active_conversation_id(cx) else {
-            self.send_message_inner(send, false, cx);
-            return;
-        };
-        let arrival = Arrival::FollowUp(send);
-        self.route(&conv_id, arrival, cx);
+        let on_screen = self.active_conversation_id(cx).as_deref() == Some(conv_id);
+        let turn_active = self.turn_is_active(conv_id, cx);
+        match place_follow_up(&mut self.mailboxes, conv_id, on_screen, turn_active, send) {
+            FollowUpPlacement::Route(send) => {
+                self.route(conv_id, Arrival::FollowUp(send), cx);
+            }
+            FollowUpPlacement::Held(Decision::Refused(refusal)) => {
+                warn!(conv_id, %refusal, "Protocol follow-up not queued");
+            }
+            FollowUpPlacement::Held(_) => {
+                debug!(
+                    conv_id,
+                    "Protocol follow-up waits in a background conversation"
+                );
+            }
+        }
     }
 
     pub(super) fn active_conversation_id(&self, cx: &App) -> Option<String> {
@@ -1818,5 +1870,98 @@ mod browser_handback_tests {
         let message = browser_handback_message("");
         assert!(!message.contains("at ."));
         assert!(message.contains("handed the browser back"));
+    }
+}
+
+#[cfg(test)]
+mod follow_up_tests {
+    use super::{FollowUpPlacement, QueuedSend, place_follow_up};
+    use chatty_core::session::{Arrival, Decision, Mailbox, Refusal};
+    use core::prelude::rust_2021::test;
+    use std::collections::HashMap;
+
+    fn send(text: &str) -> QueuedSend {
+        QueuedSend {
+            message: text.to_string(),
+            attachments: vec![],
+            terminal_context: None,
+            context_blocks: Vec::new(),
+            delegation: None,
+        }
+    }
+
+    #[test]
+    fn a_background_follow_up_waits_in_its_own_mailbox() {
+        let mut mailboxes: HashMap<String, Mailbox<QueuedSend>> = HashMap::new();
+        // B is on screen and has a message of its own waiting.
+        let b = mailboxes.entry("B".to_string()).or_default();
+        b.arrive(Arrival::Message(send("b's message")), true);
+        // A queued something before its turn ended.
+        mailboxes
+            .entry("A".to_string())
+            .or_default()
+            .arrive(Arrival::Message(send("a's message")), true);
+
+        let placed = place_follow_up(&mut mailboxes, "A", false, false, send("continue"));
+        assert!(
+            matches!(
+                placed,
+                FollowUpPlacement::Held(Decision::Queued { position: 1, .. })
+            ),
+            "{placed:?}"
+        );
+
+        let a: Vec<_> = mailboxes["A"].pending().collect();
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0].message.message, "continue");
+        assert!(a[0].follow_up && !a[0].notice);
+        assert_eq!(a[1].message.message, "a's message");
+
+        let b: Vec<_> = mailboxes["B"].pending().collect();
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].message.message, "b's message");
+        assert!(!b[0].follow_up);
+    }
+
+    #[test]
+    fn a_second_background_follow_up_is_refused() {
+        let mut mailboxes: HashMap<String, Mailbox<QueuedSend>> = HashMap::new();
+        place_follow_up(&mut mailboxes, "A", false, false, send("one"));
+        let placed = place_follow_up(&mut mailboxes, "A", false, false, send("two"));
+        assert!(matches!(
+            placed,
+            FollowUpPlacement::Held(Decision::Refused(Refusal::FollowUpAlreadyQueued))
+        ));
+        assert_eq!(mailboxes["A"].len(), 1);
+    }
+
+    #[test]
+    fn a_follow_up_on_screen_goes_through_route_and_dispatches_when_idle() {
+        let mut mailboxes: HashMap<String, Mailbox<QueuedSend>> = HashMap::new();
+        let placed = place_follow_up(&mut mailboxes, "B", true, false, send("continue"));
+        let FollowUpPlacement::Route(send) = placed else {
+            panic!("expected Route, got {placed:?}");
+        };
+        assert!(mailboxes.is_empty(), "the helper itself queued nothing");
+        // What `route` then does with it while B is idle: dispatch.
+        match mailboxes
+            .entry("B".to_string())
+            .or_default()
+            .arrive(Arrival::FollowUp(send), false)
+        {
+            Decision::Dispatch(q) => {
+                assert!(q.follow_up);
+                assert_eq!(q.message.message, "continue");
+            }
+            other => panic!("expected Dispatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_follow_up_for_a_streaming_background_turn_goes_through_route() {
+        let mut mailboxes: HashMap<String, Mailbox<QueuedSend>> = HashMap::new();
+        let placed = place_follow_up(&mut mailboxes, "A", false, true, send("continue"));
+        assert!(matches!(placed, FollowUpPlacement::Route(_)));
+        assert!(mailboxes.is_empty());
     }
 }
