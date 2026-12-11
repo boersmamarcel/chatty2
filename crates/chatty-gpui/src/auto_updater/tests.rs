@@ -309,3 +309,18 @@ fn test_auto_updater_invalid_version_fallback() {
     assert_eq!(updater.current_version().to_string(), "0.0.0");
     assert!(matches!(updater.status(), AutoUpdateStatus::Idle));
 }
+
+#[test]
+fn should_poll_retries_after_error_but_not_while_busy() {
+    // AGE-552: a failed check must not stop polling for the session.
+    assert!(should_poll(&AutoUpdateStatus::Idle));
+    assert!(should_poll(&AutoUpdateStatus::Error("offline".to_string())));
+
+    assert!(!should_poll(&AutoUpdateStatus::Checking));
+    assert!(!should_poll(&AutoUpdateStatus::Downloading(0.5)));
+    assert!(!should_poll(&AutoUpdateStatus::Ready(
+        "1.0.0".to_string(),
+        PathBuf::from("/tmp/update")
+    )));
+    assert!(!should_poll(&AutoUpdateStatus::Installing));
+}
