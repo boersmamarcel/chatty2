@@ -224,16 +224,16 @@ mod sticky_scroll_tests {
     #[test]
     fn the_bottom_is_re_asserted_per_frame_not_per_text_chunk() {
         // Production code only: this module's own needle is not a call site.
-        let this_file = include_str!("mod.rs")
+        let this_file = include_str!("../mod.rs")
             .split("mod sticky_scroll_tests")
             .next()
             .unwrap();
         let sources = [
             this_file,
-            include_str!("handlers.rs"),
-            include_str!("delegation.rs"),
-            include_str!("history.rs"),
-            include_str!("parent_stream.rs"),
+            include_str!("../handlers.rs"),
+            include_str!("../delegation.rs"),
+            include_str!("../history.rs"),
+            include_str!("../parent_stream.rs"),
         ];
         let calls: usize = sources
             .iter()
@@ -243,7 +243,7 @@ mod sticky_scroll_tests {
             calls, 2,
             "scroll_transcript_to_bottom must be called from activate_sticky_scroll and prepare_render only"
         );
-        let append = include_str!("mod.rs")
+        let append = include_str!("../mod.rs")
             .split("pub fn append_assistant_text")
             .nth(1)
             .and_then(|rest| rest.split("pub fn finalize_assistant_message").next())
