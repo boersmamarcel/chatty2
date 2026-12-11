@@ -2734,14 +2734,24 @@ fn a_resumed_teams_member_starts_in_the_workspace() {
         MODEL.to_string(),
     );
     let execution = ExecutionSettingsModel {
-        workspace_dir: Some(base.join("not-the-workspace").to_string_lossy().into_owned()),
+        workspace_dir: Some(
+            base.join("not-the-workspace")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         fetch_enabled: false,
         memory_enabled: false,
         approval_mode: chatty_tool_api::execution_types::ApprovalMode::AutoApproveAll,
         ..ExecutionSettingsModel::default()
     };
-    write(&config.join("providers.json"), &serde_json::json!([provider]).to_string());
-    write(&config.join("models.json"), &serde_json::json!([model]).to_string());
+    write(
+        &config.join("providers.json"),
+        &serde_json::json!([provider]).to_string(),
+    );
+    write(
+        &config.join("models.json"),
+        &serde_json::json!([model]).to_string(),
+    );
     write(
         &config.join("execution_settings.json"),
         &serde_json::to_string(&execution).unwrap(),
@@ -2749,7 +2759,9 @@ fn a_resumed_teams_member_starts_in_the_workspace() {
     let agents = ws.join(".chatty/agents");
     write(
         &agents.join("lead.toml"),
-        &format!("[agent]\nname = \"lead\"\nmodel = \"{MODEL}\"\n[tools]\nprofile = \"coordinator\"\n[swarm]\ndelegates_to = [\"developer\"]\n"),
+        &format!(
+            "[agent]\nname = \"lead\"\nmodel = \"{MODEL}\"\n[tools]\nprofile = \"coordinator\"\n[swarm]\ndelegates_to = [\"developer\"]\n"
+        ),
     );
     write(
         &agents.join("developer.toml"),
@@ -2768,12 +2780,22 @@ fn a_resumed_teams_member_starts_in_the_workspace() {
     let member = base.join("member.sh");
     write(
         &member,
-        &format!("#!/bin/sh\npwd -P > '{0}'\necho \"$@\" >> '{0}'\nexit 1\n", seen.display()),
+        &format!(
+            "#!/bin/sh\npwd -P > '{0}'\necho \"$@\" >> '{0}'\nexit 1\n",
+            seen.display()
+        ),
     );
     std::fs::set_permissions(&member, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let output = std::process::Command::new(chatty_tui_binary())
-        .args(["--headless", "-m", "Work.", "--team", "devteam", "--workspace"])
+        .args([
+            "--headless",
+            "-m",
+            "Work.",
+            "--team",
+            "devteam",
+            "--workspace",
+        ])
         .arg(&ws)
         .current_dir(&start)
         .env("CHATTY_WORKER_EXE", &member)
@@ -2800,7 +2822,10 @@ fn a_resumed_teams_member_starts_in_the_workspace() {
         "the member's working directory is --workspace"
     );
     assert!(
-        lines.next().unwrap_or("").contains(&format!("--workspace {}", ws.display())),
+        lines
+            .next()
+            .unwrap_or("")
+            .contains(&format!("--workspace {}", ws.display())),
         "the member is given --workspace: {text}"
     );
 }
