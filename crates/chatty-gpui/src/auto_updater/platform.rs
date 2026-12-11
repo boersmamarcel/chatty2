@@ -401,28 +401,36 @@ log "=== Update Installation Completed Successfully ==="
     )
 }
 
-/// Write the rendered helper to /tmp and spawn it detached, so it outlives the
-/// app process it is about to replace.
-#[cfg(target_os = "macos")]
-fn spawn_macos_install_helper(script: String, dmg_path: &std::path::Path) {
+/// Write `script` to a new file with a random name in `dir`, created exclusively
+/// (`O_EXCL`, so a planted symlink is never followed), with mode 0755, and keep
+/// it on disk after this process exits.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn write_helper_script(dir: &std::path::Path, script: &str) -> std::io::Result<std::path::PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
-    let script_path = std::path::PathBuf::from("/tmp/chatty_update_helper.sh");
+    let mut file = tempfile::Builder::new()
+        .prefix("chatty_update_helper_")
+        .suffix(".sh")
+        .tempfile_in(dir)?;
+    file.write_all(script.as_bytes())?;
+    file.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    let (_file, path) = file.keep().map_err(|e| e.error)?;
+    Ok(path)
+}
 
-    let result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&script_path)?;
-        file.write_all(script.as_bytes())?;
-        let mut perms = file.metadata()?.permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script_path, perms)?;
-        Ok(())
-    })();
-
-    if let Err(e) = result {
-        error!(error = ?e, "Failed to write macOS install helper script");
-        return;
-    }
+/// Write the rendered helper to the per-user temp dir and spawn it detached, so
+/// it outlives the app process it is about to replace.
+#[cfg(target_os = "macos")]
+fn spawn_macos_install_helper(script: String, dmg_path: &std::path::Path) {
+    let script_path = match write_helper_script(&std::env::temp_dir(), &script) {
+        Ok(path) => path,
+        Err(e) => {
+            error!(error = ?e, "Failed to write macOS install helper script");
+            return;
+        }
+    };
 
     // Spawn as a detached process — it must outlive the current process
     match std::process::Command::new("bash")
@@ -746,5 +754,46 @@ Sealed Resources version=2 rules=13 files=42";
         assert!(script.contains(r#"APP_BUNDLE="/Applications/chatty.app""#));
         assert!(script.contains(r#"RELAUNCH="false""#));
         assert!(script.contains(r#"EXPECTED_TEAM_ID="ABCDE12345""#));
+    }
+}
+
+/// Tests for [`write_helper_script`]: the helper is created exclusively under a
+/// random name, so a symlink planted in the temp dir is never followed.
+#[cfg(all(test, unix))]
+mod write_helper_script_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn does_not_follow_planted_symlinks_and_is_0755() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim_profile");
+        std::fs::write(&victim, "original").expect("write victim");
+
+        // The old fixed name and a guessed random-looking name.
+        for name in ["chatty_update_helper.sh", "chatty_update_helper_000000.sh"] {
+            std::os::unix::fs::symlink(&victim, dir.path().join(name)).expect("symlink");
+        }
+
+        let path = write_helper_script(dir.path(), "#!/bin/bash\necho hi\n").expect("write");
+
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original");
+        assert!(path.starts_with(dir.path()));
+        let meta = std::fs::symlink_metadata(&path).expect("metadata");
+        assert!(meta.file_type().is_file(), "helper must be a regular file");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "#!/bin/bash\necho hi\n"
+        );
+    }
+
+    #[test]
+    fn two_calls_return_two_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let a = write_helper_script(dir.path(), "a").expect("write a");
+        let b = write_helper_script(dir.path(), "b").expect("write b");
+        assert_ne!(a, b);
+        assert!(a.exists() && b.exists());
     }
 }
