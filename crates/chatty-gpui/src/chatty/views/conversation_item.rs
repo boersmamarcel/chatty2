@@ -1,5 +1,5 @@
 use crate::assets::CustomIcon;
-use chatty_core::models::CloudMark;
+use chatty_core::session::CloudMark;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::popover::Popover;

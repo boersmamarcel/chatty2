@@ -1,4 +1,4 @@
-use chatty_core::models::ConversationsStore;
+use chatty_core::session::ConversationsStore;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{

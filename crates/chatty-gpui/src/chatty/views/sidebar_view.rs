@@ -407,7 +407,7 @@ impl SidebarView {
 /// the same fallback order the filesystem tools use for a relative path.
 pub(crate) fn active_workspace_root(cx: &App) -> PathBuf {
     let conversation_dir = cx
-        .try_global::<chatty_core::models::ConversationsStore>()
+        .try_global::<chatty_core::session::ConversationsStore>()
         .and_then(|store| {
             store
                 .active_id()
@@ -496,7 +496,7 @@ impl Render for SidebarView {
             })
             .unwrap_or_default();
         // The cloud run's status mark, from the last pull (HX-10).
-        let cloud_marks: std::collections::HashMap<String, chatty_core::models::CloudMark> = cx
+        let cloud_marks: std::collections::HashMap<String, chatty_core::session::CloudMark> = cx
             .try_global::<crate::chatty::models::ConversationsStore>()
             .map(|store| {
                 self.conversations

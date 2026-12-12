@@ -12,7 +12,7 @@
 //! - Serialization: ModelConfig and ProviderConfig roundtrip through JSON
 //! - Token budget: TokenBudgetSnapshot status calculations
 
-use chatty_core::models::ConversationsStore;
+use chatty_core::session::ConversationsStore;
 use chatty_core::settings::models::models_store::ModelConfig;
 use chatty_core::settings::models::providers_store::{
     AzureAuthMethod, ProviderConfig, ProviderType,

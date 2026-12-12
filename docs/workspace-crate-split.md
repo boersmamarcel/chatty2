@@ -86,7 +86,7 @@ mod gpui_globals;
 
 // crates/chatty-core/src/gpui_globals.rs
 impl Global for crate::settings::models::GeneralSettingsModel {}
-impl Global for crate::models::ConversationsStore {}
+impl Global for crate::session::ConversationsStore {}
 // … every type that needs cx.set_global()
 ```
 

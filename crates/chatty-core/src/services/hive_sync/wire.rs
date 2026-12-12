@@ -43,7 +43,7 @@ pub const FULL_SYNC_CURSOR: &str = "0";
 /// Changes asked for per page. A shorter page is the last one.
 pub const PAGE_LIMIT: usize = 100;
 
-pub use crate::models::conversations_store::TurnStatus;
+pub use crate::session::conversations_store::TurnStatus;
 
 /// One page of `GET /api/conversations?since=…`.
 #[derive(Clone, Debug, Default)]

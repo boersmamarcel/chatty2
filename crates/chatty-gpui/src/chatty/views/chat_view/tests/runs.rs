@@ -24,7 +24,7 @@ mod delegation_run_tests {
             cx.set_global(crate::settings::models::ExtensionsModel::default());
             cx.set_global(chatty_core::models::ErrorStore::new(100));
             cx.set_global(crate::auto_updater::AutoUpdater::new("0.0.0"));
-            cx.set_global(chatty_core::models::ConversationsStore::new());
+            cx.set_global(chatty_core::session::ConversationsStore::new());
         });
         let slot: Rc<RefCell<Option<Entity<ChatView>>>> = Rc::default();
         let slot_for_window = slot.clone();
@@ -361,7 +361,7 @@ mod kept_failed_turn_tests {
             cx.set_global(crate::settings::models::ExtensionsModel::default());
             cx.set_global(chatty_core::models::ErrorStore::new(100));
             cx.set_global(crate::auto_updater::AutoUpdater::new("0.0.0"));
-            cx.set_global(chatty_core::models::ConversationsStore::new());
+            cx.set_global(chatty_core::session::ConversationsStore::new());
         });
         let slot: Rc<RefCell<Option<Entity<ChatView>>>> = Rc::default();
         let slot_for_window = slot.clone();

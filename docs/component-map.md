@@ -53,7 +53,8 @@ Each box is a top-level module under `crates/chatty-core/src/`.
 ```mermaid
 flowchart TB
   subgraph core [chatty-core]
-    models["models/<br/>Conversation, Message,<br/>ConversationsStore, approvals"]
+    models["models/<br/>Conversation, Message,<br/>approvals"]
+    session["session/<br/>turns, hosted sessions,<br/>ConversationsStore"]
     settings["settings/<br/>ProviderModel, ModelsModel,<br/>McpStore, JSON repos"]
     repositories["repositories/<br/>SQLite conversations"]
     factories["factories/<br/>AgentFactory per provider"]
@@ -70,6 +71,7 @@ flowchart TB
   services --> sandbox
   services --> settings
   models --> repositories
+  session --> models
   settings --> repositories
   token_budget --> models
   exporters --> models
@@ -78,6 +80,7 @@ flowchart TB
 | Module | Responsibility | Does NOT contain |
 |--------|----------------|------------------|
 | `models/` | Pure data + in-memory stores | UI, disk I/O |
+| `session/` | Turn loop, hosted sessions, `ConversationsStore` | GPUI views |
 | `settings/` | Config models + JSON repositories | GPUI views |
 | `repositories/` | SQLite + abstraction traits | Business rules |
 | `factories/` | Build `AgentClient`, register tools | Stream UI updates |

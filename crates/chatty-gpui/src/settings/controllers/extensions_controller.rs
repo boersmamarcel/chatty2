@@ -92,8 +92,8 @@ pub fn install_hive_session(cx: &mut App) -> Arc<HiveSession> {
     // A chatty-server checks the same login session (AGE-835), so hosted
     // conversations authenticate with this one too. The store may not exist
     // yet; `ChattyApp::new` hands it the session when it creates it.
-    if cx.has_global::<chatty_core::models::ConversationsStore>() {
-        cx.global_mut::<chatty_core::models::ConversationsStore>()
+    if cx.has_global::<chatty_core::session::ConversationsStore>() {
+        cx.global_mut::<chatty_core::session::ConversationsStore>()
             .set_hosted_auth(Some(session.clone()));
     }
 
@@ -115,8 +115,8 @@ pub fn install_hive_session(cx: &mut App) -> Arc<HiveSession> {
 /// pushing or continuing under the old one would claim a placement for a
 /// session that no longer exists.
 fn forget_this_device(cx: &mut App) {
-    if cx.has_global::<chatty_core::models::ConversationsStore>() {
-        cx.global_mut::<chatty_core::models::ConversationsStore>()
+    if cx.has_global::<chatty_core::session::ConversationsStore>() {
+        cx.global_mut::<chatty_core::session::ConversationsStore>()
             .set_this_device(None);
     }
 }
@@ -921,7 +921,7 @@ mod tests {
     /// is a new login session, and the old id must not be pushed under.
     #[gpui::test]
     fn an_ended_sign_in_forgets_this_devices_id(cx: &mut gpui::TestAppContext) {
-        use chatty_core::models::ConversationsStore;
+        use chatty_core::session::ConversationsStore;
         cx.update(|cx| {
             cx.set_global(HiveSettingsModel::default());
             cx.set_global(ExtensionsModel::default());

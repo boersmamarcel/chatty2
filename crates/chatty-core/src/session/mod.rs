@@ -36,6 +36,8 @@
 //!    the turn under the shared empty-turn rule (AGE-243 / D4) and clears its
 //!    per-turn state. A `FollowUp` after that is the next turn's input.
 
+/// The conversations store: loaded conversations, their sessions and sync state (AGE-2895).
+pub mod conversations_store;
 mod delegation;
 mod event;
 mod handler;
@@ -86,6 +88,7 @@ use crate::settings::models::models_store::ModelConfig;
 use crate::settings::models::providers_store::ProviderConfig;
 use crate::tools::invoke_agent_tool::{InvokeAgentProgress, InvokeAgentProgressSlot};
 
+pub use conversations_store::{CloudMark, ConversationsStore, HostedUiFrame};
 pub use delegation::Delegation;
 pub use event::SessionEvent;
 pub use handler::{

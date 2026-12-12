@@ -11,7 +11,7 @@ use crate::session::{
     AgentSession, AnswerOutcome, HostedFrame, HostedSession, InputAnswer, hosted::FrameSink,
 };
 
-use super::conversation::{Conversation, ConversationSync};
+use crate::models::conversation::{Conversation, ConversationSync};
 
 /// Maximum number of full conversation objects kept in memory.
 /// When the cache exceeds this limit, the least recently used conversations are evicted.
