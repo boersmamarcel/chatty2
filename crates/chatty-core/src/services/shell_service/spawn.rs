@@ -33,7 +33,11 @@ impl ShellSession {
     /// [`Self::ensure_started`] for `process`, which is the persistent
     /// shell when `publish` (a view and the status line see it), or a
     /// background task's own shell when not.
-    pub(super) async fn start_in(&self, process: &mut Option<ShellProcess>, publish: bool) -> Result<()> {
+    pub(super) async fn start_in(
+        &self,
+        process: &mut Option<ShellProcess>,
+        publish: bool,
+    ) -> Result<()> {
         if let Some(proc) = process.as_ref() {
             match proc.tap.lock().exited {
                 None => return Ok(()), // Still running

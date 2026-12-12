@@ -872,8 +872,8 @@ pub use background::{
     OUTPUT_FILE_CAP_BYTES, OVERFLOW_TAIL_BYTES, READ_CAP_BYTES, StopBy, TaskInfo, TaskOutput,
     TaskStatus,
 };
-pub(crate) use worktree_git::plain_repo_host_code;
 pub use sandbox::{sandbox_notice, sandbox_required_error, set_sandbox_notice_sink};
+pub(crate) use worktree_git::plain_repo_host_code;
 
 #[cfg(test)]
 use run::resolve_call_timeout_seconds;
