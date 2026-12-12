@@ -9,6 +9,8 @@
 //! and says so in one warning line. `CHATTY_SECRET_STORE` overrides the
 //! choice: `keychain` refuses the fallback, `file` skips the keychain.
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

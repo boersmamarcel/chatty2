@@ -2,6 +2,8 @@
 //! `chatty-tool-api` and `chatty-guard`, never on `chatty-core`.
 //! `chatty-core` re-exports each tool at its old path.
 
+#![forbid(unsafe_code)]
+
 #[cfg(feature = "archive")]
 pub mod archive_tool;
 

@@ -110,6 +110,20 @@ Anything that both frontends could run — stream processing, tool execution, se
 persistence, token counting — belongs in chatty-core even if only one frontend uses
 it today. The `ui-sync-check` workflow flags a change in one UI crate without the other.
 
+## Rules for the edge crates
+
+Every crate split off `chatty-core`'s edges (`chatty-guard`, `chatty-secrets`,
+`chatty-tool-api`, `chatty-browser`, `chatty-tools-docs`) follows the same three
+rules (AGE-2894). Its `lib.rs` carries `#![forbid(unsafe_code)]`. Its
+`tests/no_heavy_deps.rs` walks the resolved dependency graph and fails when a
+forbidden crate appears (`chatty-guard`'s may reach exactly one workspace crate,
+`hive-client`, for the shared loopback predicates). And it builds no HTTP client
+of its own: `scripts/check-http-client.sh` searches `chatty-core`,
+`chatty-browser` and `chatty-tools-docs` for `reqwest::Client::new`/`builder`
+and fails unless the file is in `scripts/check-http-client-allow.txt` with a
+reason that says where the URL comes from; a URL the model can choose goes
+through `chatty_guard`'s address check, never the allow-list.
+
 ## No re-exports of core modules
 
 chatty-gpui and chatty-tui import chatty-core's UI-agnostic modules (`auth`,
