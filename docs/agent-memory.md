@@ -76,7 +76,8 @@ The system prompt instructs the agent to call `search_memory` proactively whenev
 ```
 crates/chatty-core/src/
 ├── services/
-│   └── memory_service.rs    # MemoryService, MemoryHit, MemoryStats
+│   └── memory_service/      # MemoryService, MemoryHit, MemoryStats (mod.rs);
+│                            #   memory thread, open/recovery, ops, rewrite
 └── tools/
     ├── remember_tool.rs     # RememberTool (rig_agent::tool::Tool impl)
     └── search_memory_tool.rs # SearchMemoryTool (rig_agent::tool::Tool impl)
