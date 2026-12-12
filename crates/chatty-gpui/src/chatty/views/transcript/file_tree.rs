@@ -23,26 +23,41 @@ pub const SYNC_INTERVAL: Duration = Duration::from_secs(2);
 /// directory whose churn would make every mtime poll re-list.
 const HIDDEN_NAMES: &[&str] = &[".git"];
 
-/// Cap for [`walk_files`] so a huge workspace (or a symlink cycle —
-/// `list_dir` already follows symlinks for `is_dir`) cannot hang the
-/// Cmd+P quick-open picker (AGE-480) walking it.
+/// Cap for [`walk_files`] so a huge workspace cannot hang the Cmd+P
+/// quick-open picker (AGE-480) walking it.
 pub const MAX_QUICK_OPEN_FILES: usize = 20_000;
+
+/// Cap on the directories [`walk_files`] lists, so a tree of empty
+/// directories ends too (AGE-544).
+pub const MAX_QUICK_OPEN_DIRS: usize = 20_000;
 
 /// Every file under `root`, for the Cmd+P quick-open picker (AGE-480):
 /// eagerly walks the whole tree — the picker needs it all up front, unlike
 /// the lazily-expanded [`FileTree`] — applying the same [`HIDDEN_NAMES`]
 /// rule via [`list_dir`]. Order is not guaranteed; the caller ranks and
 /// sorts.
+///
+/// It never descends into a symlinked directory (AGE-544): `a -> .` style
+/// links would otherwise loop for ever, and a link elsewhere in the tree
+/// would list the same files twice. It also stops after
+/// [`MAX_QUICK_OPEN_DIRS`] directories, so a walk always ends.
 pub fn walk_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
+    let mut dirs_visited = 0usize;
     while let Some(dir) = dirs.pop() {
-        if out.len() >= MAX_QUICK_OPEN_FILES {
+        if out.len() >= MAX_QUICK_OPEN_FILES || dirs_visited >= MAX_QUICK_OPEN_DIRS {
             break;
         }
+        dirs_visited += 1;
         for node in list_dir(&dir).entries {
             if node.is_dir {
-                dirs.push(node.path);
+                let is_link = std::fs::symlink_metadata(&node.path)
+                    .map(|meta| meta.file_type().is_symlink())
+                    .unwrap_or(true);
+                if !is_link {
+                    dirs.push(node.path);
+                }
             } else {
                 out.push(node.path);
             }
@@ -1081,6 +1096,27 @@ mod tests {
                 "src/main.rs".to_string(),
                 "src/nested/deep.rs".to_string(),
             ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_files_ends_on_symlink_loop_and_lists_each_file_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("top.txt"), "t").unwrap();
+        std::fs::write(root.join("sub/inner.txt"), "i").unwrap();
+        std::os::unix::fs::symlink(".", root.join("a")).unwrap();
+        std::os::unix::fs::symlink("..", root.join("sub/b")).unwrap();
+        let mut files: Vec<String> = walk_files(&root)
+            .into_iter()
+            .map(|p| p.strip_prefix(&root).unwrap().display().to_string())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            vec!["sub/inner.txt".to_string(), "top.txt".to_string()]
         );
     }
 

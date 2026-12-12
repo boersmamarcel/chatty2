@@ -86,52 +86,63 @@ fn open_as_artifact(path: PathBuf, root: &std::path::Path, cx: &mut App) {
     });
 }
 
-struct QuickOpenView {
-    input: Entity<InputState>,
-    query: String,
+/// The files the picker ranks and the ranked list it shows, kept apart
+/// from the view so ranking runs only when its inputs change (AGE-544):
+/// a new query, or the background walk finishing — never on render or
+/// hover.
+struct MatchCache {
     root: PathBuf,
-    /// Every file under `root` at the moment the dialog opened; workspaces
-    /// large enough for this snapshot to go stale mid-session are rare
-    /// enough that a fresh Cmd+P (which re-walks) is an adequate fix.
-    all: Vec<PathBuf>,
-    _sub: Subscription,
+    /// Every file under `root` once the walk finished; `None` while it
+    /// still runs. Workspaces large enough for this snapshot to go stale
+    /// mid-session are rare enough that a fresh Cmd+P (which re-walks) is
+    /// an adequate fix.
+    all: Option<Vec<PathBuf>>,
+    query: String,
+    matches: Vec<(PathBuf, String)>,
+    /// How many times the matches were ranked; pins in tests that render
+    /// does not re-rank.
+    ranks: usize,
 }
 
-impl QuickOpenView {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Go to file…"));
-        let root = active_workspace_root(cx);
-        let all = walk_files(&root);
-
-        let _sub = cx.subscribe(
-            &input,
-            |this: &mut Self, input, event: &InputEvent, cx| match event {
-                InputEvent::Change => {
-                    this.query = input.read(cx).value().to_string();
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => {
-                    this.open_first_match(cx);
-                }
-                _ => {}
-            },
-        );
-
+impl MatchCache {
+    fn new(root: PathBuf) -> Self {
         Self {
-            input,
-            query: String::new(),
             root,
-            all,
-            _sub,
+            all: None,
+            query: String::new(),
+            matches: Vec::new(),
+            ranks: 0,
         }
     }
 
-    /// Ranked (path, relative display, score), best first, ties broken
+    fn is_indexing(&self) -> bool {
+        self.all.is_none()
+    }
+
+    /// The walk finished: keep the files and rank them.
+    fn set_files(&mut self, files: Vec<PathBuf>) {
+        self.all = Some(files);
+        self.rerank();
+    }
+
+    /// The query changed: rank again, unless it is the same text.
+    fn set_query(&mut self, query: String) {
+        if query == self.query {
+            return;
+        }
+        self.query = query;
+        if !self.is_indexing() {
+            self.rerank();
+        }
+    }
+
+    /// Ranked (path, relative display), best first, ties broken
     /// alphabetically so an empty query lists the workspace in a stable
     /// order rather than filesystem order.
-    fn matches(&self) -> Vec<(PathBuf, String)> {
-        let mut scored: Vec<(PathBuf, String, i64)> = self
-            .all
+    fn rerank(&mut self) {
+        self.ranks += 1;
+        let all = self.all.as_deref().unwrap_or_default();
+        let mut scored: Vec<(PathBuf, String, i64)> = all
             .iter()
             .filter_map(|path| {
                 let rel = path
@@ -145,17 +156,66 @@ impl QuickOpenView {
             .collect();
         scored.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
         scored.truncate(MAX_RESULTS);
-        scored
+        self.matches = scored
             .into_iter()
             .map(|(path, rel, _)| (path, rel))
-            .collect()
+            .collect();
+    }
+}
+
+struct QuickOpenView {
+    input: Entity<InputState>,
+    cache: MatchCache,
+    _sub: Subscription,
+    _walk: Task<()>,
+}
+
+impl QuickOpenView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Go to file…"));
+        let root = active_workspace_root(cx);
+
+        // The walk can take seconds in a large folder: run it off the UI
+        // thread and fill the list when it returns (AGE-544).
+        let walk_root = root.clone();
+        let _walk = cx.spawn(async move |this, cx| {
+            let files = cx
+                .background_spawn(async move { walk_files(&walk_root) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.cache.set_files(files);
+                cx.notify();
+            });
+        });
+
+        let _sub = cx.subscribe(
+            &input,
+            |this: &mut Self, input, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    let query = input.read(cx).value().to_string();
+                    this.cache.set_query(query);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.open_first_match(cx);
+                }
+                _ => {}
+            },
+        );
+
+        Self {
+            input,
+            cache: MatchCache::new(root),
+            _sub,
+            _walk,
+        }
     }
 
     fn open_first_match(&mut self, cx: &mut Context<Self>) {
-        let Some((path, _)) = self.matches().into_iter().next() else {
+        let Some((path, _)) = self.cache.matches.first().cloned() else {
             return;
         };
-        let root = self.root.clone();
+        let root = self.cache.root.clone();
         open_as_artifact(path, &root, cx);
         // `PressEnter` fires from a subscription, which has no `Window` of
         // its own (unlike a row's `on_mouse_down`) — reach the active
@@ -168,10 +228,12 @@ impl QuickOpenView {
 
 impl Render for QuickOpenView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self.root.clone();
-        let matches = self.matches();
+        let root = self.cache.root.clone();
+        let matches = self.cache.matches.clone();
         let is_empty = matches.is_empty();
-        let empty_label = if self.query.is_empty() {
+        let empty_label = if self.cache.is_indexing() {
+            "Indexing…"
+        } else if self.cache.query.is_empty() {
             "This workspace has no files."
         } else {
             "No matches."
@@ -249,5 +311,54 @@ impl QuickOpenDialog {
         window.defer(cx, move |window, cx| {
             input.update(cx, |input, cx| input.focus(window, cx));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_RESULTS, MatchCache};
+    use std::path::PathBuf;
+
+    fn cache() -> MatchCache {
+        MatchCache::new(PathBuf::from("/ws"))
+    }
+
+    #[test]
+    fn match_cache_ranks_only_when_walk_finishes_or_query_changes() {
+        let mut cache = cache();
+        assert!(cache.is_indexing());
+        // Typing while the walk runs ranks nothing (there is nothing yet).
+        cache.set_query("ma".into());
+        assert_eq!(cache.ranks, 0);
+        assert!(cache.matches.is_empty());
+
+        cache.set_files(vec![
+            PathBuf::from("/ws/src/main.rs"),
+            PathBuf::from("/ws/README.md"),
+            PathBuf::from("/ws/Cargo.toml"),
+        ]);
+        assert!(!cache.is_indexing());
+        assert_eq!(cache.ranks, 1);
+        let rels: Vec<&str> = cache.matches.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(rels, vec!["src/main.rs"]);
+
+        // Same text again (e.g. a cursor move): no re-rank.
+        cache.set_query("ma".into());
+        assert_eq!(cache.ranks, 1);
+
+        cache.set_query(String::new());
+        assert_eq!(cache.ranks, 2);
+        let rels: Vec<&str> = cache.matches.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(rels, vec!["Cargo.toml", "README.md", "src/main.rs"]);
+    }
+
+    #[test]
+    fn match_cache_keeps_at_most_max_results() {
+        let mut cache = cache();
+        let files = (0..MAX_RESULTS + 50)
+            .map(|i| PathBuf::from(format!("/ws/f{i}.txt")))
+            .collect();
+        cache.set_files(files);
+        assert_eq!(cache.matches.len(), MAX_RESULTS);
     }
 }
