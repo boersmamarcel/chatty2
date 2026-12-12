@@ -53,7 +53,7 @@ flowchart TB
 | **Agent loop** | `services/llm_service.rs`, `factories/agent_factory/` | Every chat turn | [M1 ReAct](./modules/m1-react.md) | Already **default**; strategy variants TBD |
 | **LLM tools (~60)** | `tools/` | Tool calls in chat | M1 (action space), M2 (workflow nodes) | Tools ship; topology search offline |
 | **Sub-agents** | `invoke_agent_tool`, `list_agents_tool` | Agent delegation | [M2 AFlow](./modules/m2-aflow.md) | Winning IR → `FlowSettingsModel` (planned) |
-| **Memory store** | `services/memory_service.rs`, `memory.mv2` | `remember` / `search_memory` | [M4 ACE](./modules/m4-ace.md), [M6 Retrieval](./modules/m6-retrieval.md) (Part B) | Playbook on same store; scope TBD ([AGE-47](https://linear.app/agents-research/issue/AGE-47)) |
+| **Memory store** | `services/memory_service/`, `memory.mv2` | `remember` / `search_memory` | [M4 ACE](./modules/m4-ace.md), [M6 Retrieval](./modules/m6-retrieval.md) (Part B) | Playbook on same store; scope TBD ([AGE-47](https://linear.app/agents-research/issue/AGE-47)) |
 | **Web search** | `tools/search_web_tool/`, `tools/fetch_tool/` | `search_web` / `fetch` | [M6 Retrieval](./modules/m6-retrieval.md) (Part A) | Provider chain + keyless tier as **default** if the eval shows it |
 | **Skills** | `save_skill_tool`, `SKILL.md` files, `[SKILL]` prefix | Procedures in context | M4 ACE (facts vs procedures split) | Self-improving playbook vs manual skills |
 | **Context window** | `token_budget/` + GPUI footer bar | Token fill indicator | M3 cost, M4 prefix-cache | Estimation and compaction ship |
@@ -107,7 +107,7 @@ Persistent memory uses memvid (`memory.mv2`). The agent gets `remember` and
 
 | Concern | Doc | Key files |
 |---------|-----|-----------|
-| Memory architecture | [agent-memory.md](../agent-memory.md) | `memory_service.rs`, `remember_tool.rs` |
+| Memory architecture | [agent-memory.md](../agent-memory.md) | `memory_service/`, `remember_tool.rs` |
 | Skill tools | — | `save_skill_tool.rs`, `search_memory_tool.rs` |
 | Toggle | — | `ExecutionSettingsModel.memory_enabled` |
 
