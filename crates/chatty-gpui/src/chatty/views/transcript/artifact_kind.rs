@@ -420,6 +420,117 @@ pub fn artifact_version(path: &Path) -> Option<ArtifactVersion> {
     })
 }
 
+/// Lines the artifact card's peek popover shows.
+pub const CARD_PEEK_LINES: usize = 20;
+/// Most bytes the card peek reads from a non-tabular file (AGE-543).
+pub const CARD_PEEK_PREFIX_BYTES: u64 = 64 * 1024;
+/// Paths whose card preview stays cached.
+const CARD_PREVIEW_CACHE_CAP: usize = 64;
+
+/// What an artifact card shows from the file's contents.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CardPreview {
+    /// First [`CARD_PEEK_LINES`] lines; empty for binary formats.
+    pub peek: String,
+    /// `rows · columns` for CSV/TSV.
+    pub csv_stat: Option<String>,
+}
+
+type CardPreviewCache = Vec<(PathBuf, ArtifactVersion, CardPreview)>;
+
+static CARD_PREVIEW_CACHE: std::sync::LazyLock<std::sync::Mutex<CardPreviewCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+#[cfg(test)]
+thread_local! {
+    /// `(reads, bytes read)` by `card_preview` on this thread, for tests.
+    static CARD_PREVIEW_READS: std::cell::Cell<(usize, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn note_card_read(_bytes: usize) {
+    #[cfg(test)]
+    CARD_PREVIEW_READS.with(|c| {
+        let (reads, bytes) = c.get();
+        c.set((reads + 1, bytes + _bytes as u64));
+    });
+}
+
+/// Card peek and CSV stat line, cached per `(path, ArtifactVersion)` so a
+/// render reads nothing while the file is unchanged. The peek reads at most
+/// [`CARD_PEEK_PREFIX_BYTES`]; a CSV/TSV is read whole once per version for
+/// its row count.
+pub fn card_preview(path: &Path) -> CardPreview {
+    let Some(version) = artifact_version(path) else {
+        return CardPreview::default();
+    };
+    let mut cache = CARD_PREVIEW_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, _, preview)) = cache
+        .iter()
+        .find(|(p, v, _)| p.as_path() == path && *v == version)
+    {
+        return preview.clone();
+    }
+    let preview = load_card_preview(path);
+    cache.retain(|(p, _, _)| p.as_path() != path);
+    cache.push((path.to_path_buf(), version, preview.clone()));
+    if cache.len() > CARD_PREVIEW_CACHE_CAP {
+        cache.remove(0);
+    }
+    preview
+}
+
+fn load_card_preview(path: &Path) -> CardPreview {
+    if is_pdf_path(path) || is_pptx_path(path) || is_image_path(path) {
+        return CardPreview::default();
+    }
+    if is_tabular_path(path) {
+        let bytes = std::fs::read(path).unwrap_or_default();
+        note_card_read(bytes.len());
+        let text = String::from_utf8(bytes).unwrap_or_default();
+        return CardPreview {
+            peek: artifact_peek_lines(&text, CARD_PEEK_LINES),
+            csv_stat: csv_stat_line(&text),
+        };
+    }
+    CardPreview {
+        peek: artifact_peek_lines(
+            &read_text_prefix(path, CARD_PEEK_PREFIX_BYTES),
+            CARD_PEEK_LINES,
+        ),
+        csv_stat: None,
+    }
+}
+
+/// UTF-8 text of the first `limit` bytes; a character cut at the bound is
+/// dropped, any other invalid UTF-8 gives empty (as `read_to_string` would).
+fn read_text_prefix(path: &Path, limit: u64) -> String {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    if std::io::BufReader::new(file)
+        .take(limit)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return String::new();
+    }
+    note_card_read(buf.len());
+    match String::from_utf8(buf) {
+        Ok(text) => text,
+        Err(err) if err.utf8_error().error_len().is_none() => {
+            let valid = err.utf8_error().valid_up_to();
+            let mut bytes = err.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes).unwrap_or_default()
+        }
+        Err(_) => String::new(),
+    }
+}
+
 /// Markdown ATX heading (`#`–`######`) with 0-based source line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtifactHeading {
@@ -976,5 +1087,57 @@ mod tests {
         let second = artifact_version(&path).expect("stat");
         assert_ne!(first.len, second.len);
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn card_reads() -> (usize, u64) {
+        CARD_PREVIEW_READS.with(|c| c.get())
+    }
+
+    #[test]
+    fn card_preview_is_cached_until_the_file_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("sales.csv");
+        std::fs::write(&path, "a,b\n1,2\n").expect("write");
+
+        let before = card_reads().0;
+        let first = card_preview(&path);
+        assert_eq!(first.peek, "a,b\n1,2");
+        assert_eq!(first.csv_stat.as_deref(), Some("2 rows · 2 columns"));
+        assert_eq!(card_reads().0, before + 1);
+
+        let second = card_preview(&path);
+        assert_eq!(second, first);
+        assert_eq!(card_reads().0, before + 1, "unchanged file read again");
+
+        std::fs::write(&path, "x,y,z\n1,2,3\n4,5,6\n").expect("rewrite");
+        let third = card_preview(&path);
+        assert_eq!(third.peek, "x,y,z\n1,2,3\n4,5,6");
+        assert_eq!(third.csv_stat.as_deref(), Some("3 rows · 3 columns"));
+        assert_eq!(card_reads().0, before + 2);
+    }
+
+    #[test]
+    fn card_preview_peek_reads_only_a_bounded_prefix() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("big.md");
+        let line = "x".repeat(99) + "\n";
+        std::fs::write(&path, line.repeat(20_000)).expect("write");
+
+        let (reads, bytes) = card_reads();
+        let preview = card_preview(&path);
+        let (reads_after, bytes_after) = card_reads();
+        assert_eq!(reads_after, reads + 1);
+        assert!(bytes_after - bytes <= CARD_PEEK_PREFIX_BYTES);
+        assert_eq!(preview.peek.lines().count(), CARD_PEEK_LINES);
+        assert_eq!(preview.csv_stat, None);
+    }
+
+    #[test]
+    fn card_preview_prefix_drops_a_character_cut_at_the_bound() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("cut.txt");
+        std::fs::write(&path, "aé").expect("write");
+        assert_eq!(read_text_prefix(&path, 2), "a");
+        assert_eq!(read_text_prefix(&path, 3), "aé");
     }
 }
