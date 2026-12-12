@@ -59,6 +59,16 @@ pub enum AutoUpdateStatus {
     Error(String),
 }
 
+/// Whether a poll tick should start an update check in this state.
+///
+/// `Error` retries like `Idle` (AGE-552): otherwise one failed check, e.g. at
+/// an offline start, would stop polling for the rest of the session. The error
+/// stays visible until the retry's `check_for_update` sets the next status.
+/// Busy states (checking, downloading, ready, installing) are left alone.
+fn should_poll(status: &AutoUpdateStatus) -> bool {
+    matches!(status, AutoUpdateStatus::Idle | AutoUpdateStatus::Error(_))
+}
+
 /// Information about a release asset available for download
 #[derive(Clone, Debug)]
 struct ReleaseAsset {
@@ -342,8 +352,8 @@ impl AutoUpdater {
                 // Trigger update check
                 cx.update(|cx| {
                     if let Some(updater) = cx.try_global::<AutoUpdater>() {
-                        // Only check if we're idle
-                        if matches!(updater.status, AutoUpdateStatus::Idle) {
+                        // Check when idle, and retry after a failed check (AGE-552)
+                        if should_poll(&updater.status) {
                             let updater_clone = updater.clone();
                             updater_clone.check_for_update(cx);
                         }
