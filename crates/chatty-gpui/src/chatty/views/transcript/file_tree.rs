@@ -417,10 +417,7 @@ impl FileTree {
         // its parent, and deleting it first would just fail the parent's
         // listing refresh for nothing.
         for path in paths {
-            if paths
-                .iter()
-                .any(|other| other != path && path.starts_with(other))
-            {
+            if inside_another(path, paths) {
                 continue;
             }
             match delete_entry(path) {
@@ -438,13 +435,15 @@ impl FileTree {
 
     /// Move entries into `dest` (drag-and-drop). An entry already in
     /// `dest`, or a folder dropped into itself or one of its descendants,
-    /// is left alone; a name clash refuses that entry. Returns one
-    /// `Renamed` per entry that moved.
+    /// is left alone; a name clash refuses that entry. An entry inside
+    /// another selected entry moves with it. Returns one `Renamed` per
+    /// entry that moved.
     pub fn move_entries(&mut self, paths: &[PathBuf], dest: &Path) -> Vec<FileOp> {
         let mut ops = Vec::new();
         let mut failures = Vec::new();
         for path in paths {
-            if path.parent() == Some(dest) || dest.starts_with(path) {
+            if path.parent() == Some(dest) || dest.starts_with(path) || inside_another(path, paths)
+            {
                 continue;
             }
             match move_entry(path, dest) {
@@ -497,6 +496,14 @@ impl FileTree {
         }
         self.sync(true);
     }
+}
+
+/// Whether another of `paths` is a strict ancestor of `path`, so `path`
+/// goes wherever that ancestor goes.
+fn inside_another(path: &Path, paths: &[PathBuf]) -> bool {
+    paths
+        .iter()
+        .any(|other| other != path && path.starts_with(other))
 }
 
 /// A directory's entries, folders first, then case-insensitively by name,
@@ -958,6 +965,33 @@ mod tests {
             &[root.join("docs/Cargo.toml"), root.join("docs/README.md")]
         );
         assert!(tree.error().is_none());
+    }
+
+    #[test]
+    fn move_entries_moves_a_child_with_its_selected_folder_in_either_order() {
+        for child_first in [false, true] {
+            let tmp = workspace();
+            let root = tmp.path().to_path_buf();
+            let mut tree = FileTree::new(root.clone());
+            let (folder, child) = (root.join("src"), root.join("src/main.rs"));
+            let paths = if child_first {
+                [child, folder]
+            } else {
+                [folder, child]
+            };
+            let ops = tree.move_entries(&paths, &root.join("docs"));
+            assert_eq!(
+                ops,
+                vec![FileOp::Renamed {
+                    from: root.join("src"),
+                    to: root.join("docs/src"),
+                }]
+            );
+            assert!(root.join("docs/src/main.rs").exists());
+            assert!(!root.join("docs/main.rs").exists());
+            assert!(!root.join("src").exists());
+            assert!(tree.error().is_none());
+        }
     }
 
     #[test]
