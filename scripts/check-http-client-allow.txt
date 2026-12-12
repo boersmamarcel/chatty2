@@ -1,4 +1,14 @@
-# One file per line: <path> | <reason>. A file listed here may build a bare reqwest client under tools/.
+# One file per line: <path> | <reason>. A file listed here may build a bare reqwest client.
+# The reason says where the URL comes from.
 crates/chatty-core/src/tools/plugin_tool.rs | a test fetches a dotted-host URL from a local mock server; no agent-chosen URL
 crates/chatty-core/src/tools/fetch_tool/tests_net.rs | tests drive the fetch tool against local mock servers, with no_proxy
 crates/chatty-core/src/tools/data_query_tool/tests.rs | a test reads from a local mock server with a blocking client
+crates/chatty-core/src/settings/providers/openrouter/discovery.rs | fixed https://openrouter.ai URLs in the source, never a URL the model chose
+crates/chatty-core/src/session/hosted.rs | talks to the configured Hive server, never a URL the model chose
+crates/chatty-core/src/session/handoff.rs | talks to the account's configured Hive server, never a URL the model chose
+crates/chatty-core/src/services/hive_files.rs | talks to the configured Hive server, never a URL the model chose
+crates/chatty-core/src/services/a2a_client.rs | URL from the user's A2A agent config; the client resolves through chatty-guard's GuardedResolver
+crates/chatty-core/src/services/hive_sync/api.rs | talks to the configured Hive server, never a URL the model chose
+crates/chatty-core/src/services/hive_sync/push.rs | talks to the configured Hive server, never a URL the model chose
+crates/chatty-core/src/memory/sync/api.rs | talks to the configured Hive server, never a URL the model chose
+crates/chatty-core/src/factories/agent_factory/connect_retry_http.rs | a test module posts to a local mock server it started; no agent-chosen URL

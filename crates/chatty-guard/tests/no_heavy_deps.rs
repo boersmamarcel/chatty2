@@ -25,6 +25,12 @@ const FORBIDDEN: [&str; 15] = [
     "rmcp",
 ];
 
+/// The only workspace crates the guard may depend on, each with its reason.
+/// `hive-client` holds `net::is_localhost_name` and
+/// `is_loopback_ip_or_mapped`: one source of truth for what counts as local.
+/// A second workspace dependency fails `guard_has_no_heavy_deps`.
+const ALLOWED_WORKSPACE_DEPS: [&str; 1] = ["hive-client"];
+
 fn is_forbidden(name: &str) -> bool {
     FORBIDDEN.iter().any(|f| {
         name == *f
@@ -66,6 +72,12 @@ fn guard_has_no_heavy_deps() {
         .iter()
         .map(|n| (n["id"].as_str().unwrap(), n))
         .collect();
+    let members: HashSet<&str> = meta["workspace_members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap())
+        .collect();
     let root = names
         .iter()
         .find(|(_, name)| **name == "chatty-guard")
@@ -90,7 +102,9 @@ fn guard_has_no_heavy_deps() {
             let name = names[dep_id];
             let mut path = path.clone();
             path.push(name);
-            if is_forbidden(name) {
+            if is_forbidden(name)
+                || (members.contains(dep_id) && !ALLOWED_WORKSPACE_DEPS.contains(&name))
+            {
                 offenders.push(path.join(" -> "));
             }
             queue.push_back((dep_id, path));
