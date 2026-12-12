@@ -129,7 +129,7 @@ needs `https://`.
 ### Protocol
 
 Remote agents implement the [A2A protocol](https://google.github.io/A2A/). Chatty is
-an **A2A client** (`crates/chatty-core/src/services/a2a_client.rs`).
+an **A2A client** (`crates/chatty-core/src/services/a2a_client/`).
 
 **Agent card discovery** — `GET <base_url>/.well-known/agent.json`, with
 `Authorization: Bearer <api_key>` when configured. Chatty reads `name` /

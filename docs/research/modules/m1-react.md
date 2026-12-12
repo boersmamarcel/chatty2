@@ -25,7 +25,7 @@ FEVER and interaction tasks. Reproducing "ReAct beats CoT on HotpotQA" would be 
 
 | Paper concept | Chatty location | Status |
 |---------------|-----------------|--------|
-| ReAct loop | `chatty-core` `llm_service.rs` + `agent_factory/` | **Ships today** |
+| ReAct loop | `chatty-core` `llm_service/` + `agent_factory/` | **Ships today** |
 | ~60 tools | `chatty-core/src/tools/` | Ships |
 | Wikipedia env | Adapter over `search_tool` / `fetch_tool` | Stage A |
 | Strategy variants (Act, CoT, CoT-SC, hybrids) | `chatty-optimize::Strategy` | Reserved backoff rule |
