@@ -54,7 +54,7 @@ flowchart TB
 | **LLM tools (~60)** | `tools/` | Tool calls in chat | M1 (action space), M2 (workflow nodes) | Tools ship; topology search offline |
 | **Sub-agents** | `invoke_agent_tool`, `list_agents_tool` | Agent delegation | [M2 AFlow](./modules/m2-aflow.md) | Winning IR → `FlowSettingsModel` (planned) |
 | **Memory store** | `services/memory_service.rs`, `memory.mv2` | `remember` / `search_memory` | [M4 ACE](./modules/m4-ace.md), [M6 Retrieval](./modules/m6-retrieval.md) (Part B) | Playbook on same store; scope TBD ([AGE-47](https://linear.app/agents-research/issue/AGE-47)) |
-| **Web search** | `tools/search_web_tool.rs`, `tools/fetch_tool.rs` | `search_web` / `fetch` | [M6 Retrieval](./modules/m6-retrieval.md) (Part A) | Provider chain + keyless tier as **default** if the eval shows it |
+| **Web search** | `tools/search_web_tool/`, `tools/fetch_tool/` | `search_web` / `fetch` | [M6 Retrieval](./modules/m6-retrieval.md) (Part A) | Provider chain + keyless tier as **default** if the eval shows it |
 | **Skills** | `save_skill_tool`, `SKILL.md` files, `[SKILL]` prefix | Procedures in context | M4 ACE (facts vs procedures split) | Self-improving playbook vs manual skills |
 | **Context window** | `token_budget/` + GPUI footer bar | Token fill indicator | M3 cost, M4 prefix-cache | Estimation and compaction ship |
 | **Model preamble** | `ModelConfig.preamble` | Settings → model system prompt | M1 few-shot block, [M3 GEPA](./modules/m3-gepa.md) | User-editable; GEPA optimizes offline |
@@ -265,7 +265,7 @@ Stage B evals run in [`harbor-chatty`](https://github.com/boersmamarcel/harbor-c
 | [M2 AFlow](./modules/m2-aflow.md) | Sub-agent tools + future `FlowSettingsModel` | [component-map.md](../component-map.md) |
 | [M3 GEPA](./modules/m3-gepa.md) | `ModelConfig.preamble` | [settings-integration-map](./settings-integration-map.md) |
 | [M4 ACE](./modules/m4-ace.md) | `memory_service`, skill tools | [agent-memory.md](../agent-memory.md) |
-| [M6 Retrieval](./modules/m6-retrieval.md) | `search_web_tool.rs`, `fetch_tool.rs`, `search_memory_tool.rs`, `doc_retriever_tool.rs` | [agent-memory.md](../agent-memory.md), [`evals/search/README.md` (archived)](https://github.com/boersmamarcel/chatty2/blob/ce57cc906c9819504b5b013bd613512dbc5cee56/evals/search/README.md) |
+| [M6 Retrieval](./modules/m6-retrieval.md) | `search_web_tool/`, `fetch_tool/`, `search_memory_tool.rs`, `doc_retriever_tool.rs` | [agent-memory.md](../agent-memory.md), [`evals/search/README.md` (archived)](https://github.com/boersmamarcel/chatty2/blob/ce57cc906c9819504b5b013bd613512dbc5cee56/evals/search/README.md) |
 
 ## Related
 
