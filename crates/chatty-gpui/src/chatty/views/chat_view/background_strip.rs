@@ -45,7 +45,7 @@ impl ChatView {
     fn background_shell(&self, cx: &App) -> Option<Arc<ShellSession>> {
         let id = self.conversation_id()?;
         let shell = cx
-            .try_global::<chatty_core::models::ConversationsStore>()?
+            .try_global::<chatty_core::session::ConversationsStore>()?
             .get_conversation(id)?
             .shell_session()?;
         shell.background_available().then_some(shell)

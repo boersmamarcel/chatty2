@@ -12,7 +12,7 @@
 //! Note: Tests that require a live GPUI `Application` or display connection are
 //! not included here — those require a windowed environment not available in CI.
 
-use chatty_core::models::ConversationsStore;
+use chatty_core::session::ConversationsStore;
 use chatty_core::settings::models::models_store::ModelConfig;
 use chatty_core::settings::models::providers_store::{ProviderConfig, ProviderType};
 use chatty_core::settings::models::{GeneralSettingsModel, ModelsModel, ProviderModel};

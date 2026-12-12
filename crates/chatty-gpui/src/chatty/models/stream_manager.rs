@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use gpui::{App, BorrowAppContext as _, EventEmitter, Task};
 use tracing::{debug, warn};
 
-use chatty_core::models::ConversationsStore;
 use chatty_core::services::swarm_trace::SwarmTrace;
+use chatty_core::session::ConversationsStore;
 use chatty_core::session::SessionEvent;
 
 /// Minimum interval between batched TextChunk events, and the period of the

@@ -1452,7 +1452,7 @@ impl TerminalDock {
 
 /// The active conversation and its agent shell session, if it has one.
 fn active_conversation_shell(cx: &App) -> (Option<String>, Option<Arc<ShellSession>>) {
-    let Some(store) = cx.try_global::<chatty_core::models::ConversationsStore>() else {
+    let Some(store) = cx.try_global::<chatty_core::session::ConversationsStore>() else {
         return (None, None);
     };
     let Some(id) = store.active_id().cloned() else {
@@ -1588,7 +1588,7 @@ impl Render for TabDragPreview {
 /// The active conversation's workspace directory, if it has one: the same
 /// directory the file explorer shows for it.
 fn active_conversation_dir(cx: &App) -> Option<PathBuf> {
-    cx.try_global::<chatty_core::models::ConversationsStore>()
+    cx.try_global::<chatty_core::session::ConversationsStore>()
         .and_then(|store| {
             store
                 .active_id()

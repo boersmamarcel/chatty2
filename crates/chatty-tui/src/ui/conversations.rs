@@ -5,10 +5,10 @@
 
 use std::collections::HashMap;
 
-use chatty_core::models::CloudMark;
 use chatty_core::models::conversation::Placement;
 use chatty_core::repositories::ConversationMetadata;
 use chatty_core::services::hive_sync::TurnStatus;
+use chatty_core::session::CloudMark;
 
 /// One conversation as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
