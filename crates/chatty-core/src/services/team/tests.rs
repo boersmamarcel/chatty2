@@ -297,7 +297,9 @@ fn the_deep_research_preset_is_a_lead_and_three_members() {
         "round_limit",
         "boundaries",
         "INCOMPLETE",
-        "Never call the checker a third time",
+        "Never call the checker a fourth time",
+        "## Source check",
+        "REPORT_MISSING",
     ] {
         assert!(preamble.contains(must), "{must}: {preamble}");
     }
@@ -673,15 +675,25 @@ fn deep_research_check_schema_takes_incomplete_with_unchecked_urls() {
         check(contract, &pass_without_unchecked),
         HandoffOutcome::Valid(_)
     ));
-    let thirteen = answer(
+    // At most 20 pages per call (was 12): a 21st citation breaks the cap.
+    let twenty_one = answer(
         "PASS",
         &format!(
             r#"{{"verdict":"PASS","citations":[{}],"sampled_claims":[]}}"#,
-            found(13)
+            found(21)
         ),
     );
     assert!(!matches!(
-        check(contract, &thirteen),
+        check(contract, &twenty_one),
+        HandoffOutcome::Valid(_)
+    ));
+    // A report the checker could not read is its own verdict, not a FAIL.
+    let missing = answer(
+        "REPORT_MISSING",
+        r#"{"verdict":"REPORT_MISSING","citations":[],"sampled_claims":[]}"#,
+    );
+    assert!(matches!(
+        check(contract, &missing),
         HandoffOutcome::Valid(_)
     ));
     let unknown = answer(
