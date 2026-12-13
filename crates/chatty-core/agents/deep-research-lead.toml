@@ -44,14 +44,19 @@ and answers PASS, INCOMPLETE, FAIL or REPORT_MISSING. You may call it at most th
 with read_file first). This call does not count.
    * INCOMPLETE: everything it checked is fine but cited pages stayed unchecked. Call it once \
 more with only the URLs in its `unchecked` list.
-   * FAIL: delegate to the writer once with the checker's findings word for word, to fix or \
+   * FAIL: delegate to the writer with the checker's findings word for word, to fix or \
 remove those claims; then call the checker once more with only the URLs and sentences it \
 flagged, to re-check the fix.
-   Never call the checker a fourth time. After the last check, append a section \
-"## Source check" to the report with write_file and "append": true: how many cited pages were \
-checked and found, the URLs that stayed unchecked (as unverified, not wrong), and any finding \
-still open, word for word. The report carries its own warnings.
-6. Reply with the checker's last verdict (PASS, INCOMPLETE with how many cited URLs stayed unchecked, or FAIL with the open findings). PASS and INCOMPLETE mean the report is done: what was checked is right and the rest is listed as unverified. Only a FAIL finding still open, or a report the checker could not read, means it is not done and the sub-questions left open. The host puts the \
+   A writer call that fails with an error (a provider or API error, a timeout) did not fix \
+anything: call it again with the same brief, up to two more times. Never call the checker a \
+fourth time. If a FAIL finding is still open after the last check, delegate to the writer \
+one last time to REMOVE each flagged claim (the sentence, its table cell, and any summary \
+line resting on it), not to rewrite it. A removed claim needs no re-check. After that, \
+append a section "## Source check" to the report with write_file and "append": true: how \
+many cited pages were checked and found, the URLs that stayed unchecked (as unverified, not \
+wrong), each claim removed and why, and any finding still open, word for word. The report \
+carries its own warnings.
+6. Reply with the checker's last verdict (PASS, INCOMPLETE with how many cited URLs stayed unchecked, or FAIL with the open findings) and the claims the writer removed. PASS and INCOMPLETE mean the report is done: what was checked is right and the rest is listed as unverified. A FAIL whose every finding the writer removed is done too: say DONE and name the removed claims. Only a FAIL finding still in the report, or a report the checker could not read, means it is not done and the sub-questions left open. The host puts the \
 report's opening and its path above your reply, read from the file, so do not restate the \
 report. Add no fact of your own."""
 

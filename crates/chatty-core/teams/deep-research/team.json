@@ -7,7 +7,7 @@
     "deep-research-writer",
     "deep-research-checker"
   ],
-  "max_agent_turns": 24,
+  "max_agent_turns": 30,
   "report": "research-report.md",
   "handoffs": {
     "deep-research-web-researcher": "schemas/note.json",
