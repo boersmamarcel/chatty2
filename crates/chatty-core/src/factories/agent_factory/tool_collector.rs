@@ -243,16 +243,16 @@ impl NativeTools {
             b = add(b, profile, t);
         }
         #[cfg(feature = "pdf")]
-        if let Some(t) = self.pdf_to_image {
-            b = add(b, profile, t);
-        }
-        #[cfg(feature = "pdf")]
-        if let Some(t) = self.pdf_info {
-            b = add(b, profile, t);
-        }
-        #[cfg(feature = "pdf")]
-        if let Some(t) = self.pdf_extract_text {
-            b = add(b, profile, t);
+        {
+            if let Some(t) = self.pdf_to_image {
+                b = add(b, profile, t);
+            }
+            if let Some(t) = self.pdf_info {
+                b = add(b, profile, t);
+            }
+            if let Some(t) = self.pdf_extract_text {
+                b = add(b, profile, t);
+            }
         }
         if let Some(t) = self.fetch_tool {
             b = add(b, profile, t);
@@ -282,37 +282,41 @@ impl NativeTools {
             b = add(b, profile, fd);
         }
         #[cfg(feature = "excel")]
-        if let Some(t) = self.excel_read {
-            b = add(b, profile, t);
-        }
-        #[cfg(feature = "excel")]
-        if let Some((wt, et)) = self.excel_write {
-            b = add(b, profile, wt);
-            b = add(b, profile, et);
-        }
-        #[cfg(feature = "docx")]
-        if let Some(t) = self.docx_read {
-            b = add(b, profile, t);
+        {
+            if let Some(t) = self.excel_read {
+                b = add(b, profile, t);
+            }
+            if let Some((wt, et)) = self.excel_write {
+                b = add(b, profile, wt);
+                b = add(b, profile, et);
+            }
         }
         #[cfg(feature = "docx")]
-        if let Some(t) = self.docx_write {
-            b = add(b, profile, t);
+        {
+            if let Some(t) = self.docx_read {
+                b = add(b, profile, t);
+            }
+            if let Some(t) = self.docx_write {
+                b = add(b, profile, t);
+            }
         }
         #[cfg(feature = "pptx")]
-        if let Some(t) = self.pptx_read {
-            b = add(b, profile, t);
-        }
-        #[cfg(feature = "pptx")]
-        if let Some(t) = self.pptx_write {
-            b = add(b, profile, t);
-        }
-        #[cfg(feature = "archive")]
-        if let Some(t) = self.archive_list {
-            b = add(b, profile, t);
+        {
+            if let Some(t) = self.pptx_read {
+                b = add(b, profile, t);
+            }
+            if let Some(t) = self.pptx_write {
+                b = add(b, profile, t);
+            }
         }
         #[cfg(feature = "archive")]
-        if let Some(t) = self.archive_extract {
-            b = add(b, profile, t);
+        {
+            if let Some(t) = self.archive_list {
+                b = add(b, profile, t);
+            }
+            if let Some(t) = self.archive_extract {
+                b = add(b, profile, t);
+            }
         }
         #[cfg(feature = "duckdb")]
         if let Some((qt, dt, pt, fsd)) = self.data_query {

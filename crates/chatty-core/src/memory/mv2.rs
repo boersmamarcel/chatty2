@@ -289,7 +289,7 @@ impl SyncableStore for Mv2MemoryStore {
     }
 }
 
-#[cfg(all(test, feature = "memory"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::memory::conformance;

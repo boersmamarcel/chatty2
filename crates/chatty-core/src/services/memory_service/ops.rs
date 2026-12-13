@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(feature = "memory")]
 pub(super) fn handle_search(
     memvid: &mut Memvid,
     query: &str,
@@ -47,7 +46,6 @@ pub(super) fn handle_search(
 /// Returns up to `limit` entries in reverse order (newest first).
 /// Uses `frame_by_id` + `frame_text_by_id` to read title and content,
 /// avoiding the Tantivy search path which rejects empty queries.
-#[cfg(feature = "memory")]
 pub(super) fn handle_list_all(memvid: &mut Memvid, limit: usize) -> Result<Vec<MemoryHit>> {
     let count = memvid.frame_count();
     if count == 0 {
@@ -107,7 +105,6 @@ pub(super) fn handle_list_all(memvid: &mut Memvid, limit: usize) -> Result<Vec<M
 /// - `metadata` names the content `text/plain`, so `need_metadata` is false;
 /// - `auto_tag(false)`: memvid's derived keyword tags, labels and dates are
 ///   not added (the caller's own `tags` still are).
-#[cfg(feature = "memory")]
 pub(super) fn remember_put_options(
     content: &str,
     title: Option<&str>,
@@ -129,7 +126,6 @@ pub(super) fn remember_put_options(
     builder.build()
 }
 
-#[cfg(feature = "memory")]
 pub(super) fn handle_remember(
     memvid: &mut Memvid,
     content: &str,
@@ -152,7 +148,6 @@ pub(super) fn handle_remember(
     Ok(())
 }
 
-#[cfg(feature = "memory")]
 pub(super) fn handle_remember_with_embedding(
     memvid: &mut Memvid,
     content: &str,
@@ -176,7 +171,6 @@ pub(super) fn handle_remember_with_embedding(
     Ok(())
 }
 
-#[cfg(feature = "memory")]
 pub(super) fn handle_search_vec(
     memvid: &mut Memvid,
     query_embedding: &[f32],
@@ -230,7 +224,6 @@ pub(super) fn handle_search_vec(
 
 /// Give an entry written before the `MemoryStore` trait (no `chatty.id` tag)
 /// a new UUID id and the default `chatty.` tags of a new entry.
-#[cfg(feature = "memory")]
 pub(super) fn add_legacy_tags(frame: &mut MemoryFrame) {
     if frame.tags.iter().any(|(k, _)| k == ID_TAG) {
         return;
@@ -248,7 +241,6 @@ pub(super) fn add_legacy_tags(frame: &mut MemoryFrame) {
 }
 
 /// Read frame `frame_id` if it exists, is active and has readable text.
-#[cfg(feature = "memory")]
 pub(super) fn read_live_frame(memvid: &mut Memvid, frame_id: u64) -> Option<MemoryFrame> {
     let frame = memvid.frame_by_id(frame_id).ok()?;
     if frame.status != FrameStatus::Active {
@@ -280,7 +272,6 @@ pub(super) fn read_live_frame(memvid: &mut Memvid, frame_id: u64) -> Option<Memo
 }
 
 /// Live frames newest first, after skipping `offset`, at most `limit`.
-#[cfg(feature = "memory")]
 pub(super) fn handle_list_frames(
     memvid: &mut Memvid,
     offset: usize,
@@ -295,7 +286,6 @@ pub(super) fn handle_list_frames(
         .collect())
 }
 
-#[cfg(feature = "memory")]
 pub(super) fn handle_find_by_tag(
     memvid: &mut Memvid,
     key: &str,
@@ -308,7 +298,6 @@ pub(super) fn handle_find_by_tag(
         .find(|f| f.tags.iter().any(|(k, v)| k == key && v == value)))
 }
 
-#[cfg(feature = "memory")]
 pub(super) fn handle_stats(memvid: &mut Memvid, path: &Path) -> Result<MemoryStats> {
     let file_size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let entry_count = memvid.frame_count();
@@ -326,7 +315,6 @@ pub(super) fn handle_stats(memvid: &mut Memvid, path: &Path) -> Result<MemorySta
 /// Words are runs of letters and digits; everything else (quotes, brackets,
 /// `-`, `:` ...) is dropped, as are the operators `and`, `or`, `not`.
 /// Returns `None` when no word is left.
-#[cfg(feature = "memory")]
 pub(super) fn any_word_query(query: &str) -> Option<String> {
     let words: Vec<&str> = query
         .split(|c: char| !c.is_alphanumeric())
@@ -345,7 +333,6 @@ pub(super) fn any_word_query(query: &str) -> Option<String> {
 }
 
 /// Build a SearchRequest with sensible defaults for optional fields.
-#[cfg(feature = "memory")]
 fn make_search_request(query: &str, top_k: usize, snippet_chars: usize) -> SearchRequest {
     SearchRequest {
         query: query.to_string(),

@@ -5,15 +5,12 @@ use super::*;
 /// can lose the same race; under a test's back-to-back spawning about one in
 /// four does, so this leaves a margin far beyond what a session's own shell
 /// and MCP spawns produce.
-#[cfg(feature = "memory")]
 const WRITER_RACE_RETRIES: u32 = 30;
 
 /// Backoff before retry `n` is `n` times this, capped at
 /// `WRITER_RACE_MAX_BACKOFF`.
-#[cfg(feature = "memory")]
 const WRITER_RACE_BACKOFF: std::time::Duration = std::time::Duration::from_millis(10);
 
-#[cfg(feature = "memory")]
 const WRITER_RACE_MAX_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Run a memory write (`put` + `commit`) and recover the store when tantivy
@@ -40,7 +37,6 @@ const WRITER_RACE_MAX_BACKOFF: std::time::Duration = std::time::Duration::from_m
 /// Returns the handle to keep using, or `None` when the store could not be
 /// reopened; the memory thread then stops and later calls fail with "Memory
 /// thread stopped".
-#[cfg(feature = "memory")]
 pub(super) fn write_with_recovery(
     mut memvid: Memvid,
     path: &Path,
@@ -84,7 +80,6 @@ pub(super) fn write_with_recovery(
 
 /// Run `op` again, with a short backoff, while it fails on the tantivy
 /// writer-lock race, at most `WRITER_RACE_RETRIES` times.
-#[cfg(feature = "memory")]
 pub(super) fn retry_on_writer_lock_race<T>(
     path: &Path,
     mut op: impl FnMut() -> Result<T>,
@@ -109,7 +104,6 @@ pub(super) fn retry_on_writer_lock_race<T>(
 
 /// Whether `err` is tantivy failing to (re)take its writer lock, or the
 /// writer-less engine that failure leaves behind.
-#[cfg(feature = "memory")]
 pub(super) fn is_writer_lock_race(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         matches!(
@@ -127,7 +121,6 @@ pub(super) fn is_writer_lock_race(err: &anyhow::Error) -> bool {
 /// data file with a new one on every commit, which leaves the lock memvid took
 /// on the old file behind. The side file is never replaced and never holds
 /// data. Dropping the claim releases the lock.
-#[cfg(feature = "memory")]
 pub(super) struct MemoryClaim {
     _file: std::fs::File,
 }
@@ -136,7 +129,6 @@ pub(super) struct MemoryClaim {
 /// waits long: a holder that is only just closing gets one second to let go,
 /// so the whole check stays well under 2 seconds. It runs before anything
 /// reads, copies or opens the memory file.
-#[cfg(feature = "memory")]
 pub(super) fn claim_memory_file(path: &Path) -> Result<MemoryClaim> {
     const GRACE: std::time::Duration = std::time::Duration::from_millis(1000);
     const STEP: std::time::Duration = std::time::Duration::from_millis(50);
@@ -170,7 +162,6 @@ pub(super) fn claim_memory_file(path: &Path) -> Result<MemoryClaim> {
 }
 
 /// What the startup probe found wrong with the lexical index.
-#[cfg(feature = "memory")]
 #[derive(Debug, PartialEq, Eq)]
 enum ProbeProblem {
     /// The index was never switched on for this handle.
@@ -181,7 +172,6 @@ enum ProbeProblem {
     Other,
 }
 
-#[cfg(feature = "memory")]
 fn classify_probe_error(err: &MemvidError) -> ProbeProblem {
     match err {
         MemvidError::LexNotEnabled => ProbeProblem::NotEnabled,
@@ -196,7 +186,6 @@ fn classify_probe_error(err: &MemvidError) -> ProbeProblem {
 }
 
 /// The search the startup health check runs on an existing file.
-#[cfg(feature = "memory")]
 fn probe_search(memvid: &mut Memvid) -> std::result::Result<(), MemvidError> {
     let probe = SearchRequest {
         query: "health_check".to_string(),
@@ -217,7 +206,6 @@ fn probe_search(memvid: &mut Memvid) -> std::result::Result<(), MemvidError> {
 
 /// Move a damaged memory file aside as `memory.mv2.corrupt-<unix seconds>`
 /// (same directory, bytes untouched) and return the new file's name.
-#[cfg(feature = "memory")]
 fn move_corrupt_aside(path: &Path) -> Result<String> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -247,7 +235,6 @@ fn move_corrupt_aside(path: &Path) -> Result<String> {
 /// open fails after the table of contents was overwritten, and the file can no
 /// longer be opened at all (seen in testing under a fork storm, AGE-1637). So
 /// the file is copied before each attempt and put back when the attempt fails.
-#[cfg(feature = "memory")]
 pub(super) fn open_memvid(path: &Path) -> Result<Memvid> {
     let backup = path.with_extension("mv2.open-backup");
     std::fs::copy(path, &backup).context("Failed to copy memory file before opening it")?;
@@ -276,7 +263,6 @@ pub(super) fn open_memvid(path: &Path) -> Result<Memvid> {
 }
 
 /// Whether a frame at index `from` or later holds `content` as its payload.
-#[cfg(feature = "memory")]
 fn contains_new_frame_with_payload(memvid: &mut Memvid, from: usize, content: &str) -> bool {
     (from..memvid.frame_count()).any(|id| {
         memvid
@@ -295,14 +281,12 @@ fn contains_new_frame_with_payload(memvid: &mut Memvid, from: usize, content: &s
 /// keeps the file; "corrupt" moves the file aside (never deletes it), starts a
 /// new empty one and records a notice in `notices`. Any other error is
 /// returned and the file is left alone.
-#[cfg(feature = "memory")]
 pub(super) fn init_memvid(path: &Path, notices: &mut Vec<String>) -> Result<Memvid> {
     init_memvid_with(path, notices, probe_search)
 }
 
 /// `init_memvid` with the health check as a parameter, so tests can inject a
 /// probe error that cannot be produced from file bytes.
-#[cfg(feature = "memory")]
 pub(super) fn init_memvid_with(
     path: &Path,
     notices: &mut Vec<String>,
