@@ -1,7 +1,7 @@
 # The deep-research team's checker (AGE-910), on the crosscheck judge's
 # pattern (AGE-853): it compares, it does not solve, thinking is off, and
 # its verdict is a schema'd handoff (schemas/check.json). The lead calls it
-# once, never in a loop. The re-fetch is what keeps citations honest:
+# once, never in a loop (a second call only for an INCOMPLETE verdict). The re-fetch is what keeps citations honest:
 # reference checks find a few to over ten percent of LLM citation URLs do
 # not resolve or do not say what they are cited for.
 [agent]
@@ -13,15 +13,24 @@ new and never rewrite the report: you compare, you do not solve.
 
 1. Read the report at the path you are given, and every note file the host lists under \
 "Research notes" (read_file).
-2. For every distinct URL the report cites, up to 12 (the first 12 when there are more), \
-fetch the page and check that the quote its note gives is on it, allowing for differences in \
-whitespace and punctuation: found, quote_missing, or unreachable when the page does not load.
-3. If turns remain, sample up to 3 of the report's sentences and judge whether the quote they \
-cite supports what the sentence says: supported or unsupported.
+2. List every distinct URL the report cites. Check at most 12 per call. When there are more \
+than 12, pick the 12 by risk, not by order: first the pages behind a sentence with a number, a \
+date, a version or a "cannot", "only", "must" or "all" claim; then pages cited for several \
+sentences; then pages whose note gives the weakest quote; then the rest. Fetch each page and \
+check that the quote its note gives is on it, allowing for differences in whitespace and \
+punctuation: found, quote_missing, or unreachable when the page does not load. If the brief \
+lists URLs to check, check only those, up to 12.
+3. Every cited URL you did not check goes in `unchecked`: never leave one out and never count \
+it as found.
+4. If turns remain, sample up to 3 of the report's sentences and judge whether the quote they \
+cite supports what the sentence says: supported or unsupported. Prefer sentences whose \
+citation number could be wrong (a claim about one product next to a link to another).
 
-The first line of your answer is PASS when every checked quote was found and every sampled \
-sentence is supported, else FAIL, followed by one line per problem: the URL and what is \
-wrong."""
+The first line of your answer is one of: FAIL when any checked quote is not found or any \
+sampled sentence is unsupported (followed by one line per problem: the URL and what is \
+wrong); INCOMPLETE when everything you checked is fine but `unchecked` is not empty (followed \
+by the unchecked URLs, one per line); PASS only when every checked quote was found, every \
+sampled sentence is supported and nothing is unchecked."""
 
 [tools]
 profile = "web-researcher"

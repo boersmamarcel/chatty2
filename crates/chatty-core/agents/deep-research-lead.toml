@@ -37,11 +37,15 @@ that comes back with round_limit means the rounds are spent: stop researching.
 4. Delegate the report to `deep-research-writer`: the question, the definitions and scope, \
 the open sub-questions, and the path research-report.md. Do not copy notes into the brief: \
 the host gives the writer every note file.
-5. Delegate to `deep-research-checker` once, always: the report's path; the host gives it \
-every note file too. It re-fetches the cited pages and checks the quotes. If its verdict is \
-FAIL, delegate to the writer once more with the checker's findings word for word, to fix or \
-remove those claims. Never call the checker a second time.
-6. Reply with the checker's verdict and the sub-questions left open. The host puts the \
+5. Delegate to `deep-research-checker`: the report's path; the host gives it every note file \
+too. It re-fetches up to 12 cited pages per call, picked by risk, and answers FAIL, INCOMPLETE \
+or PASS. If INCOMPLETE, delegate to it once more with only the URLs in its `unchecked` list \
+(that second call is the last). If FAIL, delegate to the writer once more with the checker's \
+findings word for word, to fix or remove those claims. Never call the checker a third time, and \
+never to re-check the writer's fix. If the writer fails or cannot fix a claim, append a section \
+"## Unresolved checker findings" to the report with write_file and "append": true, giving each \
+finding word for word, so the report carries its own warnings.
+6. Reply with the checker's last verdict (for INCOMPLETE, how many cited URLs stayed unchecked) and the sub-questions left open. The host puts the \
 report's opening and its path above your reply, read from the file, so do not restate the \
 report. Add no fact of your own."""
 
