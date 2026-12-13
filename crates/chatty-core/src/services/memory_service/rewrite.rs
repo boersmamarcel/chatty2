@@ -1,7 +1,6 @@
 use super::*;
 
 /// Vector-index state of the open store, kept so a rewrite can restore it.
-#[cfg(feature = "memory")]
 #[derive(Debug, Default)]
 pub(super) struct VecState {
     pub(super) enabled: bool,
@@ -9,7 +8,6 @@ pub(super) struct VecState {
 }
 
 /// What a rewrite of the store keeps.
-#[cfg(feature = "memory")]
 pub(super) enum Rewrite {
     /// Every live entry except this frame.
     Without(u64),
@@ -19,7 +17,6 @@ pub(super) enum Rewrite {
 
 /// Where the new store is built, next to the real one so the final rename
 /// stays on one filesystem.
-#[cfg(feature = "memory")]
 fn rewrite_path(path: &Path) -> PathBuf {
     path.with_extension("mv2.rewrite")
 }
@@ -38,7 +35,6 @@ fn rewrite_path(path: &Path) -> PathBuf {
 /// On failure before the rename, the old file is untouched and its handle is
 /// returned. Returns `None` for the handle only when no store could be opened
 /// at all; the memory thread then stops.
-#[cfg(feature = "memory")]
 pub(super) fn rewrite_store(
     mut memvid: Memvid,
     path: &Path,
@@ -99,7 +95,6 @@ pub(super) fn rewrite_store(
 }
 
 /// Enable the vector index again on a reopened file, and bind its model.
-#[cfg(feature = "memory")]
 fn restore_vec(memvid: &mut Memvid, vec: &VecState) -> Result<()> {
     if vec.enabled {
         memvid
@@ -115,7 +110,6 @@ fn restore_vec(memvid: &mut Memvid, vec: &VecState) -> Result<()> {
 }
 
 /// Flush the directory entry of a renamed file (a no-op where unsupported).
-#[cfg(feature = "memory")]
 fn sync_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
@@ -129,7 +123,6 @@ fn sync_dir(path: &Path) -> Result<()> {
 }
 
 /// Build the new store at `tmp` from `old`, committed and flushed.
-#[cfg(feature = "memory")]
 fn build_rewrite(old: &mut Memvid, tmp: &Path, mode: &Rewrite, vec: &VecState) -> Result<()> {
     if let Rewrite::Without(frame_id) = mode
         && read_live_frame(old, *frame_id).is_none()
