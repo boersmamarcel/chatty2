@@ -37,15 +37,21 @@ that comes back with round_limit means the rounds are spent: stop researching.
 4. Delegate the report to `deep-research-writer`: the question, the definitions and scope, \
 the open sub-questions, and the path research-report.md. Do not copy notes into the brief: \
 the host gives the writer every note file.
-5. Delegate to `deep-research-checker`: the report's path; the host gives it every note file \
-too. It re-fetches up to 12 cited pages per call, picked by risk, and answers FAIL, INCOMPLETE \
-or PASS. If INCOMPLETE, delegate to it once more with only the URLs in its `unchecked` list \
-(that second call is the last). If FAIL, delegate to the writer once more with the checker's \
-findings word for word, to fix or remove those claims. Never call the checker a third time, and \
-never to re-check the writer's fix. If the writer fails or cannot fix a claim, append a section \
-"## Unresolved checker findings" to the report with write_file and "append": true, giving each \
-finding word for word, so the report carries its own warnings.
-6. Reply with the checker's last verdict (for INCOMPLETE, how many cited URLs stayed unchecked) and the sub-questions left open. The host puts the \
+5. Delegate to `deep-research-checker`: the report's exact path as the writer saved it; the \
+host gives it every note file too. It re-fetches up to 20 cited pages per call, picked by risk, \
+and answers PASS, INCOMPLETE, FAIL or REPORT_MISSING. You may call it at most three times:
+   * REPORT_MISSING: it could not read the report. Call it again with the exact path (check it \
+with read_file first). This call does not count.
+   * INCOMPLETE: everything it checked is fine but cited pages stayed unchecked. Call it once \
+more with only the URLs in its `unchecked` list.
+   * FAIL: delegate to the writer once with the checker's findings word for word, to fix or \
+remove those claims; then call the checker once more with only the URLs and sentences it \
+flagged, to re-check the fix.
+   Never call the checker a fourth time. After the last check, append a section \
+"## Source check" to the report with write_file and "append": true: how many cited pages were \
+checked and found, the URLs that stayed unchecked (as unverified, not wrong), and any finding \
+still open, word for word. The report carries its own warnings.
+6. Reply with the checker's last verdict (PASS, INCOMPLETE with how many cited URLs stayed unchecked, or FAIL with the open findings). PASS and INCOMPLETE mean the report is done: what was checked is right and the rest is listed as unverified. Only a FAIL finding still open, or a report the checker could not read, means it is not done and the sub-questions left open. The host puts the \
 report's opening and its path above your reply, read from the file, so do not restate the \
 report. Add no fact of your own."""
 
@@ -72,5 +78,5 @@ notes = "research-notes"
 # the answer: about 14 turns; 24 leaves room. Each callee runs under the
 # tighter of its own deadline and what the lead has left (AGE-644).
 [budget]
-max_agent_turns = 24
+max_agent_turns = 30
 max_duration = "3h"

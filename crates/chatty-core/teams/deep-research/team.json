@@ -15,6 +15,9 @@
   },
   "verifier": {
     "role": "deep-research-checker",
-    "verdicts": ["PASS"]
+    "verdicts": [
+      "PASS",
+      "INCOMPLETE"
+    ]
   }
 }
