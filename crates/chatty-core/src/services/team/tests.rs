@@ -298,6 +298,8 @@ fn the_deep_research_preset_is_a_lead_and_three_members() {
         "boundaries",
         "INCOMPLETE",
         "Never call the checker a fourth time",
+        "up to two more times",
+        "REMOVE each flagged claim",
         "## Source check",
         "REPORT_MISSING",
     ] {
