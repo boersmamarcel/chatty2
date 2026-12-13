@@ -59,6 +59,6 @@ comparable with the others.
 - **Behaviour:** the final regression run (`regression-sonnet55-final-20261212-2559e88b`)
   passed 83 of 95 gated tasks, against 74 at the baseline, with no task broken
   under the three re-run rule. The rise comes from other chatty2 work in the
-  same period, not from moving code. The 12 2026-12-13 file splits (#1714,
+  same period, not from moving code. The five file splits of 12 and 13 December (#1714,
   #1716–#1719) came after that run. Each was gated by the move checks and the
   suite smoke status in its own pull request.
