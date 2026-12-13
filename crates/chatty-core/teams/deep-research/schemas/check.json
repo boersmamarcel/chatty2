@@ -4,8 +4,8 @@
   "required": ["verdict", "citations", "sampled_claims"],
   "properties": {
     "verdict": {
-      "enum": ["PASS", "FAIL"],
-      "description": "PASS when every checked citation's quote was found and every sampled claim is supported."
+      "enum": ["PASS", "FAIL", "INCOMPLETE"],
+      "description": "PASS when every checked quote was found, every sampled claim is supported and nothing is unchecked. FAIL when a checked quote is missing or a sampled claim is unsupported. INCOMPLETE when what was checked is fine but cited URLs are left in `unchecked` (the per-call cap)."
     },
     "citations": {
       "type": "array",
@@ -20,6 +20,12 @@
         },
         "additionalProperties": false
       }
+    },
+    "unchecked": {
+      "type": "array",
+      "maxItems": 100,
+      "description": "Every cited URL this call did not check, because the call's cap of 12 was reached. Empty when all were checked.",
+      "items": { "type": "string", "pattern": "^https?://", "maxLength": 500 }
     },
     "sampled_claims": {
       "type": "array",

@@ -296,7 +296,8 @@ fn the_deep_research_preset_is_a_lead_and_three_members() {
         "research-plan.md",
         "round_limit",
         "boundaries",
-        "once, always",
+        "INCOMPLETE",
+        "Never call the checker a third time",
     ] {
         assert!(preamble.contains(must), "{must}: {preamble}");
     }
@@ -631,6 +632,64 @@ fn video_check_schema_takes_licence_notes_and_typed_problems() {
     );
     assert!(!matches!(
         check(contract, &no_time),
+        HandoffOutcome::Valid(_)
+    ));
+}
+
+/// The deep-research checker's verdict schema takes INCOMPLETE with the
+/// URLs it did not check (the per-call cap of 12), and still refuses a
+/// 13th checked citation and an unknown verdict.
+#[test]
+fn deep_research_check_schema_takes_incomplete_with_unchecked_urls() {
+    use crate::services::handoff::{HandoffOutcome, check};
+    let team = load_team("deep-research", None, None).expect("the preset loads");
+    let contract = &team.handoffs["deep-research-checker"];
+    let answer = |verdict: &str, json: &str| format!("{verdict}\n\n```json\n{json}\n```");
+    let found = |n: usize| {
+        (0..n)
+            .map(|i| format!(r#"{{"url":"https://example.org/{i}","status":"found"}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let incomplete = answer(
+        "INCOMPLETE",
+        &format!(
+            r#"{{"verdict":"INCOMPLETE","citations":[{}],"unchecked":["https://example.org/13","https://example.org/14"],"sampled_claims":[]}}"#,
+            found(12)
+        ),
+    );
+    assert!(matches!(
+        check(contract, &incomplete),
+        HandoffOutcome::Valid(_)
+    ));
+    let pass_without_unchecked = answer(
+        "PASS",
+        &format!(
+            r#"{{"verdict":"PASS","citations":[{}],"sampled_claims":[]}}"#,
+            found(3)
+        ),
+    );
+    assert!(matches!(
+        check(contract, &pass_without_unchecked),
+        HandoffOutcome::Valid(_)
+    ));
+    let thirteen = answer(
+        "PASS",
+        &format!(
+            r#"{{"verdict":"PASS","citations":[{}],"sampled_claims":[]}}"#,
+            found(13)
+        ),
+    );
+    assert!(!matches!(
+        check(contract, &thirteen),
+        HandoffOutcome::Valid(_)
+    ));
+    let unknown = answer(
+        "MAYBE",
+        r#"{"verdict":"MAYBE","citations":[],"sampled_claims":[]}"#,
+    );
+    assert!(!matches!(
+        check(contract, &unknown),
         HandoffOutcome::Valid(_)
     ));
 }
