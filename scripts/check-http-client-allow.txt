@@ -7,7 +7,7 @@ crates/chatty-core/src/settings/providers/openrouter/discovery.rs | fixed https:
 crates/chatty-core/src/session/hosted.rs | talks to the configured Hive server, never a URL the model chose
 crates/chatty-core/src/session/handoff.rs | talks to the account's configured Hive server, never a URL the model chose
 crates/chatty-core/src/services/hive_files.rs | talks to the configured Hive server, never a URL the model chose
-crates/chatty-core/src/services/a2a_client.rs | URL from the user's A2A agent config; the client resolves through chatty-guard's GuardedResolver
+crates/chatty-core/src/services/a2a_client/http.rs | URL from the user's A2A agent config; the client resolves through chatty-guard's GuardedResolver
 crates/chatty-core/src/services/hive_sync/api.rs | talks to the configured Hive server, never a URL the model chose
 crates/chatty-core/src/services/hive_sync/push.rs | talks to the configured Hive server, never a URL the model chose
 crates/chatty-core/src/memory/sync/api.rs | talks to the configured Hive server, never a URL the model chose

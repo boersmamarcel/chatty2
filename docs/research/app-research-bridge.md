@@ -50,7 +50,7 @@ flowchart TB
 
 | App component | Code location | User-facing | Research module(s) | Promotion path |
 |---------------|---------------|-------------|-------------------|----------------|
-| **Agent loop** | `services/llm_service.rs`, `factories/agent_factory/` | Every chat turn | [M1 ReAct](./modules/m1-react.md) | Already **default**; strategy variants TBD |
+| **Agent loop** | `services/llm_service/`, `factories/agent_factory/` | Every chat turn | [M1 ReAct](./modules/m1-react.md) | Already **default**; strategy variants TBD |
 | **LLM tools (~60)** | `tools/` | Tool calls in chat | M1 (action space), M2 (workflow nodes) | Tools ship; topology search offline |
 | **Sub-agents** | `invoke_agent_tool`, `list_agents_tool` | Agent delegation | [M2 AFlow](./modules/m2-aflow.md) | Winning IR → `FlowSettingsModel` (planned) |
 | **Memory store** | `services/memory_service/`, `memory.mv2` | `remember` / `search_memory` | [M4 ACE](./modules/m4-ace.md), [M6 Retrieval](./modules/m6-retrieval.md) (Part B) | Playbook on same store; scope TBD ([AGE-47](https://linear.app/agents-research/issue/AGE-47)) |
@@ -261,7 +261,7 @@ Stage B evals run in [`harbor-chatty`](https://github.com/boersmamarcel/harbor-c
 | Module | Lands in app at… | Architecture doc |
 |--------|------------------|-------------------|
 | [M0 Trace](./modules/m0-trace.md) | `exporters/`, `StreamManager`, future `Recorder` | [stream-manager.md](../stream-manager.md) |
-| [M1 ReAct](./modules/m1-react.md) | `llm_service.rs`, `agent_factory/` | [system-overview.md](../system-overview.md) |
+| [M1 ReAct](./modules/m1-react.md) | `llm_service/`, `agent_factory/` | [system-overview.md](../system-overview.md) |
 | [M2 AFlow](./modules/m2-aflow.md) | Sub-agent tools + future `FlowSettingsModel` | [component-map.md](../component-map.md) |
 | [M3 GEPA](./modules/m3-gepa.md) | `ModelConfig.preamble` | [settings-integration-map](./settings-integration-map.md) |
 | [M4 ACE](./modules/m4-ace.md) | `memory_service`, skill tools | [agent-memory.md](../agent-memory.md) |
