@@ -216,10 +216,7 @@ impl HostedSession {
             Some((dir, input.attachments.clone()))
         };
 
-        let body = serde_json::json!({
-            "text": text,
-            "kind": wire_turn_kind(input.kind),
-        });
+        let body = turn_body(&text, &input.kind);
         let url = format!(
             "{}/api/conversations/{}/turns",
             self.server_url, self.remote_id
@@ -653,12 +650,29 @@ impl From<PendingInputWire> for PendingInput {
 /// A client echoing a `FollowUp` back **must** say `protocol_follow_up`: a
 /// `human` turn resets the server session's todo protocol and its recovery
 /// budget, which is exactly what a follow-up must not do.
-fn wire_turn_kind(kind: TurnKind) -> &'static str {
+fn wire_turn_kind(kind: &TurnKind) -> &'static str {
     match kind {
         TurnKind::Human => "human",
         TurnKind::ProtocolFollowUp => "protocol_follow_up",
         TurnKind::Regenerate => "regenerate",
+        TurnKind::Triggered { .. } => "triggered",
     }
+}
+
+/// The body of a hosted turn: its text and its [`TurnKind`] as the wire
+/// names it. A triggered turn's `source`, `event_type` and `trust` go along
+/// beside `kind`, so the server reads back the same kind (ADR-0026).
+fn turn_body(text: &str, kind: &TurnKind) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "text": text,
+        "kind": wire_turn_kind(kind),
+    });
+    if let (Some(object), Ok(serde_json::Value::Object(fields))) =
+        (body.as_object_mut(), serde_json::to_value(kind))
+    {
+        object.extend(fields);
+    }
+    body
 }
 
 fn normalize_base_url(url: String) -> String {

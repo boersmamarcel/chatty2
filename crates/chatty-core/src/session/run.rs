@@ -100,7 +100,7 @@ impl AgentSession {
         let memory = TurnMemory::for_turn(
             &self.config.execution_settings,
             conversation,
-            kind,
+            &kind,
             delegation.is_some(),
             user_text,
             &history,
@@ -219,12 +219,12 @@ impl TurnMemory {
     fn for_turn(
         settings: &ExecutionSettingsModel,
         conversation: &crate::models::conversation::Conversation,
-        kind: TurnKind,
+        kind: &TurnKind,
         delegated: bool,
         user_text: String,
         history: &[Message],
     ) -> Option<Self> {
-        if !settings.memory_enabled || kind != TurnKind::Human || delegated {
+        if !settings.memory_enabled || *kind != TurnKind::Human || delegated {
             return None;
         }
         let (recall, extract) = (settings.memory_auto_recall, settings.memory_auto_extract);
