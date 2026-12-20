@@ -8,6 +8,19 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_pdf::PdfOptions;
 
+/// Inter (SIL Open Font License 1.1, `assets/fonts/inter/LICENSE.txt`), the
+/// house font of Hive's documents: a report that sets `font: "Inter"` gets it
+/// here as on a desktop with Inter installed, not a fallback serif. Regular,
+/// semibold and bold, each with its italic.
+const INTER: [&[u8]; 6] = [
+    include_bytes!("../assets/fonts/inter/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-Italic.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-SemiBoldItalic.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-Bold.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-BoldItalic.ttf"),
+];
+
 /// Full World implementation for compiling complete Typst documents.
 ///
 /// Unlike `MathWorld` (used for inline math rendering), this supports:
@@ -28,6 +41,7 @@ impl FullWorld {
         let library = LazyHash::new(Library::builder().build());
 
         let fonts = typst_assets::fonts()
+            .chain(INTER)
             .filter_map(|data| Font::new(Bytes::new(data), 0))
             .collect::<Vec<_>>();
 
@@ -165,6 +179,31 @@ mod tests {
         assert_eq!(pages, 1);
         // PDF files start with %PDF-
         assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    /// The house font is there: a document set in Inter embeds Inter, in each
+    /// weight the reports use, rather than falling back to a built-in serif.
+    #[test]
+    fn test_inter_is_available_in_its_weights() {
+        let world = FullWorld::new("", None);
+        for (weight, italic) in [
+            (400, false),
+            (400, true),
+            (600, false),
+            (700, false),
+            (700, true),
+        ] {
+            let found = world.book.select_family("inter").any(|i| {
+                let info = world.book.info(i).expect("info");
+                info.variant.weight.to_number() == weight
+                    && (info.variant.style == typst::text::FontStyle::Italic) == italic
+            });
+            assert!(found, "Inter {weight} italic={italic}");
+        }
+        let content = "#set text(font: \"Inter\")\n= Report\n\n#text(weight: \"semibold\")[Key points] and _a note_.";
+        let (pdf, _) = TypstCompilerService::compile_to_pdf(content, None).unwrap();
+        let named = |n: &[u8]| pdf.windows(n.len()).any(|w| w == n);
+        assert!(named(b"Inter"), "the PDF embeds Inter");
     }
 
     #[test]
