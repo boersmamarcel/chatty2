@@ -2388,7 +2388,11 @@ async fn a_triggered_turn_sends_instruction_then_label_then_fenced_data() {
         }
     );
     let sent = extract_user_text(&input.contents);
-    assert_golden(&goldens_dir(), "triggered_turn", &[sent.clone()]);
+    assert_golden(
+        &goldens_dir(),
+        "triggered_turn",
+        std::slice::from_ref(&sent),
+    );
 
     let fence = sent.find("```event-data\n").expect("the data is fenced");
     let hostile = sent
