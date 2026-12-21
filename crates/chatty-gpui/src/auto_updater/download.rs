@@ -178,7 +178,21 @@ pub(super) async fn download_to_file(
     let mut stream = response.bytes_stream();
 
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
+        let chunk =
+            match chunk {
+                Ok(chunk) => chunk,
+                Err(e) if e.is_timeout() => {
+                    return Err(format!(
+                    "Download stalled: no data for too long after {downloaded} of {} bytes: {e}",
+                    if total_size > 0 { total_size.to_string() } else { "?".to_string() }
+                )
+                .into());
+                }
+                Err(e) if total_size > 0 && downloaded < total_size => {
+                    return Err(truncated(downloaded, total_size, Some(&e)).into());
+                }
+                Err(e) => return Err(e.into()),
+            };
         file.write_all(&chunk).await?;
         downloaded += chunk.len() as u64;
 
@@ -190,10 +204,18 @@ pub(super) async fn download_to_file(
     file.flush().await?;
 
     if total_size > 0 && downloaded < total_size {
-        return Err(format!(
-            "Download incomplete: received {downloaded} of {total_size} bytes (connection closed early)"
-        )
-        .into());
+        return Err(truncated(downloaded, total_size, None).into());
     }
     Ok(())
+}
+
+/// The error for a body shorter than its `Content-Length`.
+fn truncated(downloaded: u64, total_size: u64, cause: Option<&reqwest::Error>) -> String {
+    let mut msg = format!(
+        "Download truncated: received {downloaded} of {total_size} bytes (connection closed early)"
+    );
+    if let Some(e) = cause {
+        msg.push_str(&format!(": {e}"));
+    }
+    msg
 }
