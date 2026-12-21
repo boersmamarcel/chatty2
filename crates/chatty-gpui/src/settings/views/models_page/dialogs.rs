@@ -6,6 +6,7 @@
 //! Kept separate so `mod.rs` is dominated by the roster itself, not by form
 //! plumbing.
 
+use super::model_form::ModelForm;
 use super::*;
 
 impl ModelsListView {
@@ -114,7 +115,6 @@ impl ModelsListView {
         let provider_select = cx.new(|cx| SelectState::new(providers, provider_index, window, cx));
 
         let view = cx.entity().clone();
-        let model_id_for_update = model_id.clone();
         let is_azure = matches!(existing_model.provider_type, ProviderType::AzureOpenAI);
         let stored_model = existing_model.clone();
 
@@ -278,149 +278,73 @@ impl ModelsListView {
                                                 let cost_output_input = cost_output_input.clone();
                                                 let api_version_input = api_version_input.clone();
                                                 let provider_select = provider_select.clone();
-                                                let model_id_for_update =
-                                                    model_id_for_update.clone();
                                                 let stored_model = stored_model.clone();
 
                                                 move |_, window, cx| {
-                                                    // Validate and collect form data
-                                                    let name = name_input.read(cx).value();
-                                                    let model_identifier =
-                                                        model_id_input.read(cx).value();
-                                                    let temperature_str =
-                                                        temperature_input.read(cx).value();
-                                                    let preamble = preamble_input.read(cx).value();
-                                                    let max_tokens_str =
-                                                        max_tokens_input.read(cx).value();
-                                                    let max_context_window_str =
-                                                        max_context_window_input.read(cx).value();
-                                                    let top_p_str = top_p_input.read(cx).value();
-                                                    let provider_index =
-                                                        provider_select.read(cx).selected_index(cx);
-
-                                                    // Validation
-                                                    if name.trim().is_empty() {
-                                                        window.push_notification(
-                                                            "Model name is required",
-                                                            cx,
-                                                        );
-                                                        return;
-                                                    }
-                                                    if model_identifier.trim().is_empty() {
-                                                        window.push_notification(
-                                                            "Model identifier is required",
-                                                            cx,
-                                                        );
-                                                        return;
-                                                    }
-
-                                                    let temperature = temperature_str
-                                                        .parse::<f32>()
-                                                        .unwrap_or(1.0)
-                                                        .clamp(0.0, 2.0);
-
-                                                    let max_tokens =
-                                                        if max_tokens_str.trim().is_empty() {
-                                                            None
-                                                        } else {
-                                                            max_tokens_str
-                                                                .parse::<i32>()
-                                                                .ok()
-                                                                .filter(|&v| v > 0)
-                                                        };
-
-                                                    let max_context_window =
-                                                        if max_context_window_str.trim().is_empty()
-                                                        {
-                                                            None
-                                                        } else {
-                                                            max_context_window_str
-                                                                .parse::<i32>()
-                                                                .ok()
-                                                                .filter(|&v| v > 0)
-                                                        };
-
-                                                    let top_p = if top_p_str.trim().is_empty() {
-                                                        None
-                                                    } else {
-                                                        top_p_str
-                                                            .parse::<f32>()
-                                                            .ok()
-                                                            .filter(|&v| (0.0..=1.0).contains(&v))
-                                                    };
-
-                                                    let cost_input_str =
-                                                        cost_input_input.read(cx).value();
-                                                    let cost_output_str =
-                                                        cost_output_input.read(cx).value();
-
-                                                    let cost_per_million_input_tokens =
-                                                        if cost_input_str.trim().is_empty() {
-                                                            None
-                                                        } else {
-                                                            cost_input_str
-                                                                .parse::<f64>()
-                                                                .ok()
-                                                                .filter(|&v| v >= 0.0)
-                                                        };
-
-                                                    let cost_per_million_output_tokens =
-                                                        if cost_output_str.trim().is_empty() {
-                                                            None
-                                                        } else {
-                                                            cost_output_str
-                                                                .parse::<f64>()
-                                                                .ok()
-                                                                .filter(|&v| v >= 0.0)
-                                                        };
-
-                                                    let all_providers: Vec<&str> = cx
-                                                        .global::<ProviderModel>()
-                                                        .configured_providers()
-                                                        .map(|p| p.provider_type.display_name())
-                                                        .collect();
-                                                    let provider_str = provider_index
+                                                    let provider = provider_select
+                                                        .read(cx)
+                                                        .selected_index(cx)
                                                         .and_then(|idx| {
-                                                            all_providers.get(idx.row).copied()
-                                                        })
-                                                        .unwrap_or("OpenRouter");
-                                                    let provider_type =
-                                                        string_to_provider_type(provider_str);
-
-                                                    let api_version_str =
-                                                        api_version_input.read(cx).value();
-                                                    let mut extra_params =
-                                                        std::collections::HashMap::new();
-                                                    if matches!(
-                                                        provider_type,
-                                                        ProviderType::AzureOpenAI
-                                                    ) && !api_version_str.trim().is_empty()
-                                                    {
-                                                        extra_params.insert(
-                                                            "api_version".to_string(),
-                                                            api_version_str.trim().to_string(),
-                                                        );
-                                                    }
-
-                                                    // Start from the stored config so everything
-                                                    // this form doesn't edit — capabilities,
-                                                    // source, favourite, default — survives.
-                                                    let config = ModelConfig {
-                                                        id: model_id_for_update.clone(),
-                                                        name: name.trim().to_string(),
-                                                        provider_type,
-                                                        model_identifier: model_identifier
-                                                            .trim()
+                                                            cx.global::<ProviderModel>()
+                                                                .configured_providers()
+                                                                .nth(idx.row)
+                                                                .map(|p| {
+                                                                    string_to_provider_type(
+                                                                        p.provider_type
+                                                                            .display_name(),
+                                                                    )
+                                                                })
+                                                        });
+                                                    let form = ModelForm {
+                                                        name: name_input
+                                                            .read(cx)
+                                                            .value()
                                                             .to_string(),
-                                                        temperature,
-                                                        preamble: preamble.to_string(),
-                                                        max_tokens,
-                                                        max_context_window,
-                                                        top_p,
-                                                        extra_params,
-                                                        cost_per_million_input_tokens,
-                                                        cost_per_million_output_tokens,
-                                                        ..stored_model.clone()
+                                                        model_identifier: model_id_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string(),
+                                                        temperature: temperature_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string(),
+                                                        preamble: preamble_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string(),
+                                                        max_tokens: max_tokens_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string(),
+                                                        max_context_window:
+                                                            max_context_window_input
+                                                                .read(cx)
+                                                                .value()
+                                                                .to_string(),
+                                                        top_p: top_p_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string(),
+                                                        cost_input: cost_input_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string(),
+                                                        cost_output: cost_output_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string(),
+                                                        api_version: api_version_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string(),
+                                                        provider,
+                                                    };
+                                                    let config = match form.apply(&stored_model) {
+                                                        Ok(config) => config,
+                                                        Err(message) => {
+                                                            window.push_notification(message, cx);
+                                                            return;
+                                                        }
                                                     };
 
                                                     // Update the model
