@@ -122,7 +122,7 @@ pub(crate) fn hive_http_client() -> reqwest::Client {
 pub(crate) fn hive_http_client_with(connect: Duration, read: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(connect)
-        //MUT .read_timeout(read)
+        .read_timeout(read)
         .build()
         .unwrap_or_else(|error| {
             tracing::warn!(
