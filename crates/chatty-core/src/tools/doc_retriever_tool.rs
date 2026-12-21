@@ -217,19 +217,19 @@ fn retrieve_docs(
         ));
     }
 
-    if skipped.count > 0 {
-        if let Some(first) = &skipped.first {
-            notes.push(format!(
-                "{} could not be read and {} skipped (first: {}).",
-                if skipped.count == 1 {
-                    "1 folder".to_string()
-                } else {
-                    format!("{} folders", skipped.count)
-                },
-                if skipped.count == 1 { "was" } else { "were" },
-                relative_path(workspace_root, first)
-            ));
-        }
+    if skipped.count > 0
+        && let Some(first) = &skipped.first
+    {
+        notes.push(format!(
+            "{} could not be read and {} skipped (first: {}).",
+            if skipped.count == 1 {
+                "1 folder".to_string()
+            } else {
+                format!("{} folders", skipped.count)
+            },
+            if skipped.count == 1 { "was" } else { "were" },
+            relative_path(workspace_root, first)
+        ));
     }
 
     let results = bm25_rank(&chunks, query, top_k, max_chunk_chars);
