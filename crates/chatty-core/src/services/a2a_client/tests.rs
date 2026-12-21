@@ -1154,11 +1154,13 @@ async fn text_split_over_network_pieces_arrives_unchanged() {
         let status = r#"data: {"jsonrpc":"2.0","id":1,"result":{"id":"t","status":{"state":"completed"},"final":true}}"#;
         let body = format!("{}{sep}{status}{sep}", artifact_event(&[ACCENTED]));
         let url = byte_sse_server(body.into_bytes()).await;
-        let items = collect_stream(&A2aClient::new(), &url).await;
+        // Silence is bounded, not the whole call: a byte at a time is slow.
+        let client = A2aClient::for_delegation_with_read_timeout(Duration::from_secs(10));
+        let items = collect_stream(&client, &url).await;
         assert_eq!(
             artifact_texts(&items),
             vec![ACCENTED.to_string()],
-            "{sep:?}"
+            "{sep:?} {items:?}"
         );
         assert_eq!(items.len(), 2, "both events survive: {items:?}");
     }
