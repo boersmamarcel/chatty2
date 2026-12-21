@@ -37,7 +37,7 @@ const MAX_TOOL_PAGES: usize = 100;
 enum ServeError {
     /// The server did not answer within the limit.
     TimedOut(std::time::Duration),
-    Failed(rmcp::service::ClientInitializeError),
+    Failed(Box<rmcp::service::ClientInitializeError>),
 }
 
 impl std::fmt::Display for ServeError {
@@ -70,7 +70,7 @@ where
 {
     match tokio::time::timeout(limit, ().serve(transport)).await {
         Ok(Ok(service)) => Ok(service),
-        Ok(Err(e)) => Err(ServeError::Failed(e)),
+        Ok(Err(e)) => Err(ServeError::Failed(Box::new(e))),
         Err(_) => Err(ServeError::TimedOut(limit)),
     }
 }
