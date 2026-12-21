@@ -2,6 +2,7 @@ mod edit;
 mod formula_eval;
 mod parsing;
 mod read;
+mod row_refs;
 mod write;
 
 pub use edit::{EditExcelTool, EditOperation};
