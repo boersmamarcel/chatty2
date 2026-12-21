@@ -692,7 +692,11 @@ async fn a_write_during(sync: SyncKind, write: Write, fail: bool) {
     let old;
     if matches!(sync, SyncKind::Import) {
         old = MemoryId("old".to_string());
-        store.inner().put(entry("old", "an old note")).await.unwrap();
+        store
+            .inner()
+            .put(entry("old", "an old note"))
+            .await
+            .unwrap();
     } else {
         old = store.remember(NewMemory::new("an old note")).await.unwrap();
         store.drain().await.unwrap();
@@ -704,11 +708,18 @@ async fn a_write_during(sync: SyncKind, write: Write, fail: bool) {
             api.arm(Call::Changes)
         }
         SyncKind::Drain => {
-            store.remember(NewMemory::new("queued first")).await.unwrap();
+            store
+                .remember(NewMemory::new("queued first"))
+                .await
+                .unwrap();
             api.arm(Call::Put)
         }
         SyncKind::Import => {
-            store.inner().put(entry("old2", "another old note")).await.unwrap();
+            store
+                .inner()
+                .put(entry("old2", "another old note"))
+                .await
+                .unwrap();
             api.arm(Call::Put)
         }
     };
@@ -776,10 +787,17 @@ async fn a_write_during(sync: SyncKind, write: Write, fail: bool) {
     assert!(store.state().await.queue.is_empty(), "{case}");
     assert!(SyncState::load(&path).unwrap().queue.is_empty(), "{case}");
     if let Some(id) = &new {
-        assert_eq!(api.fake.text(&id.0).as_deref(), Some("made during"), "{case}");
+        assert_eq!(
+            api.fake.text(&id.0).as_deref(),
+            Some("made during"),
+            "{case}"
+        );
     }
     assert_eq!(api.fake.text(&old_remote), None, "{case}");
-    assert!(store.export().await.unwrap().iter().all(|e| e.id != old), "{case}");
+    assert!(
+        store.export().await.unwrap().iter().all(|e| e.id != old),
+        "{case}"
+    );
 }
 
 #[tokio::test]
@@ -811,7 +829,10 @@ async fn an_entry_remembered_during_a_drain_is_sent_by_it_once() {
     let dir = tempfile::tempdir().unwrap();
     let api = Holdable::default();
     let store = held_store(&api, &SyncState::sidecar_path(dir.path()));
-    let first = store.remember(NewMemory::new("queued first")).await.unwrap();
+    let first = store
+        .remember(NewMemory::new("queued first"))
+        .await
+        .unwrap();
     let held = api.arm(Call::Put);
     let running = {
         let store = store.clone();
