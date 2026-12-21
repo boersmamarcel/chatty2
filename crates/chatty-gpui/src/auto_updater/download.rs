@@ -139,7 +139,7 @@ pub(super) async fn download_update(asset: ReleaseAsset, cx: &mut AsyncApp) {
 /// Download a file with progress tracking, reporting to the updater status.
 pub(super) async fn download_file(
     url: &str,
-    path: &PathBuf,
+    path: &std::path::Path,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let client = build_download_client(DOWNLOAD_CONNECT_TIMEOUT, DOWNLOAD_READ_TIMEOUT)?;
