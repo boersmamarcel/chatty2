@@ -102,7 +102,7 @@ impl AgentSession {
                 } => TriggeredMark {
                     source: source.clone(),
                     event_type: event_type.clone(),
-                    trust: *trust,
+                    trust: trust.as_str().to_string(),
                 }
                 .into_trace(),
                 _ => None,

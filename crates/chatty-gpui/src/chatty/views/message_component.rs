@@ -1185,7 +1185,7 @@ mod tests {
         let mark = chatty_core::models::message_types::TriggeredMark {
             source: "github".to_string(),
             event_type: "issue_comment.created".to_string(),
-            trust: chatty_core::session::Trust::VerifiedExternal,
+            trust: "verified_external".to_string(),
         };
         let fold = TriggeredFold::new(&mark, "the labelled text".to_string());
         assert_eq!(

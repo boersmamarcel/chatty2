@@ -1105,7 +1105,10 @@ pub const TRIGGERED_TRACE_KEY: &str = "triggered";
 pub struct TriggeredMark {
     pub source: String,
     pub event_type: String,
-    pub trust: crate::session::Trust,
+    /// The event's trust level, as the session layer serializes it
+    /// (`platform`, `verified_external`, `untrusted_output`). A plain string
+    /// so `models/` need not depend on `session/`.
+    pub trust: String,
 }
 
 impl TriggeredMark {

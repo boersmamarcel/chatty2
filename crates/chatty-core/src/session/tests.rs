@@ -2505,7 +2505,7 @@ async fn a_triggered_turn_marks_its_user_entry_in_the_trace() {
     let expected = TriggeredMark {
         source: "github".to_string(),
         event_type: "issue_comment.created".to_string(),
-        trust: Trust::VerifiedExternal,
+        trust: "verified_external".to_string(),
     };
     assert_eq!(triggered_of(entry), Some(expected.clone()));
     assert_eq!(
@@ -2561,4 +2561,22 @@ async fn a_human_turn_saves_no_trace_on_its_user_entry() {
         .unwrap();
     assert!(entry.system_trace.is_none());
     assert!(crate::models::message_types::triggered_of(&entry).is_none());
+}
+
+/// `Trust::as_str` is the name serde writes, so a `TriggeredMark` built from
+/// it stores the same JSON as when the mark held a `Trust` (AGE-3407).
+#[test]
+fn trust_as_str_matches_its_serialized_name() {
+    for trust in [
+        Trust::Platform,
+        Trust::VerifiedExternal,
+        Trust::UntrustedOutput,
+    ] {
+        assert_eq!(
+            serde_json::to_value(trust).unwrap(),
+            serde_json::Value::String(trust.as_str().to_string())
+        );
+        assert_eq!(Trust::parse(trust.as_str()), Some(trust));
+    }
+    assert_eq!(Trust::parse("bogus"), None);
 }

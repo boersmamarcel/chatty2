@@ -184,6 +184,28 @@ pub enum Trust {
     UntrustedOutput,
 }
 
+impl Trust {
+    /// The name this level serializes as (`"verified_external"`, ...).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Trust::Platform => "platform",
+            Trust::VerifiedExternal => "verified_external",
+            Trust::UntrustedOutput => "untrusted_output",
+        }
+    }
+
+    /// The level named `name`, as [`Trust::as_str`] writes it.
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Trust::Platform,
+            Trust::VerifiedExternal,
+            Trust::UntrustedOutput,
+        ]
+        .into_iter()
+        .find(|trust| trust.as_str() == name)
+    }
+}
+
 /// The outside event a [`TurnKind::Triggered`] turn carries.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TriggeredEvent {

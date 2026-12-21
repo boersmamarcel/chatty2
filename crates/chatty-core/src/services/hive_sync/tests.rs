@@ -741,8 +741,6 @@ async fn resume_continues_only_an_interrupted_turn() {
 #[test]
 fn a_synced_trace_keeps_its_triggered_mark() {
     use crate::models::message_types::{SystemTrace, TriggeredMark};
-    use crate::session::Trust;
-
     let mut marked = server_trace(2, "t-2", 50);
     marked["triggered"] = serde_json::json!({
         "source": "linear",
@@ -766,7 +764,7 @@ fn a_synced_trace_keeps_its_triggered_mark() {
         Some(TriggeredMark {
             source: "linear".to_string(),
             event_type: "issue.created".to_string(),
-            trust: Trust::VerifiedExternal,
+            trust: "verified_external".to_string(),
         })
     );
     for index in [0, 1] {

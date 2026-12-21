@@ -893,12 +893,10 @@ fn a_cloud_model_reads_as_a_name() {
 #[test]
 fn triggered_of_reads_the_mark_of_a_conversation_entry() {
     use crate::models::message_types::{TriggeredMark, triggered_of};
-    use crate::session::Trust;
-
     let mark = TriggeredMark {
         source: "github".to_string(),
         event_type: "push".to_string(),
-        trust: Trust::Platform,
+        trust: "platform".to_string(),
     };
     let trace = mark.clone().into_trace();
     let mut entries = vec![entry(Message::user("plain"), None)];
