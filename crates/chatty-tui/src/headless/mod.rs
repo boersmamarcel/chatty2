@@ -236,10 +236,6 @@ pub async fn run_headless(
     let mut last_reply = String::new();
     let mut text_overflow_attempts = 0usize;
     let mut finalization_attempts = 0usize;
-    let mut tool_results_since_finalization = 0usize;
-    let mut failed_tool_results_since_finalization = 0usize;
-    let mut tool_budget_stop_requested = false;
-    let mut failure_budget_stop_requested = false;
     let mut compact_file_finalization_sent = false;
     let mut last_compact_file_prompt: Option<String> = None;
     // `stop_stream()` only sets the cancel flag; `send_message()` right after
@@ -271,7 +267,7 @@ pub async fn run_headless(
     // and the run ends after it.
     let mut no_progress_final_pass_pending = false;
     let mut no_progress_final_pass_sent = false;
-    let tool_budget = answer_file_tool_budget(max_agent_turns);
+    let mut exploration = ExplorationBudget::new(answer_file_tool_budget(max_agent_turns));
     // Set when a command tool wrote the answer file: the model gets one more
     // turn to see that command's output before the run stops.
     let mut answer_file_grace_turn = false;
@@ -454,8 +450,7 @@ pub async fn run_headless(
                 {
                     compact_file_finalization_sent = true;
                     infer_missing_answer = true;
-                    tool_results_since_finalization = 0;
-                    failed_tool_results_since_finalization = 0;
+                    exploration.clear_counts();
                     let compact_prompt = build_compact_file_answer_prompt(&engine, &message);
                     last_compact_file_prompt = Some(compact_prompt.clone());
                     eprintln!(
@@ -476,7 +471,7 @@ pub async fn run_headless(
                     // cancellation went through (AGE-242 / D3).
                     pending_loop_pivot_prompt = Some(pivot);
                     engine.stop_stream();
-                    tool_results_since_finalization = 0;
+                    exploration.clear_tool_results();
                     continue;
                 } else if on_no_progress(
                     progress,
@@ -488,34 +483,13 @@ pub async fn run_headless(
                 ) {
                     continue;
                 }
-                tool_results_since_finalization += 1;
-                if tool_failed {
-                    failed_tool_results_since_finalization += 1;
-                }
-                if should_stop_for_answer_file_tool_budget(
-                    answer_file_required,
-                    tool_results_since_finalization,
-                    tool_budget,
-                    finalization_attempts,
-                    tool_budget_stop_requested,
-                    &engine,
-                ) {
-                    tool_budget_stop_requested = true;
-                    eprintln!(
-                        "Answer file was not created after many tool calls; stopping exploration for a compact finalization pass."
-                    );
-                    engine.stop_stream();
-                } else if should_stop_for_failed_tool_budget(
-                    answer_file_required,
-                    failed_tool_results_since_finalization,
-                    finalization_attempts,
-                    failure_budget_stop_requested,
-                    &engine,
-                ) {
-                    failure_budget_stop_requested = true;
-                    eprintln!(
-                        "Several tool calls failed without creating an answer file; stopping exploration for a compact finalization pass."
-                    );
+                exploration.record(tool_failed);
+                if let Some(stop) =
+                    exploration.take_stop(answer_file_required, finalization_attempts, || {
+                        answer_file_exists(&engine)
+                    })
+                {
+                    eprintln!("{}", stop.message());
                     engine.stop_stream();
                 }
             }
@@ -564,34 +538,13 @@ pub async fn run_headless(
                 ) {
                     continue;
                 }
-                tool_results_since_finalization += 1;
-                if !refused {
-                    failed_tool_results_since_finalization += 1;
-                }
-                if should_stop_for_answer_file_tool_budget(
-                    answer_file_required,
-                    tool_results_since_finalization,
-                    tool_budget,
-                    finalization_attempts,
-                    tool_budget_stop_requested,
-                    &engine,
-                ) {
-                    tool_budget_stop_requested = true;
-                    eprintln!(
-                        "Answer file was not created after many tool calls; stopping exploration for a compact finalization pass."
-                    );
-                    engine.stop_stream();
-                } else if should_stop_for_failed_tool_budget(
-                    answer_file_required,
-                    failed_tool_results_since_finalization,
-                    finalization_attempts,
-                    failure_budget_stop_requested,
-                    &engine,
-                ) {
-                    failure_budget_stop_requested = true;
-                    eprintln!(
-                        "Several tool calls failed without creating an answer file; stopping exploration for a compact finalization pass."
-                    );
+                exploration.record(!refused);
+                if let Some(stop) =
+                    exploration.take_stop(answer_file_required, finalization_attempts, || {
+                        answer_file_exists(&engine)
+                    })
+                {
+                    eprintln!("{}", stop.message());
                     engine.stop_stream();
                 }
             }
@@ -667,10 +620,7 @@ pub async fn run_headless(
                     continue;
                 }
                 if let Some((delay, error)) = recovery_pending_after_error.take() {
-                    tool_results_since_finalization = 0;
-                    failed_tool_results_since_finalization = 0;
-                    tool_budget_stop_requested = false;
-                    failure_budget_stop_requested = false;
+                    exploration.reset();
                     #[cfg(test)]
                     let delay = if engine.skip_recovery_delay {
                         std::time::Duration::ZERO
@@ -723,10 +673,7 @@ pub async fn run_headless(
                     // Inject a focused action prompt to redirect toward a tool call.
                     if text_overflow_attempts < MAX_TEXT_OVERFLOW_RECOVERY_ATTEMPTS {
                         text_overflow_attempts += 1;
-                        tool_results_since_finalization = 0;
-                        failed_tool_results_since_finalization = 0;
-                        tool_budget_stop_requested = false;
-                        failure_budget_stop_requested = false;
+                        exploration.reset();
                         eprintln!(
                             "Text overflow (no tool call after 4KB): injecting action prompt ({}/{}).",
                             text_overflow_attempts, MAX_TEXT_OVERFLOW_RECOVERY_ATTEMPTS
@@ -750,10 +697,7 @@ pub async fn run_headless(
                 if finalization_pending_after_cancel {
                     finalization_pending_after_cancel = false;
                     finalization_attempts += 1;
-                    tool_results_since_finalization = 0;
-                    failed_tool_results_since_finalization = 0;
-                    tool_budget_stop_requested = false;
-                    failure_budget_stop_requested = false;
+                    exploration.reset();
                     let delay_secs = 15u64 * finalization_attempts as u64;
                     eprintln!(
                         "Answer file was not created after stopping exploration; requesting finalization in {}s.",
@@ -789,10 +733,7 @@ pub async fn run_headless(
                     &engine,
                 ) {
                     finalization_attempts += 1;
-                    tool_results_since_finalization = 0;
-                    failed_tool_results_since_finalization = 0;
-                    tool_budget_stop_requested = false;
-                    failure_budget_stop_requested = false;
+                    exploration.reset();
                     eprintln!(
                         "Answer file was not created; requesting a compact finalization pass."
                     );
@@ -1170,11 +1111,13 @@ pub async fn run_pipe(
 
 mod announced_step;
 mod answer_file;
+mod exploration_budget;
 mod recovery;
 mod tool_format;
 
 use announced_step::{ANNOUNCED_STEP_NUDGE, MAX_ANNOUNCED_STEP_NUDGES, announces_untaken_step};
 use answer_file::*;
+use exploration_budget::ExplorationBudget;
 use recovery::*;
 use tool_format::*;
 
