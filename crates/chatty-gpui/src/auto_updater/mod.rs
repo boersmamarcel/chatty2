@@ -61,6 +61,7 @@ fn build_download_client(
         .user_agent(chatty_guard::http_client::USER_AGENT)
         .connect_timeout(connect_timeout)
         .read_timeout(read_timeout)
+        .timeout(read_timeout)
         .build()
 }
 
