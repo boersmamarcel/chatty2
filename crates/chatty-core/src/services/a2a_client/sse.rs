@@ -83,9 +83,9 @@ fn parse_sse_json(json: &Value) -> Option<A2aStreamEvent> {
             .unwrap_or("unknown")
             .to_string();
         let mut message = status
-            .pointer("/message/parts/0/text")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+            .get("message")
+            .map(artifact_text)
+            .filter(|text| !text.is_empty());
         let mut is_final = is_final;
         // The caller knows `failed` and `completed`. A task the agent
         // refused or that was canceled ended without an answer: report it
@@ -176,6 +176,10 @@ impl EventBuffer {
                 if let Some(sep) = sep {
                     let mut event: Vec<u8> = self.bytes.drain(..i + sep).collect();
                     event.truncate(i);
+                    // The `\r` of a `\r\n` that ended the event's last line.
+                    if event.last() == Some(&b'\r') {
+                        event.pop();
+                    }
                     self.scanned = 0;
                     return Some(event);
                 }

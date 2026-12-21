@@ -151,8 +151,10 @@ pub(super) fn task_outcome(value: &Value) -> Result<String> {
 
     if matches!(state, "failed" | "canceled" | "rejected") {
         let reason = value
-            .pointer("/result/status/message/parts/0/text")
-            .and_then(|v| v.as_str())
+            .pointer("/result/status/message")
+            .map(super::sse::artifact_text);
+        let reason = reason
+            .as_deref()
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .unwrap_or("the agent gave no reason");
