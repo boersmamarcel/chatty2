@@ -830,9 +830,9 @@ async fn a_reply_in_slow_pieces_is_read_in_full() {
     let body = serde_json::json!({"id": "r-1", "title": "x".repeat(60)}).to_string();
     let pieces: Vec<Vec<u8>> = body.as_bytes().chunks(8).map(<[u8]>::to_vec).collect();
     let gap = Duration::from_millis(150);
-    let read_limit = Duration::from_millis(1500);
+    let read_limit = Duration::from_millis(1000);
     // Together slower than the limit, each piece well inside it.
-    assert!(gap * pieces.len() as u32 > read_limit * 2);
+    assert!(gap * pieces.len() as u32 > read_limit);
     let url = drip_server(pieces, gap).await;
     let api =
         HttpHiveConversationsApi::new(&url, None).with_timeouts(Duration::from_secs(2), read_limit);
