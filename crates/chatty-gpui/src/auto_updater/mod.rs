@@ -693,9 +693,9 @@ mod network;
 mod platform;
 mod signature;
 
-use download::download_update;
 #[cfg(test)]
 use download::download_to_file;
+use download::download_update;
 use network::fetch_latest_release;
 #[cfg(test)]
 use network::find_matching_asset;
