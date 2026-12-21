@@ -43,7 +43,7 @@ pub(crate) async fn read_json_capped<T: serde::de::DeserializeOwned>(
         .map_err(|error| match error {
             CappedReadError::Overflow => CappedReadError::Overflow,
             CappedReadError::Stream(error) => {
-                CappedReadError::Stream(anyhow::anyhow!("reading the reply failed: {error:?}"))
+                CappedReadError::Stream(anyhow::anyhow!("reading the reply failed: {error}"))
             }
         })?;
     serde_json::from_slice(&body.bytes)
@@ -122,7 +122,7 @@ pub(crate) fn hive_http_client() -> reqwest::Client {
 pub(crate) fn hive_http_client_with(connect: Duration, read: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(connect)
-        .read_timeout(read)
+        //MUT .read_timeout(read)
         .build()
         .unwrap_or_else(|error| {
             tracing::warn!(
