@@ -2,6 +2,7 @@
 //! scripted for tests.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use hive_client::HiveSession;
 use hive_client::net::{CappedReadError, Overflow, read_capped};
@@ -101,6 +102,38 @@ pub trait HiveConversationsApi: Send + Sync {
     fn resume(&self, remote_id: &str) -> BoxFuture<'static, Result<(), ApiError>>;
 }
 
+/// The longest a connection to Hive may take to open.
+pub(crate) const HIVE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The longest Hive may stay silent: from the request being sent to the first
+/// piece of the answer, and from each piece to the next. It does not limit
+/// the whole download, so a large, slow answer is read in full.
+pub(crate) const HIVE_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The HTTP client for Hive's API: a server that accepts a request and never
+/// answers ends in an error (which the callers read as "not reachable")
+/// instead of holding the sync forever.
+pub(crate) fn hive_http_client() -> reqwest::Client {
+    hive_http_client_with(HIVE_CONNECT_TIMEOUT, HIVE_READ_TIMEOUT)
+}
+
+/// [`hive_http_client`] with the two limits given, so a test can use short ones.
+/// Falls back to a client without limits if building fails.
+pub(crate) fn hive_http_client_with(connect: Duration, read: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(connect)
+        .read_timeout(read)
+        .build()
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                target: crate::session::hosted::LOG_TARGET,
+                error = %error,
+                "Could not build the Hive HTTP client with time limits; using one without"
+            );
+            reqwest::Client::new()
+        })
+}
+
 /// The API over HTTP, authenticated as the Hive sign-in through
 /// [`send_to_server`] (which refuses an insecure URL and retries once after a
 /// 401 with a refreshed token).
@@ -116,11 +149,18 @@ pub struct HttpHiveConversationsApi {
 impl HttpHiveConversationsApi {
     pub fn new(server_url: &str, auth: Option<Arc<HiveSession>>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: hive_http_client(),
             server_url: server_url.trim_end_matches('/').to_string(),
             auth,
             max_body: MAX_CONVERSATION_BYTES,
         }
+    }
+
+    /// The same API with short time limits, so a test need not wait a minute.
+    #[cfg(test)]
+    pub(crate) fn with_timeouts(mut self, connect: Duration, read: Duration) -> Self {
+        self.http = hive_http_client_with(connect, read);
+        self
     }
 
     /// The same API with a smaller reply limit, so a test need not send

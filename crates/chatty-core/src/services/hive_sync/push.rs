@@ -131,10 +131,17 @@ pub struct HttpHiveHistoryApi {
 impl HttpHiveHistoryApi {
     pub fn new(server_url: &str, auth: Option<Arc<HiveSession>>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: super::api::hive_http_client(),
             server_url: server_url.trim_end_matches('/').to_string(),
             auth,
         }
+    }
+
+    /// The same API with short time limits, for a test.
+    #[cfg(test)]
+    fn with_timeouts(mut self, connect: std::time::Duration, read: std::time::Duration) -> Self {
+        self.http = super::api::hive_http_client_with(connect, read);
+        self
     }
 }
 
@@ -1131,5 +1138,50 @@ mod tests {
             .unwrap();
         assert!(theirs.is_none());
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    /// A server that accepts every request and answers none, and a client
+    /// with a short time limit (AGE-3464).
+    async fn silent_api() -> (MockServer, HttpHiveHistoryApi) {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(30)))
+            .mount(&server)
+            .await;
+        let api = HttpHiveHistoryApi::new(&server.uri(), Some(signed_in(&server))).with_timeouts(
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_millis(300),
+        );
+        (server, api)
+    }
+
+    #[tokio::test]
+    async fn a_push_the_server_never_answers_is_offline_and_stays_queued() {
+        let (_server, api) = silent_api().await;
+        let mut queue = PushQueue::default();
+        queue.enqueue("local-1");
+        let local_id = queue.take().unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            api.put_history("r-1", 3, &body("t")),
+        )
+        .await
+        .expect("the push ended at the time limit");
+        assert!(matches!(result, Err(PushError::Offline(_))), "{result:?}");
+        assert_eq!(queue.settle(&local_id, result), PushEvent::Offline);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.take().as_deref(), Some("local-1"));
+    }
+
+    #[tokio::test]
+    async fn a_create_the_server_never_answers_is_offline() {
+        let (_server, api) = silent_api().await;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            api.create("client-1", &body("t")),
+        )
+        .await
+        .expect("the create ended at the time limit");
+        assert!(matches!(result, Err(PushError::Offline(_))), "{result:?}");
     }
 }

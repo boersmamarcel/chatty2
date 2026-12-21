@@ -28,8 +28,10 @@ pub mod wire;
 
 use std::time::Duration;
 
+#[cfg(test)]
+pub(crate) use api::hive_http_client_with;
 pub use api::{ApiError, HiveConversationsApi, HttpHiveConversationsApi, MAX_CONVERSATION_BYTES};
-pub(crate) use api::{limit_text, read_json_capped};
+pub(crate) use api::{hive_http_client, limit_text, read_json_capped};
 pub use engine::{PageOutcome, RemoteRow, SyncAction, SyncEngine, apply_to_rows};
 #[cfg(any(test, feature = "test-support"))]
 pub use fake::FakeHiveConversations;

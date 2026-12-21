@@ -203,11 +203,22 @@ impl HandoffServer {
     /// `None` sends the requests bare, which a server with auth on refuses.
     pub fn new(url: &str, auth: Option<Arc<HiveSession>>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: crate::services::hive_sync::hive_http_client(),
             url: url.trim_end_matches('/').to_string(),
             auth,
             max_body: MAX_CONVERSATION_BYTES,
         }
+    }
+
+    /// The same server with short time limits, for a test.
+    #[cfg(test)]
+    pub(crate) fn with_timeouts(
+        mut self,
+        connect: std::time::Duration,
+        read: std::time::Duration,
+    ) -> Self {
+        self.http = crate::services::hive_sync::hive_http_client_with(connect, read);
+        self
     }
 
     /// The same server with a smaller reply limit, so a test need not send
