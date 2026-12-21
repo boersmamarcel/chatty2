@@ -76,6 +76,14 @@ pub(crate) mod swarm_kit;
 #[cfg(test)]
 mod swarm_kit_messaging;
 #[cfg(test)]
+mod swarm_kit_nesting;
+#[cfg(test)]
+mod swarm_kit_permits;
+#[cfg(test)]
+mod swarm_kit_root;
+#[cfg(test)]
+mod swarm_kit_security;
+#[cfg(test)]
 mod swarm_trace;
 #[cfg(test)]
 mod team_preset;
