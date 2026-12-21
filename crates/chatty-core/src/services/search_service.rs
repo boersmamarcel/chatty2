@@ -322,7 +322,7 @@ impl CodeSearchService {
                 &["rs"],
                 // fn, struct, enum, trait, type alias, impl, mod, const, static, macro_rules!
                 &format!(
-                    r"(?:^|\s)(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|type|impl|mod|const|static|macro_rules!)\s+{escaped}(?:\s|<|\(|\{{|!)"
+                    r"(?:^|\s)(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|type|impl|mod|const|static|macro_rules!)\s+{escaped}(?:\s|<|\(|\{{|!|:|;|=|$)"
                 ),
             ),
             (
@@ -330,7 +330,7 @@ impl CodeSearchService {
                 &["js", "ts", "jsx", "tsx", "mjs", "cjs"],
                 // function, class, const/let/var assignment, type alias, interface, enum
                 &format!(
-                    r"(?:^|\s)(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var|type|interface|enum)\s+{escaped}(?:\s|=|\(|<|\{{)"
+                    r"(?:^|\s)(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var|type|interface|enum)\s+{escaped}(?:\s|=|\(|<|\{{|:|;|$)"
                 ),
             ),
             (
@@ -342,76 +342,104 @@ impl CodeSearchService {
         ];
 
         const MAX_DEFINITIONS: usize = 100;
-        let mut definitions = Vec::new();
 
-        'outer: for (lang, extensions, pattern_str) in language_specs {
+        let mut compiled: Vec<(String, Vec<String>, Regex)> = Vec::new();
+        for (lang, extensions, pattern_str) in language_specs {
             let pattern = Regex::new(pattern_str)
                 .map_err(|e| anyhow!("Failed to compile definition regex for {}: {}", lang, e))?;
-
-            let files = self.collect_files_by_extensions(extensions).await;
-
-            for file_path in files {
-                let abs_path = self.workspace_root.join(&file_path);
-                let content = match tokio::fs::read_to_string(&abs_path).await {
-                    Ok(c) => c,
-                    Err(_) => continue, // skip unreadable files silently
-                };
-
-                for (line_idx, line_content) in content.lines().enumerate() {
-                    if pattern.is_match(line_content) {
-                        definitions.push(DefinitionMatch {
-                            path: file_path.clone(),
-                            line_number: (line_idx + 1) as u64,
-                            line: line_content.trim().to_string(),
-                            language: lang.to_string(),
-                        });
-                        if definitions.len() >= MAX_DEFINITIONS {
-                            break 'outer;
-                        }
-                    }
-                }
-            }
+            compiled.push((
+                lang.to_string(),
+                extensions.iter().map(|e| e.to_string()).collect(),
+                pattern,
+            ));
         }
+
+        let root = self.workspace_root.clone();
+        let definitions = tokio::task::spawn_blocking(move || {
+            find_definitions_blocking(&root, &compiled, MAX_DEFINITIONS)
+        })
+        .await
+        .map_err(|e| anyhow!("Definition search task failed: {}", e))?;
 
         let count = definitions.len();
         Ok(DefinitionResult { definitions, count })
     }
+}
 
-    /// Collect all files within the workspace that match any of the given extensions.
-    async fn collect_files_by_extensions(&self, extensions: &[&str]) -> Vec<String> {
-        let mut all_files = Vec::new();
+/// Files larger than this are generated or minified and are not searched.
+const MAX_DEFINITION_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
-        for ext in extensions {
-            let pattern = format!("{}/**/*.{}", self.workspace_root.display(), ext);
+/// Walk the workspace once, honouring ignore files, and match each language's
+/// pattern on its files. Blocking. Results are ordered by language (as given),
+/// then by path.
+fn find_definitions_blocking(
+    root: &Path,
+    languages: &[(String, Vec<String>, Regex)],
+    max: usize,
+) -> Vec<DefinitionMatch> {
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(true)
+        .require_git(false)
+        .follow_links(false)
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !matches!(
+                    entry.file_name().to_string_lossy().as_ref(),
+                    "node_modules" | "target"
+                ) // a plain file named "target" is skipped too; fine for source search
+        })
+        .build();
 
-            let files: Vec<String> = glob::glob(&pattern)
-                .map(|paths| {
-                    paths
-                        .filter_map(|entry| {
-                            entry.ok().and_then(|path| {
-                                if let Ok(canonical) = path.canonicalize() {
-                                    if canonical.starts_with(&self.workspace_root) {
-                                        canonical
-                                            .strip_prefix(&self.workspace_root)
-                                            .ok()
-                                            .map(|p| p.to_string_lossy().to_string())
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            all_files.extend(files);
+    let mut per_lang: Vec<Vec<String>> = vec![Vec::new(); languages.len()];
+    for entry in walker.filter_map(|e| e.ok()) {
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
         }
-
-        all_files
+        let path = entry.path();
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        let Some(idx) = languages
+            .iter()
+            .position(|(_, exts, _)| exts.iter().any(|e| e == ext))
+        else {
+            continue;
+        };
+        if entry
+            .metadata()
+            .map(|m| m.len() > MAX_DEFINITION_FILE_BYTES)
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        if let Ok(rel) = path.strip_prefix(root) {
+            per_lang[idx].push(rel.to_string_lossy().to_string());
+        }
     }
+
+    let mut definitions = Vec::new();
+    for ((lang, _, pattern), mut files) in languages.iter().zip(per_lang) {
+        files.sort();
+        for file_path in files {
+            let Ok(content) = std::fs::read_to_string(root.join(&file_path)) else {
+                continue; // unreadable or not UTF-8
+            };
+            for (line_idx, line_content) in content.lines().enumerate() {
+                if pattern.is_match(line_content) {
+                    definitions.push(DefinitionMatch {
+                        path: file_path.clone(),
+                        line_number: (line_idx + 1) as u64,
+                        line: line_content.trim().to_string(),
+                        language: lang.clone(),
+                    });
+                    if definitions.len() >= max {
+                        return definitions;
+                    }
+                }
+            }
+        }
+    }
+    definitions
 }
 
 #[cfg(test)]
@@ -499,6 +527,64 @@ class MyClass:
         let result = service.find_definition("MyClass").await.unwrap();
         assert_eq!(result.count, 1);
         assert_eq!(result.definitions[0].language, "python");
+    }
+
+    #[tokio::test]
+    async fn test_find_definition_line_forms() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("rs", "X", "const X: u32 = 3;"),
+            ("rs", "X", "pub(crate) static X: u32 = 3;"),
+            ("rs", "X", "struct X;"),
+            ("rs", "X", "struct X"),
+            ("rs", "X", "struct X<T> {"),
+            ("rs", "x", "mod x;"),
+            ("rs", "X", "type X = u32;"),
+            ("rs", "x", "macro_rules! x {"),
+            ("ts", "x", "const x: number = 5"),
+            ("ts", "X", "export class X"),
+            ("py", "x", "async def x(a):"),
+        ];
+        for (ext, symbol, line) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            fs::write(tmp.path().join(format!("f.{ext}")), format!("{line}\n")).unwrap();
+            let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+            let result = service.find_definition(symbol).await.unwrap();
+            assert_eq!(result.count, 1, "not found: {line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_find_definition_longer_name_and_call_not_matched() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("a.rs"),
+            "fn foo_bar() {}\nconst foo_baz: u32 = 1;\nfn main() {\n    foo(1);\n}\n",
+        )
+        .unwrap();
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let result = service.find_definition("foo").await.unwrap();
+        assert_eq!(result.count, 0);
+    }
+
+    #[tokio::test]
+    async fn test_find_definition_skips_ignored_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let def = "pub fn needle() {}\n";
+        for dir in [
+            "src",
+            "node_modules/pkg",
+            "target/debug",
+            "build_out",
+            ".hidden",
+        ] {
+            fs::create_dir_all(tmp.path().join(dir)).unwrap();
+            fs::write(tmp.path().join(dir).join("a.rs"), def).unwrap();
+        }
+        fs::write(tmp.path().join(".gitignore"), "build_out/\n").unwrap();
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let result = service.find_definition("needle").await.unwrap();
+        assert_eq!(result.count, 1, "{:?}", result.definitions);
+        assert!(result.definitions[0].path.starts_with("src"));
     }
 
     #[tokio::test]
