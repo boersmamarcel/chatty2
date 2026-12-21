@@ -25,6 +25,45 @@ mod installer;
 #[cfg(not(target_os = "macos"))]
 use installer::install_release;
 
+/// Connect limit for the release list and checksum files.
+const API_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Whole-request limit for the release list and checksum files. A server that
+/// accepts and never answers must not leave the status at `Checking` for good.
+const API_TIMEOUT: Duration = Duration::from_secs(60);
+/// Connect limit for the update download.
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Limit on silence between two pieces of the download. It restarts after each
+/// piece, so a slow download goes on and a silent one stops. There is
+/// deliberately no whole-request `timeout`: an update is 200+ MB.
+const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Client for the release list and checksum files: custom UA, optional GitHub
+/// auth header, bounded in total time.
+fn build_api_client(
+    headers: reqwest::header::HeaderMap,
+    connect_timeout: Duration,
+    timeout: Duration,
+) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent("chatty-auto-updater/1.0")
+        .default_headers(headers)
+        .connect_timeout(connect_timeout)
+        .timeout(timeout)
+        .build()
+}
+
+/// Client for the update download: no GitHub header, no whole-request timeout.
+fn build_download_client(
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(chatty_guard::http_client::USER_AGENT)
+        .connect_timeout(connect_timeout)
+        .read_timeout(read_timeout)
+        .build()
+}
+
 /// Polling interval for checking updates (1 hour)
 const POLL_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -135,12 +174,7 @@ impl AutoUpdater {
             }
         }
 
-        // Auto-updater needs custom UA + optional GitHub auth headers, so it
-        // builds its own client rather than using the centralised factory.
-        let client = reqwest::Client::builder()
-            .user_agent("chatty-auto-updater/1.0")
-            .default_headers(headers)
-            .build()
+        let client = build_api_client(headers, API_CONNECT_TIMEOUT, API_TIMEOUT)
             .expect("Failed to create HTTP client");
 
         Self {

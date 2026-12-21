@@ -324,3 +324,102 @@ fn should_poll_retries_after_error_but_not_while_busy() {
     )));
     assert!(!should_poll(&AutoUpdateStatus::Installing));
 }
+
+// --- Download and request time limits (AGE-3475) ---
+
+mod timeouts {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Instant;
+
+    const READ_TIMEOUT: Duration = Duration::from_millis(400);
+
+    /// Serve one connection on a local port with `handler`; returns the URL.
+    fn serve(handler: impl FnOnce(TcpStream) + Send + 'static) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                handler(stream);
+            }
+        });
+        format!("http://{addr}/file")
+    }
+
+    fn head(stream: &mut TcpStream, len: usize) {
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n");
+        let _ = stream.flush();
+    }
+
+    fn client() -> reqwest::Client {
+        build_download_client(Duration::from_secs(5), READ_TIMEOUT).unwrap()
+    }
+
+    #[tokio::test]
+    async fn slow_download_in_small_pieces_completes() {
+        // 10 pieces, 100 ms apart: about 1 s in all, 2.5x the read timeout,
+        // each piece well inside it.
+        let url = serve(|mut s| {
+            head(&mut s, 10 * 100);
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = s.write_all(&[7u8; 100]);
+                let _ = s.flush();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        let mut last = 0.0f32;
+        download_to_file(&client(), &url, &path, |p| last = p)
+            .await
+            .expect("slow but steady download must finish");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1000);
+        assert_eq!(last, 1.0);
+    }
+
+    #[tokio::test]
+    async fn silent_server_stops_download() {
+        let url = serve(|mut s| {
+            head(&mut s, 1000);
+            let _ = s.write_all(&[1u8; 500]);
+            let _ = s.flush();
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let res = download_to_file(&client(), &url, &dir.path().join("f.bin"), |_| {}).await;
+        assert!(res.is_err(), "a stalled download must fail");
+        assert!(start.elapsed() < Duration::from_secs(3), "failed too late");
+    }
+
+    #[tokio::test]
+    async fn short_body_is_an_error() {
+        let url = serve(|mut s| {
+            head(&mut s, 1000);
+            let _ = s.write_all(&[1u8; 500]);
+            let _ = s.flush();
+            // dropped: connection closes after 500 bytes
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let res = download_to_file(&client(), &url, &dir.path().join("f.bin"), |_| {}).await;
+        assert!(res.is_err(), "500 of 1000 bytes must not be success");
+    }
+
+    #[tokio::test]
+    async fn api_client_gives_up_on_a_server_that_never_answers() {
+        let url = serve(|_s| std::thread::sleep(Duration::from_secs(5)));
+        let client = build_api_client(
+            reqwest::header::HeaderMap::new(),
+            Duration::from_secs(5),
+            READ_TIMEOUT,
+        )
+        .unwrap();
+        let start = Instant::now();
+        let res = client.get(&url).send().await;
+        assert!(res.is_err(), "an unanswered request must fail");
+        assert!(start.elapsed() < Duration::from_secs(3), "failed too late");
+    }
+}
