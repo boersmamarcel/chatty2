@@ -306,6 +306,48 @@ struct AzureRowView {
     note: Option<(Hsla, String)>,
 }
 
+/// The Azure "Connect" button: saves the connection and adds the deployment.
+fn azure_connect_button(
+    inputs: &AzureInputs,
+    test_state: &Rc<RefCell<Vec<(ProviderType, TestState)>>>,
+    uses_entra_id: bool,
+) -> Button {
+    let azure_key = inputs.key.clone();
+    let azure_endpoint = inputs.endpoint.clone();
+    let azure_deployment = inputs.deployment.clone();
+    let test_state = test_state.clone();
+    Button::new("azure-connect")
+        .label("Connect")
+        .small()
+        .primary()
+        .on_click(move |_, _, cx| {
+            let key = azure_key.read(cx).value().to_string();
+            let endpoint = azure_endpoint.read(cx).value().to_string();
+            let deployment = azure_deployment.read(cx).value().to_string();
+            let plan = plan_azure_connect(
+                &key,
+                &endpoint,
+                &deployment,
+                uses_entra_id,
+                cx.global::<ModelsModel>().models(),
+            );
+            let state = match plan {
+                AzureConnectPlan::Missing(msg) => TestState::Failed(msg),
+                AzureConnectPlan::ConnectOnly(note) => {
+                    providers_controller::update_or_create_azure(cx, key, endpoint);
+                    TestState::Ok(note)
+                }
+                AzureConnectPlan::ConnectAndAdd { model, note } => {
+                    providers_controller::update_or_create_azure(cx, key, endpoint);
+                    models_controller::create_model(model, cx);
+                    TestState::Ok(note)
+                }
+            };
+            set_test_state(&test_state, ProviderType::AzureOpenAI, state);
+            cx.refresh_windows();
+        })
+}
+
 fn render_azure_row(
     inputs: &AzureInputs,
     expanded: &Rc<RefCell<Option<ProviderType>>>,
@@ -440,53 +482,7 @@ fn render_azure_row(
                                     )
                                     .child(Input::new(&inputs.deployment).small()),
                             )
-                            .child({
-                                let azure_key = inputs.key.clone();
-                                let azure_endpoint = inputs.endpoint.clone();
-                                let azure_deployment = inputs.deployment.clone();
-                                let test_state = test_state.clone();
-                                Button::new("azure-connect")
-                                    .label("Connect")
-                                    .small()
-                                    .primary()
-                                    .on_click(move |_, _, cx| {
-                                        let key = azure_key.read(cx).value().to_string();
-                                        let endpoint = azure_endpoint.read(cx).value().to_string();
-                                        let deployment =
-                                            azure_deployment.read(cx).value().to_string();
-                                        let plan = plan_azure_connect(
-                                            &key,
-                                            &endpoint,
-                                            &deployment,
-                                            uses_entra_id,
-                                            cx.global::<ModelsModel>().models(),
-                                        );
-                                        let state = match plan {
-                                            AzureConnectPlan::Missing(msg) => {
-                                                TestState::Failed(msg)
-                                            }
-                                            AzureConnectPlan::ConnectOnly(note) => {
-                                                providers_controller::update_or_create_azure(
-                                                    cx, key, endpoint,
-                                                );
-                                                TestState::Ok(note)
-                                            }
-                                            AzureConnectPlan::ConnectAndAdd { model, note } => {
-                                                providers_controller::update_or_create_azure(
-                                                    cx, key, endpoint,
-                                                );
-                                                models_controller::create_model(model, cx);
-                                                TestState::Ok(note)
-                                            }
-                                        };
-                                        set_test_state(
-                                            &test_state,
-                                            ProviderType::AzureOpenAI,
-                                            state,
-                                        );
-                                        cx.refresh_windows();
-                                    })
-                            }),
+                            .child(azure_connect_button(inputs, test_state, uses_entra_id)),
                     )
                     .when_some(note, |this, (color, msg)| this.child(note_line(color, msg)))
                     .child(h_flex().child(guide_link(
