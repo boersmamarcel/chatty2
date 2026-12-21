@@ -824,6 +824,8 @@ async fn writes_return_at_once_while_an_import_hangs() {
     }
 }
 
+/// The drain read the entries before "remembered late" existed: its put is
+/// read again, not dropped, and sent by the same drain.
 #[tokio::test]
 async fn an_entry_remembered_during_a_drain_is_sent_by_it_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -855,24 +857,6 @@ async fn an_entry_remembered_during_a_drain_is_sent_by_it_once() {
     assert!(store.state().await.queue.is_empty());
     store.drain().await.unwrap();
     assert_eq!(api.fake.puts().len(), 2);
-}
-
-#[tokio::test]
-async fn a_put_queued_after_the_drain_read_the_entries_is_not_dropped() {
-    // A drain reads the entries once; a put queued for an entry it did not
-    // read is read again rather than dropped as "not there".
-    let fake = FakeHiveMemory::new();
-    let local = InMemoryStore::new();
-    let mut state = SyncState::in_memory();
-    local.put(entry("a", "alpha")).await.unwrap();
-    state.queue_put("a");
-    state.queue_put("late");
-    // Stale on "a", so the drain pulls, and "late" appears meanwhile.
-    fake.save("a", "edited elsewhere");
-    local.put(entry("late", "arrived late")).await.unwrap();
-    let report = drain(&fake, &local, &mut state).await.unwrap();
-    assert_eq!((report.sent, report.dropped), (2, 0));
-    assert_eq!(fake.text("late").as_deref(), Some("arrived late"));
 }
 
 #[tokio::test]
