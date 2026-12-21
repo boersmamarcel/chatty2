@@ -127,7 +127,7 @@ pub use word_count_tool::WordCountTool;
 
 Tool registration is spread over three files in `crates/chatty-core/src/factories/agent_factory/`; the compiler walks you through each.
 
-1. **[`tool_collector.rs`](https://github.com/boersmamarcel/chatty2/blob/main/crates/chatty-core/src/factories/agent_factory/tool_collector.rs)** — add a field to `NativeTools`, a `.tool(t)` call in `apply_to_builder`. rig registers typed tools with repeated `.tool(T)` calls, which is why the struct exists:
+1. **[`tool_collector.rs`](https://github.com/boersmamarcel/chatty2/blob/main/crates/chatty-core/src/factories/agent_factory/tool_collector.rs)** — add a field to `NativeTools` and a `.tool(t)` call in `apply_to_builder`. rig registers typed tools with repeated `.tool(T)` calls, which is why the struct exists:
 
    ```rust
    pub word_count_tool: Option<WordCountTool>,
