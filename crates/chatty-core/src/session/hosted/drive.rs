@@ -48,15 +48,20 @@ pub(super) async fn drive_turn<F: FnMut(SessionEvent)>(
     url: &str,
     remote_id: &str,
     body: serde_json::Value,
+    accept_wait: std::time::Duration,
     cancel_flag: &Arc<AtomicBool>,
     emit: &mut F,
     frame_sink: &FrameSink,
 ) -> std::result::Result<(), StreamError> {
-    let response = send_to_server(auth, url, || {
-        http.post(url).timeout(CONNECT_TIMEOUT).json(&body)
-    })
+    // The wait bounds the request only: `RequestBuilder::timeout` would run
+    // until the body is done and cut off a long answer.
+    let sent = tokio::time::timeout(
+        accept_wait,
+        send_to_server(auth, url, || http.post(url).json(&body)),
+    )
     .await
-    .map_err(|error| {
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("the server did not answer in time")));
+    let response = sent.map_err(|error| {
         tracing::warn!(target: LOG_TARGET, remote_id, error = format!("{error:#}"), "Could not send a hosted turn");
         StreamError::new(StreamErrorKind::Transport, format!("{error:#}"))
     })?;
@@ -97,6 +102,7 @@ pub(super) async fn drive_turn<F: FnMut(SessionEvent)>(
 
     let mut frames = SseFrames::default();
     let mut body = response.bytes_stream();
+    let mut turn_ended = false;
     while let Some(chunk) = body.next().await {
         if cancel_flag.load(Ordering::Relaxed) {
             // The cancel POST has already gone out; stop draining rather than
@@ -115,7 +121,10 @@ pub(super) async fn drive_turn<F: FnMut(SessionEvent)>(
         })?;
         for (name, data) in parsed {
             match decode_frame(&name, &data) {
-                Ok(HostedFrame::Session(event)) => emit(event),
+                Ok(HostedFrame::Session(event)) => {
+                    turn_ended |= matches!(event, SessionEvent::TurnEnded);
+                    emit(event)
+                }
                 // A frame the server could not serialize is reported: a hole
                 // the client cannot see is worse than an error it can.
                 Ok(HostedFrame::StreamError(error)) | Err(error) => emit(SessionEvent::Error(
@@ -127,6 +136,14 @@ pub(super) async fn drive_turn<F: FnMut(SessionEvent)>(
                 Ok(frame) => frame_sink(frame),
             }
         }
+    }
+    // A stream that closed cleanly before the server ended the turn is half
+    // an answer, not a finished one. A cancelled turn stops on purpose.
+    if !turn_ended && !cancel_flag.load(Ordering::Relaxed) {
+        return Err(StreamError::new(
+            StreamErrorKind::Transport,
+            LOST_CONNECTION,
+        ));
     }
     Ok(())
 }
@@ -329,11 +346,7 @@ pub(super) async fn drive_attach<F: FnMut(SessionEvent)>(
         }
         tracing::info!(target: LOG_TARGET, remote_id, attempt = failures, delivered, "A cloud turn's stream closed before the turn ended; reconnecting");
         if failures > timing.retries {
-            return lost(
-                emit,
-                "Lost the connection to the cloud run. Reopen the conversation to pick it up again."
-                    .to_string(),
-            );
+            return lost(emit, LOST_CONNECTION.to_string());
         }
         tokio::time::sleep(timing.backoff * 2u32.pow(failures.saturating_sub(1))).await;
     }
