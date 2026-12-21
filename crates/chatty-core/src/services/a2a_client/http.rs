@@ -149,42 +149,22 @@ pub(super) fn task_outcome(value: &Value) -> Result<String> {
         .and_then(|v| v.as_str())
         .unwrap_or_default();
 
-    if matches!(state, "failed" | "canceled" | "rejected") {
+    if matches!(state, "failed" | "canceled") {
         let reason = value
-            .pointer("/result/status/message")
-            .map(super::sse::artifact_text);
-        let reason = reason
-            .as_deref()
+            .pointer("/result/status/message/parts/0/text")
+            .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .unwrap_or("the agent gave no reason");
         bail!("the agent's task {state}: {reason}");
     }
 
-    let artifacts = artifacts_text(value);
-    if !artifacts.is_empty() {
-        return Ok(artifacts);
-    }
     Ok(value
-        .pointer("/result/output")
+        .pointer("/result/artifacts/0/parts/0/text")
+        .or_else(|| value.pointer("/result/artifacts/0/parts/0"))
         .and_then(|v| v.as_str())
+        .or_else(|| value.pointer("/result/output").and_then(|v| v.as_str()))
         .or_else(|| value.pointer("/result").and_then(|v| v.as_str()))
         .unwrap_or("")
         .to_string())
-}
-
-/// The text of every artifact of a task reply, a newline between two.
-pub(super) fn artifacts_text(value: &Value) -> String {
-    value
-        .pointer("/result/artifacts")
-        .and_then(|v| v.as_array())
-        .map(|artifacts| {
-            artifacts
-                .iter()
-                .map(super::sse::artifact_text)
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
 }

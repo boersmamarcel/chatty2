@@ -295,7 +295,11 @@ impl A2aClient {
                 return Ok(Box::pin(stream));
             }
 
-            let text = super::http::artifacts_text(&value);
+            let text = value
+                .pointer("/result/artifacts/0/parts/0/text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
 
             let stream = futures::stream::iter(vec![
                 Ok(A2aStreamEvent::StatusUpdate {
@@ -322,7 +326,7 @@ impl A2aClient {
         let event_stream = async_stream::stream! {
             use futures::StreamExt;
 
-            let mut buffer = super::sse::EventBuffer::default();
+            let mut buffer = String::new();
             let mut stream = byte_stream;
             let mut total = 0usize;
 
@@ -353,15 +357,16 @@ impl A2aClient {
                     ));
                     return;
                 }
-                buffer.push(&bytes);
+                buffer.push_str(&String::from_utf8_lossy(&bytes).replace("\r\n", "\n"));
 
-                // SSE events are separated by a blank line.
-                while let Some(raw) = buffer.next_event() {
-                    if raw.len() > limits.max_event_bytes {
+                // SSE events are separated by double newlines.
+                while let Some(pos) = buffer.find("\n\n") {
+                    if pos > limits.max_event_bytes {
                         yield Err(event_over_cap(&url, limits.max_event_bytes));
                         return;
                     }
-                    let event_block = super::sse::event_text(&raw);
+                    let event_block = buffer[..pos].to_string();
+                    buffer = buffer[pos + 2..].to_string();
 
                     if let Some(msg) = parse_sse_error(&event_block) {
                         yield Err(anyhow::anyhow!("A2A agent returned an error: {msg}"));
@@ -377,18 +382,17 @@ impl A2aClient {
                 }
 
                 // An unfinished event already over the cap will not shrink.
-                if buffer.pending() > limits.max_event_bytes {
+                if buffer.len() > limits.max_event_bytes {
                     yield Err(event_over_cap(&url, limits.max_event_bytes));
                     return;
                 }
             }
 
             // Process any remaining data in the buffer.
-            let rest = super::sse::event_text(&buffer.into_rest());
-            if !rest.trim().is_empty() {
-                if let Some(msg) = parse_sse_error(&rest) {
+            if !buffer.trim().is_empty() {
+                if let Some(msg) = parse_sse_error(&buffer) {
                     yield Err(anyhow::anyhow!("A2A agent returned an error: {msg}"));
-                } else if let Some(evt) = parse_sse_event(&rest) {
+                } else if let Some(evt) = parse_sse_event(&buffer) {
                     yield Ok(evt);
                 }
             }
