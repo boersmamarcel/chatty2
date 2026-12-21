@@ -734,3 +734,43 @@ async fn resume_continues_only_an_interrupted_turn() {
     );
     assert!(matches!(api.resume("nope").await, Err(ApiError::NotFound)));
 }
+
+/// A server trace with a `triggered` mark keeps it in the stored trace; one
+/// without it, or with one that does not read as a mark, gets none
+/// (AGE-3407).
+#[test]
+fn a_synced_trace_keeps_its_triggered_mark() {
+    use crate::models::message_types::{SystemTrace, TriggeredMark};
+    use crate::session::Trust;
+
+    let mut marked = server_trace(2, "t-2", 50);
+    marked["triggered"] = serde_json::json!({
+        "source": "linear",
+        "event_type": "issue.created",
+        "trust": "verified_external",
+    });
+    let mut broken = server_trace(0, "t-0", 20);
+    broken["triggered"] = serde_json::json!("not a mark");
+    let detail = server_detail(Some(serde_json::json!([
+        broken,
+        server_trace(1, "t-1", 30),
+        marked
+    ])));
+    let data = detail.to_conversation_data("local-1");
+    let traces = crate::models::Conversation::deserialize_traces(&data.system_traces).unwrap();
+
+    let stored = traces[2].clone().expect("the marked trace is stored");
+    serde_json::from_value::<SystemTrace>(stored.clone()).expect("still a SystemTrace");
+    assert_eq!(
+        TriggeredMark::from_trace(&stored),
+        Some(TriggeredMark {
+            source: "linear".to_string(),
+            event_type: "issue.created".to_string(),
+            trust: Trust::VerifiedExternal,
+        })
+    );
+    for index in [0, 1] {
+        let trace = traces[index].clone().expect("stored");
+        assert!(trace.get("triggered").is_none(), "no mark at {index}");
+    }
+}

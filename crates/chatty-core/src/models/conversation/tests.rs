@@ -886,3 +886,28 @@ fn a_cloud_model_reads_as_a_name() {
         assert_eq!(super::readable_model_name(identifier), name, "{identifier}");
     }
 }
+
+/// A mark written by `TriggeredMark::into_trace` is an empty `SystemTrace`
+/// plus the mark, and `triggered_of` reads it back; an entry with no trace
+/// has none (AGE-3407).
+#[test]
+fn triggered_of_reads_the_mark_of_a_conversation_entry() {
+    use crate::models::message_types::{TriggeredMark, triggered_of};
+    use crate::session::Trust;
+
+    let mark = TriggeredMark {
+        source: "github".to_string(),
+        event_type: "push".to_string(),
+        trust: Trust::Platform,
+    };
+    let trace = mark.clone().into_trace();
+    let mut entries = vec![entry(Message::user("plain"), None)];
+    let with_trace = entry(Message::user("started"), trace.clone());
+    entries.push(with_trace);
+    assert_eq!(triggered_of(&entries[0]), None);
+    assert_eq!(triggered_of(&entries[1]), Some(mark));
+    let trace = trace.unwrap();
+    assert!(trace["items"].as_array().unwrap().is_empty());
+    assert!(trace.get("total_duration").is_some());
+    assert!(trace.get("active_tool_index").is_some());
+}

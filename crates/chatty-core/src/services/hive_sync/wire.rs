@@ -32,6 +32,7 @@ use crate::models::message_types::{
     ApprovalBlock, ApprovalState, SystemTrace, ToolCallBlock, ToolCallState, ToolSource, TraceItem,
     friendly_tool_name,
 };
+use crate::models::message_types::{TRIGGERED_TRACE_KEY, TriggeredMark};
 use crate::models::token_usage::{ConversationTokenUsage, TokenUsage};
 use crate::repositories::ConversationData;
 use crate::services::swarm_trace::AGENTS_TRACE_KEY;
@@ -155,6 +156,11 @@ pub struct MessageTrace {
     /// When the turn started and ended.
     #[serde(default)]
     pub times: Option<TurnTimes>,
+    /// The automation mark of a triggered turn's user entry, as stored under
+    /// [`TRIGGERED_TRACE_KEY`] (AGE-3407). Kept only when it reads as a
+    /// [`TriggeredMark`]; anything else, or nothing, means no mark.
+    #[serde(default)]
+    pub triggered: Option<serde_json::Value>,
 }
 
 /// When a turn started and ended, in Unix milliseconds.
@@ -314,6 +320,15 @@ impl ConversationDetail {
                     AGENTS_TRACE_KEY.to_string(),
                     serde_json::Value::Array(trace.agents.clone()),
                 );
+            }
+            if let Some(mark) = trace
+                .triggered
+                .clone()
+                .and_then(|mark| serde_json::from_value::<TriggeredMark>(mark).ok())
+                .and_then(|mark| serde_json::to_value(mark).ok())
+                && let Some(object) = value.as_object_mut()
+            {
+                object.insert(TRIGGERED_TRACE_KEY.to_string(), mark);
             }
             traces[index] = Some(value);
             timestamps[index] = trace

@@ -108,11 +108,23 @@ impl Conversation {
         message: Message,
         attachments: Vec<PathBuf>,
     ) {
+        self.add_user_message_with_trace(message, attachments, None);
+    }
+
+    /// [`add_user_message_with_attachments`](Self::add_user_message_with_attachments)
+    /// with the entry's `system_trace` set: a triggered turn's user entry
+    /// carries its automation mark there (AGE-3407).
+    pub fn add_user_message_with_trace(
+        &mut self,
+        message: Message,
+        attachments: Vec<PathBuf>,
+        system_trace: Option<serde_json::Value>,
+    ) {
         let now = SystemTime::now();
         let timestamp = unix_seconds(now);
         self.entries.push(MessageEntry {
             message,
-            system_trace: None,
+            system_trace,
             attachment_paths: attachments,
             timestamp: Some(timestamp),
             feedback: None,

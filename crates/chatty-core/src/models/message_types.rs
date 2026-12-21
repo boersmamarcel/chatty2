@@ -1093,3 +1093,40 @@ mod tests {
         assert_eq!(block.state, ClarificationState::Answered);
     }
 }
+
+/// The key under which a user entry's `system_trace` marks the turn as
+/// started by an automation (AGE-3407): `{"source", "event_type", "trust"}`.
+/// The event's data is never stored there.
+pub const TRIGGERED_TRACE_KEY: &str = "triggered";
+
+/// What a [`TRIGGERED_TRACE_KEY`] mark says about the event that started a
+/// turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggeredMark {
+    pub source: String,
+    pub event_type: String,
+    pub trust: crate::session::Trust,
+}
+
+impl TriggeredMark {
+    /// The mark in `trace`, when it holds a well-formed one.
+    pub fn from_trace(trace: &serde_json::Value) -> Option<Self> {
+        serde_json::from_value(trace.get(TRIGGERED_TRACE_KEY)?.clone()).ok()
+    }
+
+    /// A valid [`SystemTrace`] (empty, so every reader of a trace still
+    /// parses it) carrying this mark under [`TRIGGERED_TRACE_KEY`].
+    pub fn into_trace(self) -> Option<serde_json::Value> {
+        let mut trace = serde_json::to_value(SystemTrace::default()).ok()?;
+        let mark = serde_json::to_value(self).ok()?;
+        trace
+            .as_object_mut()?
+            .insert(TRIGGERED_TRACE_KEY.to_string(), mark);
+        Some(trace)
+    }
+}
+
+/// The automation mark of `entry`, if a triggered turn added it.
+pub fn triggered_of(entry: &crate::models::conversation::MessageEntry) -> Option<TriggeredMark> {
+    TriggeredMark::from_trace(entry.system_trace.as_ref()?)
+}

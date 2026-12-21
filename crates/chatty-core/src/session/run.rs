@@ -1,4 +1,5 @@
 use super::*;
+use crate::models::message_types::TriggeredMark;
 
 impl AgentSession {
     /// The tool-turn cap of a turn that brings no budget of its own: the
@@ -90,9 +91,26 @@ impl AgentSession {
         let mut llm_contents = contents.clone();
         llm_contents.extend(llm_only_contents);
         if kind != TurnKind::Regenerate {
-            conversation.add_user_message_with_attachments(
+            // A triggered turn's entry is marked in its trace, so a history
+            // can show it as started by an automation (AGE-3407); every
+            // other kind saves no trace, as before.
+            let trace = match &kind {
+                TurnKind::Triggered {
+                    source,
+                    event_type,
+                    trust,
+                } => TriggeredMark {
+                    source: source.clone(),
+                    event_type: event_type.clone(),
+                    trust: *trust,
+                }
+                .into_trace(),
+                _ => None,
+            };
+            conversation.add_user_message_with_trace(
                 Message::User { content: contents },
                 attachments,
+                trace,
             );
         }
 

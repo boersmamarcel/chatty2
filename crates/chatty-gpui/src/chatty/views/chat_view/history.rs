@@ -16,7 +16,7 @@
 
 use gpui::*;
 
-use super::super::message_component::{DisplayMessage, MessageRole};
+use super::super::message_component::{DisplayMessage, MessageRole, TriggeredFold};
 use super::super::message_types::{SystemTrace, UserMessage};
 use super::super::transcript::inline_chat_attachments;
 use super::ChatView;
@@ -42,6 +42,7 @@ impl ChatView {
 
         // Clear collapsed tool calls state from previous conversation
         self.collapsed_tool_calls.clear();
+        self.triggered_folds.clear();
         self.diff_expanded.clear();
         self.collapsed_turns.clear();
         self.activity_expanded.clear();
@@ -89,6 +90,12 @@ impl ChatView {
                         // Protocol nudges stay in the LLM history but are not
                         // rendered as user bubbles (plan UI covers todo protocol).
                         continue;
+                    }
+                    // A turn an automation started shows as a note with its
+                    // labelled text folded, never as a user bubble (AGE-3407).
+                    if let Some(mark) = chatty_core::models::message_types::triggered_of(entry) {
+                        self.triggered_folds
+                            .insert(idx, TriggeredFold::new(&mark, user_msg.text.clone()));
                     }
                     if !user_msg.text.is_empty() || !attachments.is_empty() {
                         self.messages.push(DisplayMessage {
