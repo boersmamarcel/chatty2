@@ -449,6 +449,11 @@ impl FileSystemService {
     }
 
     /// Delete a file.
+    ///
+    /// Acts on the entry itself, not on what it points to: deleting a
+    /// symlink to a file removes the link and leaves the file alone. `validate`
+    /// runs first, so a link that points outside the workspace, or to nothing,
+    /// is still refused. A folder, or a link to a folder, is not a file.
     pub async fn delete_file(&self, path: &str) -> Result<()> {
         let canonical = self.validator.validate(path).await?;
 
@@ -456,22 +461,38 @@ impl FileSystemService {
             return Err(anyhow!("'{}' is not a file or does not exist", path));
         }
 
-        debug!(path = %canonical.display(), "Deleting file");
+        // The entry's own path: resolved parent folder plus the file name.
+        let entry = self.validator.validate_new_path(path).await?;
+        let meta = tokio::fs::symlink_metadata(&entry)
+            .await
+            .map_err(|e| anyhow!("Failed to delete file '{}': {}", path, e))?;
+        if !(meta.is_file() || meta.file_type().is_symlink()) {
+            return Err(anyhow!("'{}' is not a file or does not exist", path));
+        }
 
-        tokio::fs::remove_file(&canonical)
+        debug!(path = %entry.display(), "Deleting file");
+
+        tokio::fs::remove_file(&entry)
             .await
             .map_err(|e| anyhow!("Failed to delete file '{}': {}", path, e))?;
 
-        info!(path = %canonical.display(), "File deleted successfully");
+        info!(path = %entry.display(), "File deleted successfully");
         Ok(())
     }
 
     /// Move/rename a file or directory.
+    ///
+    /// The source is moved as the entry itself: a symlink is renamed, the
+    /// file behind it stays. `validate` runs first, so a link that points
+    /// outside the workspace, or to nothing, is refused. A destination that is
+    /// taken, a broken symlink included, is refused.
     pub async fn move_file(&self, source: &str, destination: &str) -> Result<()> {
-        let src_canonical = self.validator.validate(source).await?;
+        // Checked for containment only; the rename uses the entry's own path.
+        self.validator.validate(source).await?;
+        let src_entry = self.validator.validate_new_path(source).await?;
         let dst_resolved = self.validator.validate_new_path(destination).await?;
 
-        if dst_resolved.exists() {
+        if super::no_follow_write::entry_exists(&dst_resolved) {
             return Err(anyhow!(
                 "Destination '{}' already exists. Delete it first or choose a different name.",
                 destination
@@ -479,17 +500,17 @@ impl FileSystemService {
         }
 
         debug!(
-            from = %src_canonical.display(),
+            from = %src_entry.display(),
             to = %dst_resolved.display(),
             "Moving file"
         );
 
-        tokio::fs::rename(&src_canonical, &dst_resolved)
+        tokio::fs::rename(&src_entry, &dst_resolved)
             .await
             .map_err(|e| anyhow!("Failed to move '{}' to '{}': {}", source, destination, e))?;
 
         info!(
-            from = %src_canonical.display(),
+            from = %src_entry.display(),
             to = %dst_resolved.display(),
             "File moved successfully"
         );
@@ -499,12 +520,21 @@ impl FileSystemService {
     /// Apply a unified diff to a file.
     /// The `old_content` is matched against the current file content.
     /// `new_content` replaces the matching section.
+    ///
+    /// An empty `old_content` is refused before the file is read: it would
+    /// match everywhere and put the new text at the start of the file.
     pub async fn apply_diff(
         &self,
         path: &str,
         old_content: &str,
         new_content: &str,
     ) -> Result<DiffResult> {
+        if old_content.is_empty() {
+            return Err(anyhow!(
+                "old_content is empty. Give the exact text to replace, \
+                 or use write_file to create a new file."
+            ));
+        }
         let canonical = self.validator.validate(path).await?;
 
         let current = tokio::fs::read_to_string(&canonical)
@@ -1099,5 +1129,123 @@ mod tests {
             .apply_diff("file.txt", "nonexistent content", "replacement")
             .await;
         assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_delete_symlink_removes_link_not_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("reports")).unwrap();
+        fs::write(tmp.path().join("reports/a.md"), "data").unwrap();
+        std::os::unix::fs::symlink("reports/a.md", tmp.path().join("latest.md")).unwrap();
+        let service = FileSystemService::new(tmp.path().to_str().unwrap())
+            .await
+            .unwrap();
+        service.delete_file("latest.md").await.unwrap();
+        assert!(tmp.path().join("latest.md").symlink_metadata().is_err());
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("reports/a.md")).unwrap(),
+            "data"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_delete_and_move_regular_file_via_linked_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("real", tmp.path().join("alias")).unwrap();
+        fs::write(tmp.path().join("real/x.txt"), "x").unwrap();
+        fs::write(tmp.path().join("real/y.txt"), "y").unwrap();
+        let service = FileSystemService::new(tmp.path().to_str().unwrap())
+            .await
+            .unwrap();
+        service.delete_file("alias/x.txt").await.unwrap();
+        assert!(!tmp.path().join("real/x.txt").exists());
+        service
+            .move_file("alias/y.txt", "alias/z.txt")
+            .await
+            .unwrap();
+        assert!(!tmp.path().join("real/y.txt").exists());
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("real/z.txt")).unwrap(),
+            "y"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_move_symlink_moves_link_not_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.md"), "data").unwrap();
+        std::os::unix::fs::symlink("a.md", tmp.path().join("latest.md")).unwrap();
+        let service = FileSystemService::new(tmp.path().to_str().unwrap())
+            .await
+            .unwrap();
+        service.move_file("latest.md", "current.md").await.unwrap();
+        assert!(tmp.path().join("latest.md").symlink_metadata().is_err());
+        assert!(
+            tmp.path()
+                .join("current.md")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(tmp.path().join("a.md")).unwrap(), "data");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_delete_and_move_refuse_link_pointing_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim.txt");
+        fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, tmp.path().join("out.txt")).unwrap();
+        let service = FileSystemService::new(tmp.path().to_str().unwrap())
+            .await
+            .unwrap();
+        assert!(service.delete_file("out.txt").await.is_err());
+        assert!(service.move_file("out.txt", "moved.txt").await.is_err());
+        assert!(tmp.path().join("out.txt").symlink_metadata().is_ok());
+        assert!(!tmp.path().join("moved.txt").exists());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_move_onto_broken_link_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("src.txt"), "s").unwrap();
+        std::os::unix::fs::symlink("missing.txt", tmp.path().join("broken.txt")).unwrap();
+        let service = FileSystemService::new(tmp.path().to_str().unwrap())
+            .await
+            .unwrap();
+        assert!(service.move_file("src.txt", "broken.txt").await.is_err());
+        assert!(tmp.path().join("src.txt").exists());
+        assert!(
+            tmp.path()
+                .join("broken.txt")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_apply_diff_empty_old_content_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("file.txt"), "actual content").unwrap();
+        let service = FileSystemService::new(tmp.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let err = service.apply_diff("file.txt", "", "new").await.unwrap_err();
+        assert!(err.to_string().contains("write_file"), "{err}");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("file.txt")).unwrap(),
+            "actual content"
+        );
     }
 }
