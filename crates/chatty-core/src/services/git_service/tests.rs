@@ -725,3 +725,142 @@ async fn test_validate_branch_name_invalid() {
     assert!(GitService::validate_branch_name("feat/.hidden").is_err());
     assert!(GitService::validate_branch_name(".branch").is_err());
 }
+
+// ── AGE-3518: deleted files, conflicts, odd names, detached HEAD ─────
+
+async fn commit_file(tmp: &tempfile::TempDir, git: &GitService, name: &str) {
+    let path = tmp.path().join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "x\n").unwrap();
+    git.add(&[name.to_string()]).await.unwrap();
+    git.commit(&format!("add {name}")).await.unwrap();
+}
+
+#[tokio::test]
+async fn add_stages_a_deleted_file() {
+    let (tmp, git) = create_test_repo().await;
+    commit_file(&tmp, &git, "gone.txt").await;
+    commit_file(&tmp, &git, "keep.txt").await;
+    fs::remove_file(tmp.path().join("gone.txt")).unwrap();
+    git.add(&["gone.txt".to_string()]).await.unwrap();
+    git.commit("remove gone").await.unwrap();
+    let files = git.run_git(&["ls-files"]).await.unwrap();
+    assert_eq!(files.trim(), "keep.txt");
+}
+
+#[tokio::test]
+async fn add_stages_a_deleted_file_in_a_deleted_folder() {
+    let (tmp, git) = create_test_repo().await;
+    commit_file(&tmp, &git, "d/e/gone.txt").await;
+    fs::remove_dir_all(tmp.path().join("d")).unwrap();
+    git.add(&["d/e/gone.txt".to_string()]).await.unwrap();
+    git.commit("remove folder").await.unwrap();
+    assert!(git.run_git(&["ls-files"]).await.unwrap().trim().is_empty());
+}
+
+#[tokio::test]
+async fn add_still_rejects_unknown_and_outside_paths() {
+    let (tmp, git) = create_test_repo().await;
+    let outer = tempfile::tempdir().unwrap();
+    let work = outer.path().join("work");
+    fs::create_dir(&work).unwrap();
+    let inner = GitService::new(work.to_str().unwrap()).await;
+    drop(inner);
+
+    assert!(git.add(&["never.txt".to_string()]).await.is_err());
+    assert!(git.add(&["../outside.txt".to_string()]).await.is_err());
+
+    // Tracked in the repo, deleted, and reached through `..`.
+    commit_file(&tmp, &git, "sub/f.txt").await;
+    fs::remove_file(tmp.path().join("sub/f.txt")).unwrap();
+    assert!(git.add(&["sub/../sub/f.txt".to_string()]).await.is_err());
+    assert!(git.add(&["../outside.txt".to_string()]).await.is_err());
+}
+
+#[tokio::test]
+async fn add_rejects_a_deleted_name_outside_the_workspace() {
+    // A workspace in a subfolder of a larger repository: a deleted file of
+    // the repository outside the workspace is not ours to stage.
+    let (tmp, outer) = create_test_repo().await;
+    commit_file(&tmp, &outer, "outside.txt").await;
+    fs::create_dir(tmp.path().join("ws")).unwrap();
+    let ws = GitService::new(tmp.path().join("ws").to_str().unwrap())
+        .await
+        .unwrap();
+    fs::remove_file(tmp.path().join("outside.txt")).unwrap();
+    assert!(ws.add(&["../outside.txt".to_string()]).await.is_err());
+}
+
+#[tokio::test]
+async fn add_takes_names_literally() {
+    let (tmp, git) = create_test_repo().await;
+    commit_file(&tmp, &git, "a.txt").await;
+    fs::write(tmp.path().join("*"), "star").unwrap();
+    git.add(&["*".to_string()]).await.unwrap();
+    let staged = git
+        .run_git(&["diff", "--cached", "--name-only"])
+        .await
+        .unwrap();
+    assert_eq!(staged.trim(), "*");
+}
+
+#[tokio::test]
+async fn status_lists_conflicts_as_modified_only() {
+    let (tmp, git, default) = repo_with_worker_branch().await;
+    git.run_git(&["switch", "sub-agent/w1"]).await.unwrap();
+    fs::write(tmp.path().join("base.txt"), "worker\n").unwrap();
+    git.add(&["base.txt".to_string()]).await.unwrap();
+    git.commit("worker").await.unwrap();
+    git.switch_branch(&default).await.unwrap();
+    fs::write(tmp.path().join("base.txt"), "leader\n").unwrap();
+    git.add(&["base.txt".to_string()]).await.unwrap();
+    git.commit("leader").await.unwrap();
+    let _ = git.merge("sub-agent/w1", true, None).await;
+
+    let st = git.status().await.unwrap();
+    assert!(st.modified.contains(&"UU base.txt".to_string()), "{st:?}");
+    assert!(!st.staged.iter().any(|s| s.contains("base.txt")), "{st:?}");
+}
+
+#[test]
+fn parse_porcelain_z_handles_conflicts_types_and_renames() {
+    let raw = "UU a\0AA b\0DU c\0T  d\0 T e\0R  new.txt\0old.txt\0?? f g\0";
+    let (staged, modified, untracked) = parse_porcelain_z(raw);
+    assert_eq!(modified, ["UU a", "AA b", "DU c", "T e"]);
+    assert_eq!(staged, ["T d", "R old.txt -> new.txt"]);
+    assert_eq!(untracked, ["f g"]);
+}
+
+#[tokio::test]
+async fn status_and_add_use_plain_names() {
+    let (tmp, git) = create_test_repo().await;
+    fs::write(tmp.path().join("café.txt"), "1").unwrap();
+    fs::write(tmp.path().join("a \"b\".txt"), "2").unwrap();
+    let st = git.status().await.unwrap();
+    assert!(st.untracked.contains(&"café.txt".to_string()), "{st:?}");
+    assert!(st.untracked.contains(&"a \"b\".txt".to_string()), "{st:?}");
+    git.add(&["café.txt".to_string(), "a \"b\".txt".to_string()])
+        .await
+        .unwrap();
+    let st = git.status().await.unwrap();
+    assert!(st.untracked.is_empty());
+    assert_eq!(st.staged.len(), 2);
+}
+
+#[tokio::test]
+async fn status_shows_a_staged_rename() {
+    let (tmp, git) = create_test_repo().await;
+    commit_file(&tmp, &git, "old.txt").await;
+    git.run_git(&["mv", "old.txt", "new.txt"]).await.unwrap();
+    let st = git.status().await.unwrap();
+    assert_eq!(st.staged, ["R old.txt -> new.txt"], "{st:?}");
+}
+
+#[tokio::test]
+async fn status_branch_on_detached_head() {
+    let (tmp, git) = create_test_repo().await;
+    commit_file(&tmp, &git, "a.txt").await;
+    assert_ne!(git.status().await.unwrap().branch, "HEAD (detached)");
+    git.run_git(&["checkout", "--detach"]).await.unwrap();
+    assert_eq!(git.status().await.unwrap().branch, "HEAD (detached)");
+}
