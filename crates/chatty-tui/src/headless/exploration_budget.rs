@@ -69,6 +69,8 @@ impl ExplorationBudget {
     pub(super) fn clear_counts(&mut self) {
         self.tool_results = 0;
         self.failed_tool_results = 0;
+        self.tool_stop_requested = false;
+        self.failure_stop_requested = false;
     }
 
     /// Only the counter of all tool results.
