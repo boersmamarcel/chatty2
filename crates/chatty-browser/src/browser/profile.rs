@@ -89,6 +89,93 @@ impl NavigationPolicy {
             NavigationPolicy::Allowlist { origins } => check_allowlist(url, origins),
         }
     }
+
+    /// [`Self::check`] for async code (AGE-3472): a check that has to look a
+    /// host name up runs on `runtime`'s blocking pool, under
+    /// [`LOOKUP_TIMEOUT`], so a slow DNS server freezes neither the desktop's
+    /// window thread nor a runtime worker.
+    ///
+    /// `runtime` is the session's handle, not the ambient one: the desktop
+    /// awaits this from a gpui task, outside any tokio runtime. A name that
+    /// cannot be looked up in time, or a lookup task that fails, is refused.
+    pub async fn check_async(
+        &self,
+        url: &str,
+        runtime: &tokio::runtime::Handle,
+    ) -> Result<(), BrowserError> {
+        self.check_async_with(url, runtime, LOOKUP_TIMEOUT, Self::check)
+            .await
+    }
+
+    /// [`Self::check_async`] with the time limit and the blocking check as
+    /// parameters, so tests can stand in a slow resolver.
+    async fn check_async_with(
+        &self,
+        url: &str,
+        runtime: &tokio::runtime::Handle,
+        limit: std::time::Duration,
+        blocking_check: fn(&NavigationPolicy, &str) -> Result<(), BrowserError>,
+    ) -> Result<(), BrowserError> {
+        if !self.needs_lookup(url) {
+            return self.check(url);
+        }
+        let policy = self.clone();
+        let owned = url.to_string();
+        run_lookup(url, runtime, limit, move || blocking_check(&policy, &owned)).await
+    }
+
+    /// Whether [`Self::check`] may block on DNS for `url`: only the open-web
+    /// policy, for an http(s) URL whose host is a name other than loopback.
+    fn needs_lookup(&self, url: &str) -> bool {
+        if !matches!(self, NavigationPolicy::Open { .. }) {
+            return false;
+        }
+        let Ok(parsed) = reqwest::Url::parse(url) else {
+            return false;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return false;
+        }
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        let is_ip = hive_client::net::strip_ip_brackets(host)
+            .parse::<std::net::IpAddr>()
+            .is_ok();
+        !is_ip && !is_loopback_host(host)
+    }
+}
+
+/// How long a host-name lookup for a navigation check may take (AGE-3472).
+pub(super) const LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Run `lookup` on `runtime`'s blocking pool and wait at most `limit` for it.
+///
+/// The time limit lives inside a task on `runtime`, so it works when the
+/// caller is not inside a tokio runtime at all. Running out of time, a failed
+/// or panicked task: each refuses `url`, never lets it through.
+async fn run_lookup<F>(
+    url: &str,
+    runtime: &tokio::runtime::Handle,
+    limit: std::time::Duration,
+    lookup: F,
+) -> Result<(), BrowserError>
+where
+    F: FnOnce() -> Result<(), BrowserError> + Send + 'static,
+{
+    let handle = runtime.clone();
+    let task = runtime
+        .spawn(async move { tokio::time::timeout(limit, handle.spawn_blocking(lookup)).await });
+    match task.await {
+        Ok(Ok(Ok(result))) => result,
+        Ok(Err(_elapsed)) => Err(BrowserError::NavigationRefused(format!(
+            "the host name of {url} could not be looked up in time ({}s)",
+            limit.as_secs_f32()
+        ))),
+        Ok(Ok(Err(e))) | Err(e) => Err(BrowserError::NavigationRefused(format!(
+            "the address check for {url} failed: {e}"
+        ))),
+    }
 }
 
 /// Hostnames that count as loopback for Lane A.
@@ -516,6 +603,199 @@ mod tests {
                 policy.check(url.as_str()).is_ok(),
                 "{rel} should be allowed"
             );
+        }
+    }
+
+    // ── The async form (AGE-3472) ────────────────────────────────────────
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// A resolver that takes 300 ms to answer, then allows the URL.
+    fn slow_check(_: &NavigationPolicy, _: &str) -> Result<(), BrowserError> {
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(())
+    }
+
+    fn open_web() -> NavigationPolicy {
+        NavigationPolicy::open(Some(PathBuf::from("/ws")), false)
+    }
+
+    #[test]
+    fn a_slow_lookup_does_not_stall_other_tasks_on_a_single_thread() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = rt.handle().clone();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        rt.block_on(async {
+            let lookup = async {
+                let result = open_web()
+                    .check_async_with(
+                        "https://example.com/",
+                        &handle,
+                        Duration::from_secs(5),
+                        slow_check,
+                    )
+                    .await;
+                done.store(true, Ordering::SeqCst);
+                result
+            };
+            let ticker = async {
+                while !done.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+            };
+            let (result, ()) = tokio::join!(lookup, ticker);
+            assert!(result.is_ok(), "{result:?}");
+        });
+        let ticks = ticks.load(Ordering::SeqCst);
+        assert!(
+            ticks >= 5,
+            "the other task ran only {ticks} times while the lookup blocked"
+        );
+    }
+
+    #[test]
+    fn a_lookup_that_takes_too_long_is_refused() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = rt.handle().clone();
+        let result = rt.block_on(open_web().check_async_with(
+            "https://slow.example/",
+            &handle,
+            Duration::from_millis(50),
+            slow_check,
+        ));
+        match result {
+            Err(BrowserError::NavigationRefused(msg)) => {
+                assert!(msg.contains("in time"), "{msg}");
+            }
+            other => panic!("a timed-out lookup must be refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_panicking_lookup_is_refused() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = rt.handle().clone();
+        let result = rt.block_on(open_web().check_async_with(
+            "https://example.com/",
+            &handle,
+            Duration::from_secs(5),
+            |_, _| panic!("resolver blew up"),
+        ));
+        assert!(matches!(result, Err(BrowserError::NavigationRefused(_))));
+    }
+
+    #[test]
+    fn the_async_check_works_from_outside_a_runtime() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = rt.handle().clone();
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        // Through the lookup path, with its timer, outside any runtime.
+        let slow = futures::executor::block_on(open_web().check_async_with(
+            "https://example.com/",
+            &handle,
+            Duration::from_millis(50),
+            slow_check,
+        ));
+        assert!(matches!(slow, Err(BrowserError::NavigationRefused(_))));
+        // And the public entry point, for a URL that is looked up.
+        let policy = NavigationPolicy::open(Some(PathBuf::from("/ws")), false);
+        let result = futures::executor::block_on(policy.check_async(
+            "http://metadata.google.internal/computeMetadata/v1/",
+            &handle,
+        ));
+        assert!(matches!(result, Err(BrowserError::NavigationRefused(_))));
+    }
+
+    #[test]
+    fn only_a_host_name_on_the_open_web_needs_a_lookup() {
+        let open = NavigationPolicy::open(Some(PathBuf::from("/ws")), false);
+        assert!(open.needs_lookup("https://example.com/"));
+        for url in [
+            "http://localhost:3000/",
+            "http://app.localhost/",
+            "http://127.0.0.1/",
+            "http://[::1]:8080/",
+            "http://93.184.216.34/",
+            "http://[2606:4700::1111]/",
+            "file:///ws/index.html",
+            "about:blank",
+            "not a url",
+        ] {
+            assert!(!open.needs_lookup(url), "{url} needs no lookup");
+        }
+        assert!(!lane_a().needs_lookup("https://example.com/"));
+        let allow = NavigationPolicy::Allowlist {
+            origins: vec!["https://example.com".into()],
+        };
+        assert!(!allow.needs_lookup("https://example.com/"));
+    }
+
+    #[test]
+    fn the_async_check_answers_as_check_does() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = rt.handle().clone();
+        let policies = [
+            lane_a(),
+            NavigationPolicy::open(Some(PathBuf::from("/ws")), false),
+            NavigationPolicy::open(Some(PathBuf::from("/ws")), true),
+            NavigationPolicy::Allowlist {
+                origins: vec!["https://example.com".into()],
+            },
+        ];
+        let urls = [
+            "http://localhost:3000/",
+            "http://127.0.0.1:5173/",
+            "https://example.com/page",
+            "http://10.0.0.1/",
+            "http://192.168.1.10/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://93.184.216.34/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "file:///ws/index.html",
+            "file:///etc/passwd",
+            "ftp://192.168.1.10/x",
+            "about:blank",
+            "not a url",
+        ];
+        for policy in &policies {
+            for url in urls {
+                // Real DNS stays out of the table: a name on the open web is
+                // compared through the lookup path, with the sync check
+                // standing in for the resolver only where it needs none.
+                if policy.needs_lookup(url) && !url.contains("metadata.google.internal") {
+                    continue;
+                }
+                let sync = format!("{:?}", policy.check(url));
+                let via_async = format!("{:?}", rt.block_on(policy.check_async(url, &handle)));
+                assert_eq!(sync, via_async, "{policy:?} on {url}");
+                let p = policy.clone();
+                let owned = url.to_string();
+                let via_pool = format!(
+                    "{:?}",
+                    rt.block_on(run_lookup(url, &handle, LOOKUP_TIMEOUT, move || p.check(&owned)))
+                );
+                assert_eq!(sync, via_pool, "{policy:?} on {url} through the pool");
+            }
         }
     }
 }
