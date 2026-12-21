@@ -57,7 +57,7 @@ pub(super) async fn drive_turn<F: FnMut(SessionEvent)>(
     // until the body is done and cut off a long answer.
     let sent = tokio::time::timeout(
         accept_wait,
-        send_to_server(auth, url, || http.post(url).json(&body)),
+        send_to_server(auth, url, || http.post(url).timeout(accept_wait).json(&body)),
     )
     .await
     .unwrap_or_else(|_| Err(anyhow::anyhow!("the server did not answer in time")));
