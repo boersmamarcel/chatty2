@@ -384,11 +384,51 @@ fn a_follow_up_is_sent_back_as_a_protocol_turn_not_a_human_one() {
     // A `human` turn resets the server's todo protocol and recovery
     // budget; echoing a FollowUp as one would uncap the budget.
     assert_eq!(
-        wire_turn_kind(TurnKind::ProtocolFollowUp),
+        wire_turn_kind(&TurnKind::ProtocolFollowUp),
         "protocol_follow_up"
     );
-    assert_eq!(wire_turn_kind(TurnKind::Human), "human");
-    assert_eq!(wire_turn_kind(TurnKind::Regenerate), "regenerate");
+    assert_eq!(wire_turn_kind(&TurnKind::Human), "human");
+    assert_eq!(wire_turn_kind(&TurnKind::Regenerate), "regenerate");
+}
+
+/// A triggered turn crosses as `triggered`, with its source, event type and
+/// trust beside it, and reads back as the same kind (ADR-0026). The other
+/// kinds' bodies stay `{text, kind}`.
+#[test]
+fn a_triggered_turn_round_trips_the_hosted_wire() {
+    let kind = TurnKind::Triggered {
+        source: "github".to_string(),
+        event_type: "issue_comment.created".to_string(),
+        trust: crate::session::Trust::VerifiedExternal,
+    };
+    assert_eq!(wire_turn_kind(&kind), "triggered");
+
+    let body = turn_body("do it", &kind);
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "text": "do it",
+            "kind": "triggered",
+            "source": "github",
+            "event_type": "issue_comment.created",
+            "trust": "verified_external",
+        })
+    );
+    let back: TurnKind = serde_json::from_value(body).expect("the body reads back as a kind");
+    assert_eq!(back, kind);
+
+    for kind in [
+        TurnKind::Human,
+        TurnKind::ProtocolFollowUp,
+        TurnKind::Regenerate,
+    ] {
+        let body = turn_body("hi", &kind);
+        assert_eq!(
+            body,
+            serde_json::json!({ "text": "hi", "kind": wire_turn_kind(&kind) })
+        );
+        assert_eq!(serde_json::from_value::<TurnKind>(body).unwrap(), kind);
+    }
 }
 
 fn token_pair(token: &str, refresh_token: &str) -> hive_client::TokenPair {

@@ -1660,7 +1660,7 @@ impl ChatEngine {
         // the model was asked. Taken only by a human turn that is not a
         // delegation, so a protocol follow-up or `/agent` arriving first
         // leaves it for the human turn after.
-        let message = match (kind, &delegation) {
+        let message = match (&kind, &delegation) {
             (TurnKind::Human, None) => match self.pending_first_turn.take() {
                 Some(instruction) => format!("{instruction}\n\n{message}"),
                 None => message,
