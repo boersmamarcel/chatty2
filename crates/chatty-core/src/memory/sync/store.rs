@@ -146,10 +146,9 @@ impl<S: SyncableStore> SyncedMemoryStore<S> {
 
     /// Put `changes` in the inbox and move them into the state when it is
     /// free. Returns at once while a sync runs.
-    async fn queue(&self, changes: impl IntoIterator<Item = Change>) {
+    fn queue(&self, changes: impl IntoIterator<Item = Change>) {
         self.inbox.push(changes);
-        let mut state = self.state.lock().await;
-        self.take_inbox(&mut state, false);
+        self.flush();
     }
 }
 
@@ -171,7 +170,7 @@ impl<S: SyncableStore> MemoryStore for SyncedMemoryStore<S> {
         let _gate = self.inbox.gate.read().await;
         let id = self.inner.remember(memory).await?;
         if sendable {
-            self.queue([Change::Put(id.0.clone())]).await;
+            self.queue([Change::Put(id.0.clone())]);
         }
         Ok(id)
     }
@@ -188,7 +187,7 @@ impl<S: SyncableStore> MemoryStore for SyncedMemoryStore<S> {
         let _gate = self.inbox.gate.read().await;
         self.inner.delete(id).await?;
         if self.api.is_some() {
-            self.queue([Change::Delete(id.0.clone())]).await;
+            self.queue([Change::Delete(id.0.clone())]);
         }
         Ok(())
     }
@@ -202,7 +201,7 @@ impl<S: SyncableStore> MemoryStore for SyncedMemoryStore<S> {
         };
         self.inner.purge().await?;
         if self.api.is_some() {
-            self.queue(ids.into_iter().map(|entry| Change::Delete(entry.id.0))).await;
+            self.queue(ids.into_iter().map(|entry| Change::Delete(entry.id.0)));
         }
         Ok(())
     }
