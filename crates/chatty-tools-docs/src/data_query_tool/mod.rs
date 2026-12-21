@@ -38,7 +38,7 @@ use duckdb::Connection;
 use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::info;
 
 use chatty_guard::filesystem_service::FileSystemService;
 
