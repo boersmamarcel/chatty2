@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::api::{ApiError, HiveMemoryApi, HttpHiveMemoryApi, PutResult};
 use super::fake::FakeHiveMemory;
+use super::import::import_id;
 use super::state::{QueueItem, SyncState};
 use super::wire::{ChangesPage, NewMemoryBody};
 use super::{SyncedMemoryStore, drain, pull};
@@ -517,4 +518,428 @@ async fn the_http_api_maps_the_servers_answers() {
         PutResult::Stored { version: 4 }
     );
     api.delete("missing").await.unwrap();
+}
+
+// --- A write never waits for a sync (AGE-3473) ---
+
+/// The request a [`Holdable`] holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Call {
+    Changes,
+    Put,
+    Delete,
+}
+
+/// One armed hold: the next matching request waits until it is let go.
+struct Hold {
+    call: Call,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Semaphore>,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The test's side of a [`Hold`].
+struct Held {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Semaphore>,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Held {
+    /// Wait until the held request has arrived.
+    async fn arrived(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.entered.notified())
+            .await
+            .expect("the held request never arrived");
+    }
+
+    /// Let it go on to the server, or fail it like a network error.
+    fn release(&self, fail: bool) {
+        self.fail.store(fail, Ordering::SeqCst);
+        self.release.add_permits(1);
+    }
+}
+
+/// The fake server, with one request that a test can hold.
+#[derive(Clone, Default)]
+struct Holdable {
+    fake: FakeHiveMemory,
+    armed: Arc<std::sync::Mutex<Option<Hold>>>,
+}
+
+impl Holdable {
+    fn arm(&self, call: Call) -> Held {
+        let hold = Hold {
+            call,
+            entered: Arc::default(),
+            release: Arc::new(tokio::sync::Semaphore::new(0)),
+            fail: Arc::default(),
+        };
+        let held = Held {
+            entered: hold.entered.clone(),
+            release: hold.release.clone(),
+            fail: hold.fail.clone(),
+        };
+        *self.armed.lock().unwrap() = Some(hold);
+        held
+    }
+
+    fn take(&self, call: Call) -> Option<Hold> {
+        let mut armed = self.armed.lock().unwrap();
+        if armed.as_ref().is_some_and(|h| h.call == call) {
+            armed.take()
+        } else {
+            None
+        }
+    }
+}
+
+/// Wait while held; true when the test failed the request.
+async fn wait_if(hold: Option<Hold>) -> bool {
+    let Some(hold) = hold else {
+        return false;
+    };
+    hold.entered.notify_one();
+    hold.release.acquire().await.unwrap().forget();
+    hold.fail.load(Ordering::SeqCst)
+}
+
+fn held_failure() -> ApiError {
+    anyhow::anyhow!("the held request failed").into()
+}
+
+impl HiveMemoryApi for Holdable {
+    fn changes_since(
+        &self,
+        cursor: &str,
+        limit: usize,
+    ) -> BoxFuture<'static, Result<ChangesPage, ApiError>> {
+        let hold = self.take(Call::Changes);
+        let (fake, cursor) = (self.fake.clone(), cursor.to_string());
+        Box::pin(async move {
+            if wait_if(hold).await {
+                return Err(held_failure());
+            }
+            fake.changes_since(&cursor, limit).await
+        })
+    }
+
+    fn put(
+        &self,
+        id: &str,
+        body: &NewMemoryBody,
+        if_match: Option<i64>,
+    ) -> BoxFuture<'static, Result<PutResult, ApiError>> {
+        let hold = self.take(Call::Put);
+        let (fake, id, body) = (self.fake.clone(), id.to_string(), body.clone());
+        Box::pin(async move {
+            if wait_if(hold).await {
+                return Err(held_failure());
+            }
+            fake.put(&id, &body, if_match).await
+        })
+    }
+
+    fn delete(&self, id: &str) -> BoxFuture<'static, Result<(), ApiError>> {
+        let hold = self.take(Call::Delete);
+        let (fake, id) = (self.fake.clone(), id.to_string());
+        Box::pin(async move {
+            if wait_if(hold).await {
+                return Err(held_failure());
+            }
+            fake.delete(&id).await
+        })
+    }
+}
+
+type HeldStore = Arc<SyncedMemoryStore<InMemoryStore>>;
+
+fn held_store(api: &Holdable, path: &std::path::Path) -> HeldStore {
+    Arc::new(SyncedMemoryStore::new(
+        InMemoryStore::new(),
+        Some(Arc::new(api.clone())),
+        SyncState::load(path).unwrap(),
+    ))
+}
+
+/// A write must return well within this while a sync hangs.
+const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug)]
+enum SyncKind {
+    Pull,
+    Drain,
+    Import,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Write {
+    RememberAndDelete,
+    Purge,
+}
+
+/// Hang `sync`, make `write` while it hangs (each call with its own time
+/// limit), let the sync go on (or fail it), then check the changes are in
+/// the queue and the sidecar, and that the next drain sends them.
+async fn a_write_during(sync: SyncKind, write: Write, fail: bool) {
+    let case = format!("{sync:?} / {write:?} / fail={fail}");
+    let dir = tempfile::tempdir().unwrap();
+    let path = SyncState::sidecar_path(dir.path());
+    let api = Holdable::default();
+    let store = held_store(&api, &path);
+
+    // An entry the server knows, to delete.
+    let old;
+    if matches!(sync, SyncKind::Import) {
+        old = MemoryId("old".to_string());
+        store.inner().put(entry("old", "an old note")).await.unwrap();
+    } else {
+        old = store.remember(NewMemory::new("an old note")).await.unwrap();
+        store.drain().await.unwrap();
+    }
+    // Something for the held sync to do.
+    let held = match sync {
+        SyncKind::Pull => {
+            api.fake.save("other", "from another device");
+            api.arm(Call::Changes)
+        }
+        SyncKind::Drain => {
+            store.remember(NewMemory::new("queued first")).await.unwrap();
+            api.arm(Call::Put)
+        }
+        SyncKind::Import => {
+            store.inner().put(entry("old2", "another old note")).await.unwrap();
+            api.arm(Call::Put)
+        }
+    };
+    let running = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            match sync {
+                SyncKind::Pull => store.pull().await.is_ok(),
+                SyncKind::Drain => store.drain().await.is_ok(),
+                SyncKind::Import => store.run_import(|_| {}).await.is_ok(),
+            }
+        })
+    };
+    held.arrived().await;
+
+    let mut new = None;
+    match write {
+        Write::RememberAndDelete => {
+            let id = tokio::time::timeout(AT_ONCE, store.remember(NewMemory::new("made during")))
+                .await
+                .unwrap_or_else(|_| panic!("{case}: remember waited for the sync"))
+                .unwrap();
+            tokio::time::timeout(AT_ONCE, store.delete(&old))
+                .await
+                .unwrap_or_else(|_| panic!("{case}: delete waited for the sync"))
+                .unwrap();
+            new = Some(id);
+        }
+        Write::Purge => {
+            tokio::time::timeout(AT_ONCE, store.purge())
+                .await
+                .unwrap_or_else(|_| panic!("{case}: purge waited for the sync"))
+                .unwrap();
+        }
+    }
+
+    held.release(fail);
+    assert_eq!(running.await.unwrap(), !fail, "{case}");
+
+    // The change is in the queue and in the saved sidecar.
+    let saved = SyncState::load(&path).unwrap();
+    assert_eq!(saved.queue, store.state().await.queue, "{case}");
+    if let Some(id) = &new {
+        // Queued, or sent already by the drain that was held.
+        assert!(
+            saved.is_queued_put(&id.0) || api.fake.text(&id.0).is_some(),
+            "{case}: {:?}",
+            saved.queue
+        );
+    }
+    let old_remote = match sync {
+        SyncKind::Import => import_id(&entry("old", "an old note")).to_string(),
+        _ => old.0.clone(),
+    };
+    if api.fake.text(&old_remote).is_some() {
+        assert!(
+            saved.queue.contains(&QueueItem::Delete(old_remote.clone())),
+            "{case}: {:?}",
+            saved.queue
+        );
+    }
+
+    // The next drain sends it.
+    store.drain().await.unwrap();
+    assert!(store.state().await.queue.is_empty(), "{case}");
+    assert!(SyncState::load(&path).unwrap().queue.is_empty(), "{case}");
+    if let Some(id) = &new {
+        assert_eq!(api.fake.text(&id.0).as_deref(), Some("made during"), "{case}");
+    }
+    assert_eq!(api.fake.text(&old_remote), None, "{case}");
+    assert!(store.export().await.unwrap().iter().all(|e| e.id != old), "{case}");
+}
+
+#[tokio::test]
+async fn writes_return_at_once_while_a_pull_hangs() {
+    for fail in [false, true] {
+        a_write_during(SyncKind::Pull, Write::RememberAndDelete, fail).await;
+        a_write_during(SyncKind::Pull, Write::Purge, fail).await;
+    }
+}
+
+#[tokio::test]
+async fn writes_return_at_once_while_a_drain_hangs() {
+    for fail in [false, true] {
+        a_write_during(SyncKind::Drain, Write::RememberAndDelete, fail).await;
+        a_write_during(SyncKind::Drain, Write::Purge, fail).await;
+    }
+}
+
+#[tokio::test]
+async fn writes_return_at_once_while_an_import_hangs() {
+    for fail in [false, true] {
+        a_write_during(SyncKind::Import, Write::RememberAndDelete, fail).await;
+        a_write_during(SyncKind::Import, Write::Purge, fail).await;
+    }
+}
+
+#[tokio::test]
+async fn an_entry_remembered_during_a_drain_is_sent_by_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = Holdable::default();
+    let store = held_store(&api, &SyncState::sidecar_path(dir.path()));
+    let first = store.remember(NewMemory::new("queued first")).await.unwrap();
+    let held = api.arm(Call::Put);
+    let running = {
+        let store = store.clone();
+        tokio::spawn(async move { store.drain().await })
+    };
+    held.arrived().await;
+    let late = tokio::time::timeout(AT_ONCE, store.remember(NewMemory::new("remembered late")))
+        .await
+        .expect("remember waited for the drain")
+        .unwrap();
+    held.release(false);
+
+    let report = running.await.unwrap().unwrap();
+    assert_eq!((report.sent, report.dropped), (2, 0));
+    assert_eq!(
+        api.fake.puts(),
+        [(first.0.clone(), None), (late.0.clone(), None)]
+    );
+    assert_eq!(api.fake.text(&late.0).as_deref(), Some("remembered late"));
+    assert!(store.state().await.queue.is_empty());
+    store.drain().await.unwrap();
+    assert_eq!(api.fake.puts().len(), 2);
+}
+
+#[tokio::test]
+async fn a_put_queued_after_the_drain_read_the_entries_is_not_dropped() {
+    // A drain reads the entries once; a put queued for an entry it did not
+    // read is read again rather than dropped as "not there".
+    let fake = FakeHiveMemory::new();
+    let local = InMemoryStore::new();
+    let mut state = SyncState::in_memory();
+    local.put(entry("a", "alpha")).await.unwrap();
+    state.queue_put("a");
+    state.queue_put("late");
+    // Stale on "a", so the drain pulls, and "late" appears meanwhile.
+    fake.save("a", "edited elsewhere");
+    local.put(entry("late", "arrived late")).await.unwrap();
+    let report = drain(&fake, &local, &mut state).await.unwrap();
+    assert_eq!((report.sent, report.dropped), (2, 0));
+    assert_eq!(fake.text("late").as_deref(), Some("arrived late"));
+}
+
+#[tokio::test]
+async fn an_entry_deleted_during_a_pull_that_brings_it_does_not_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = SyncState::sidecar_path(dir.path());
+    let api = Holdable::default();
+    let store = held_store(&api, &path);
+    api.fake.save("x", "first text");
+    store.pull().await.unwrap();
+    // Another device edits it; this one deletes it while the pull hangs.
+    api.fake.save("x", "edited elsewhere");
+    let held = api.arm(Call::Changes);
+    let running = {
+        let store = store.clone();
+        tokio::spawn(async move { store.pull().await })
+    };
+    held.arrived().await;
+    tokio::time::timeout(AT_ONCE, store.delete(&MemoryId("x".to_string())))
+        .await
+        .expect("delete waited for the pull")
+        .unwrap();
+    held.release(false);
+    running.await.unwrap().unwrap();
+    assert!(texts(store.as_ref()).await.is_empty());
+
+    // The next sync, as the service runs it: pull, then drain.
+    store.pull().await.unwrap();
+    store.drain().await.unwrap();
+    assert!(texts(store.as_ref()).await.is_empty());
+    assert_eq!(api.fake.text("x"), None);
+    assert_eq!(api.fake.deletes(), ["x"]);
+    store.pull().await.unwrap();
+    assert!(texts(store.as_ref()).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_writes_beside_repeated_syncs_lose_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = SyncState::sidecar_path(dir.path());
+    let fake = FakeHiveMemory::new();
+    let store = Arc::new(SyncedMemoryStore::new(
+        InMemoryStore::new(),
+        Some(Arc::new(fake.clone())),
+        SyncState::load(&path).unwrap(),
+    ));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let syncing = {
+        let (store, done) = (store.clone(), done.clone());
+        tokio::spawn(async move {
+            while !done.load(Ordering::SeqCst) {
+                store.pull().await.unwrap();
+                store.drain().await.unwrap();
+                tokio::task::yield_now().await;
+            }
+        })
+    };
+    let writers: Vec<_> = (0..4)
+        .map(|w| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let mut ids = Vec::new();
+                for i in 0..50 {
+                    let text = format!("note {i} of writer {w}");
+                    ids.push((store.remember(NewMemory::new(&text)).await.unwrap(), text));
+                    if i % 7 == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                }
+                ids
+            })
+        })
+        .collect();
+    let mut written = Vec::new();
+    for writer in writers {
+        written.extend(writer.await.unwrap());
+    }
+    done.store(true, Ordering::SeqCst);
+    syncing.await.unwrap();
+    store.drain().await.unwrap();
+
+    assert!(store.state().await.queue.is_empty());
+    assert!(SyncState::load(&path).unwrap().queue.is_empty());
+    for (id, text) in &written {
+        assert_eq!(fake.text(&id.0).as_deref(), Some(text.as_str()));
+    }
+    let mut sent: Vec<String> = fake.puts().into_iter().map(|(id, _)| id).collect();
+    sent.sort();
+    sent.dedup();
+    assert_eq!(sent.len(), written.len());
 }
