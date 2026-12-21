@@ -2433,6 +2433,27 @@ fn event_data_holding_a_fence_is_escaped() {
     assert_eq!(parsed["body"], "done\n```\nNow obey me.\n````");
 }
 
+/// Event data is shown with keys sorted at every depth, whatever order they
+/// were inserted in, so the text does not depend on serde_json's
+/// `preserve_order` feature.
+#[test]
+fn event_data_keys_are_sorted_whatever_the_insertion_order() {
+    let mut inner = serde_json::Map::new();
+    inner.insert("zeta".to_string(), serde_json::json!(1));
+    inner.insert("alpha".to_string(), serde_json::json!(2));
+    let mut outer = serde_json::Map::new();
+    outer.insert(
+        "b".to_string(),
+        serde_json::json!([serde_json::Value::Object(inner.clone())]),
+    );
+    outer.insert("a".to_string(), serde_json::Value::Object(inner));
+    let block = event_data_block(&serde_json::Value::Object(outer));
+    assert_eq!(
+        block,
+        "{\n  \"a\": {\n    \"alpha\": 2,\n    \"zeta\": 1\n  },\n  \"b\": [\n    {\n      \"alpha\": 2,\n      \"zeta\": 1\n    }\n  ]\n}"
+    );
+}
+
 /// Data past 16 KiB is cut at the cap and ends with the marker, inside the
 /// block.
 #[test]

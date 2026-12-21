@@ -224,6 +224,7 @@ fn triggered_text(instruction: &str, event: &TriggeredEvent) -> String {
 /// escapes (`\u0060`), so the block cannot be ended early and the JSON still
 /// means the same; cut at [`TRIGGERED_DATA_MAX_BYTES`] with the marker.
 fn event_data_block(data: &serde_json::Value) -> String {
+    let data = &sorted_keys(data);
     let pretty = serde_json::to_string_pretty(data).unwrap_or_else(|_| data.to_string());
     // Three backticks can only stand inside a JSON string, where the escape
     // is the same character.
@@ -236,6 +237,29 @@ fn event_data_block(data: &serde_json::Value) -> String {
         cut -= 1;
     }
     format!("{}\n{TRIGGERED_DATA_TRUNCATED_MARKER}", &escaped[..cut])
+}
+
+/// `value` with every object's keys in alphabetical order, at every depth, so
+/// the text the model sees does not depend on whether serde_json's
+/// `preserve_order` feature is on (feature unification turns it on in CI).
+/// Inserting in sorted order keeps that order under `preserve_order` and is
+/// sorted anyway without it.
+fn sorted_keys(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let mut sorted = serde_json::Map::with_capacity(entries.len());
+            for (key, inner) in entries {
+                sorted.insert(key.clone(), sorted_keys(inner));
+            }
+            serde_json::Value::Object(sorted)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(sorted_keys).collect())
+        }
+        other => other.clone(),
+    }
 }
 
 /// What to send.
