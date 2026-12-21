@@ -29,6 +29,7 @@ use std::sync::Arc;
 use hive_client::HiveSession;
 use hive_client::net::{CappedReadError, Overflow, read_capped};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::repositories::conversation_repository::BoxFuture;
 use crate::services::no_follow_write::write_no_follow;
@@ -278,13 +279,22 @@ impl HiveFilesApi for HttpHiveFilesApi {
 // ── The map ──────────────────────────────────────────────────────────────────
 
 /// Which server file each local path is, for one conversation: uploads by
-/// path (so a send does not repeat them), downloads by version (so an open
-/// does not fetch them again).
+/// path and content (so a send does not repeat an unchanged file, and does
+/// send a path again when its content changed), downloads by version (so an
+/// open does not fetch them again).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileMap {
     /// Local path → what it was uploaded as.
     #[serde(default)]
     pub uploaded: BTreeMap<PathBuf, FileRef>,
+    /// Local path → SHA-256 (hex) of the bytes uploaded. Absent in a map
+    /// written before it existed: that path is uploaded once more.
+    #[serde(default)]
+    pub hashes: BTreeMap<PathBuf, String>,
+    /// Versions this device uploaded and later replaced by a newer upload of
+    /// the same path; still ours, so `download_files` skips them.
+    #[serde(default)]
+    pub replaced: Vec<String>,
     /// Version id → the cached path it was downloaded to.
     #[serde(default)]
     pub downloaded: BTreeMap<String, PathBuf>,
@@ -374,7 +384,11 @@ pub struct Uploaded {
 /// Make sure every path in `paths` is on the server as an input of
 /// conversation `remote_id`, and return what each became, in order.
 ///
-/// A path the map already knows is not sent again. The map is read from and
+/// A path the map already knows is not sent again unless its content changed
+/// (another SHA-256, or none recorded): then the new bytes are uploaded, the
+/// entry is replaced and the old version stays ours. A known file that can no
+/// longer be read keeps its earlier upload. Each file is read once per call.
+/// The map is read from and
 /// saved to `cache_dir` (created when absent). The first failure ends the
 /// call; what was uploaded before it stays in the map.
 ///
@@ -391,7 +405,25 @@ pub async fn upload_attachments<A: HiveFilesApi + ?Sized>(
     let mut done = Vec::with_capacity(paths.len());
     let mut failure = None;
     for path in paths {
-        if let Some(file) = map.uploaded.get(path) {
+        let bytes = match read_attachment(path).await {
+            Ok(bytes) => bytes,
+            Err((unreadable, error)) => {
+                if unreadable && let Some(file) = map.uploaded.get(path) {
+                    done.push(Uploaded {
+                        path: path.clone(),
+                        file: file.clone(),
+                        sent: false,
+                    });
+                    continue;
+                }
+                failure = Some(error);
+                break;
+            }
+        };
+        let hash = hex::encode(Sha256::digest(&bytes));
+        if let Some(file) = map.uploaded.get(path)
+            && map.hashes.get(path) == Some(&hash)
+        {
             done.push(Uploaded {
                 path: path.clone(),
                 file: file.clone(),
@@ -399,9 +431,15 @@ pub async fn upload_attachments<A: HiveFilesApi + ?Sized>(
             });
             continue;
         }
-        match upload_one(api, remote_id, path).await {
+        match upload_one(api, remote_id, path, bytes).await {
             Ok(file) => {
-                map.uploaded.insert(path.clone(), file.clone());
+                if let Some(old) = map.uploaded.insert(path.clone(), file.clone())
+                    && old.version != file.version
+                    && !map.replaced.contains(&old.version)
+                {
+                    map.replaced.push(old.version);
+                }
+                map.hashes.insert(path.clone(), hash);
                 done.push(Uploaded {
                     path: path.clone(),
                     file,
@@ -421,24 +459,38 @@ pub async fn upload_attachments<A: HiveFilesApi + ?Sized>(
     }
 }
 
+/// Read an attachment, the size limit first. The error says whether the file
+/// could not be read (`true`) or is over the limit (`false`).
+async fn read_attachment(path: &Path) -> Result<Vec<u8>, (bool, FilesError)> {
+    let unreadable = |error: std::io::Error| {
+        (
+            true,
+            FilesError::from(anyhow::anyhow!(
+                "cannot read attachment {}: {error}",
+                path.display()
+            )),
+        )
+    };
+    let meta = tokio::fs::metadata(path).await.map_err(unreadable)?;
+    if meta.len() > MAX_FILE_BYTES as u64 {
+        return Err((
+            false,
+            anyhow::anyhow!(
+                "attachment {} is larger than {MAX_FILE_BYTES} bytes",
+                path.display()
+            )
+            .into(),
+        ));
+    }
+    tokio::fs::read(path).await.map_err(unreadable)
+}
+
 async fn upload_one<A: HiveFilesApi + ?Sized>(
     api: &A,
     remote_id: &str,
     path: &Path,
+    bytes: Vec<u8>,
 ) -> Result<FileRef, FilesError> {
-    let meta = tokio::fs::metadata(path)
-        .await
-        .map_err(|error| anyhow::anyhow!("cannot read attachment {}: {error}", path.display()))?;
-    if meta.len() > MAX_FILE_BYTES as u64 {
-        return Err(anyhow::anyhow!(
-            "attachment {} is larger than {MAX_FILE_BYTES} bytes",
-            path.display()
-        )
-        .into());
-    }
-    let bytes = tokio::fs::read(path)
-        .await
-        .map_err(|error| anyhow::anyhow!("cannot read attachment {}: {error}", path.display()))?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -556,7 +608,7 @@ pub struct Downloaded {
 /// Each lands at `<cache_dir>/<version>/<name>`; the name is the server's,
 /// reduced to one safe path component. A version already in the map whose
 /// file still exists is skipped, and so is a file this device uploaded
-/// itself (its bytes are the local attachment). The first failure ends the
+/// itself, also a version since replaced by a newer upload (its bytes are the local attachment). The first failure ends the
 /// call, keeping what was fetched before it.
 pub async fn download_files<A: HiveFilesApi + ?Sized>(
     api: &A,
@@ -569,7 +621,8 @@ pub async fn download_files<A: HiveFilesApi + ?Sized>(
     let mut fetched = Vec::new();
     let mut failure = None;
     for entry in listed {
-        let ours = map.uploaded.values().any(|r| r.version == entry.version);
+        let ours = map.uploaded.values().any(|r| r.version == entry.version)
+            || map.replaced.contains(&entry.version);
         let cached = map
             .downloaded
             .get(&entry.version)
@@ -943,5 +996,102 @@ mod tests {
         if let Some(dir) = cache_dir("r-hand-off-test") {
             std::fs::remove_dir_all(dir).ok();
         }
+    }
+
+    async fn mount_upload(server: &MockServer, version: &str, times: u64) {
+        Mock::given(method("POST"))
+            .and(path("/api/files"))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(file_json("f-1", version, "r.xlsx")),
+            )
+            .up_to_n_times(1)
+            .expect(times)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_is_sent_again_and_both_versions_stay_ours() {
+        let server = MockServer::start().await;
+        mount_upload(&server, "v-1", 1).await;
+        mount_upload(&server, "v-2", 1).await;
+        Mock::given(method("GET"))
+            .and(path("/api/conversations/r-1/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"file": "f-1", "version": "v-1", "name": "r.xlsx", "role": "input"},
+                {"file": "f-1", "version": "v-2", "name": "r.xlsx", "role": "input"}
+            ])))
+            .mount(&server)
+            .await;
+        let api = HttpHiveFilesApi::new(&server.uri(), Some(signed_in(&server)));
+        let work = tempfile::tempdir().unwrap();
+        let file = work.path().join("r.xlsx");
+        let cache = work.path().join("cache");
+        std::fs::write(&file, b"aaaa").unwrap();
+        let paths = std::slice::from_ref(&file);
+
+        let first = upload_attachments(&api, "r-1", paths, &cache)
+            .await
+            .unwrap();
+        assert_eq!(first[0].file.version, "v-1");
+        std::fs::write(&file, b"bbbb").unwrap();
+        let second = upload_attachments(&api, "r-1", paths, &cache)
+            .await
+            .unwrap();
+        assert!(second[0].sent);
+        assert_eq!(second[0].file.version, "v-2");
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+
+        let fetched = download_files(&api, "r-1", &cache).await.unwrap();
+        assert!(fetched.is_empty(), "{fetched:?}");
+    }
+
+    #[tokio::test]
+    async fn an_old_map_without_hashes_loads_and_leads_to_one_new_upload() {
+        let server = MockServer::start().await;
+        mount_upload(&server, "v-9", 1).await;
+        let api = HttpHiveFilesApi::new(&server.uri(), Some(signed_in(&server)));
+        let work = tempfile::tempdir().unwrap();
+        let file = work.path().join("r.xlsx");
+        std::fs::write(&file, b"aaaa").unwrap();
+        let cache = work.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let old = serde_json::json!({
+            "uploaded": {file.to_str().unwrap(): {"file": "f-1", "version": "v-1"}},
+            "downloaded": {}
+        });
+        std::fs::write(cache.join(MAP_FILE), old.to_string()).unwrap();
+        let map = FileMap::load(&cache);
+        assert_eq!(map.uploaded.len(), 1);
+        assert!(map.hashes.is_empty() && map.replaced.is_empty());
+
+        let done = upload_attachments(&api, "r-1", std::slice::from_ref(&file), &cache)
+            .await
+            .unwrap();
+        assert!(done[0].sent);
+        assert_eq!(done[0].file.version, "v-9");
+        assert_eq!(FileMap::load(&cache).replaced, vec!["v-1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_known_file_gone_from_disk_gives_the_earlier_upload() {
+        let server = MockServer::start().await;
+        mount_upload(&server, "v-1", 1).await;
+        let api = HttpHiveFilesApi::new(&server.uri(), Some(signed_in(&server)));
+        let work = tempfile::tempdir().unwrap();
+        let file = work.path().join("r.xlsx");
+        std::fs::write(&file, b"aaaa").unwrap();
+        let cache = work.path().join("cache");
+        let paths = std::slice::from_ref(&file);
+        upload_attachments(&api, "r-1", paths, &cache)
+            .await
+            .unwrap();
+        std::fs::remove_file(&file).unwrap();
+
+        let again = upload_attachments(&api, "r-1", paths, &cache)
+            .await
+            .unwrap();
+        assert!(!again[0].sent);
+        assert_eq!(again[0].file.version, "v-1");
     }
 }
