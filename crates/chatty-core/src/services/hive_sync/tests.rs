@@ -801,6 +801,7 @@ async fn drip_server(pieces: Vec<Vec<u8>>, gap: Duration) -> String {
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
+        socket.set_nodelay(true).unwrap();
         let mut request = Vec::new();
         let mut chunk = [0u8; 1024];
         while !request.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -827,9 +828,9 @@ async fn drip_server(pieces: Vec<Vec<u8>>, gap: Duration) -> String {
 #[tokio::test]
 async fn a_reply_in_slow_pieces_is_read_in_full() {
     let body = serde_json::json!({"id": "r-1", "title": "x".repeat(60)}).to_string();
-    let pieces: Vec<Vec<u8>> = body.as_bytes().chunks(15).map(<[u8]>::to_vec).collect();
+    let pieces: Vec<Vec<u8>> = body.as_bytes().chunks(8).map(<[u8]>::to_vec).collect();
     let gap = Duration::from_millis(150);
-    let read_limit = Duration::from_millis(500);
+    let read_limit = Duration::from_millis(1500);
     // Together slower than the limit, each piece well inside it.
     assert!(gap * pieces.len() as u32 > read_limit * 2);
     let url = drip_server(pieces, gap).await;

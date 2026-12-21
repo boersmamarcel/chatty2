@@ -43,7 +43,7 @@ pub(crate) async fn read_json_capped<T: serde::de::DeserializeOwned>(
         .map_err(|error| match error {
             CappedReadError::Overflow => CappedReadError::Overflow,
             CappedReadError::Stream(error) => {
-                CappedReadError::Stream(anyhow::anyhow!("reading the reply failed: {error}"))
+                CappedReadError::Stream(anyhow::anyhow!("reading the reply failed: {error:?}"))
             }
         })?;
     serde_json::from_slice(&body.bytes)
