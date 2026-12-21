@@ -1063,3 +1063,204 @@ async fn sse_error_block_without_result_is_an_err() {
         .expect("the error block must surface as an Err");
     assert!(format!("{err:#}").contains("boom"), "{err:#}");
 }
+
+// ── AGE-3476: whole answers from remote agents ──────────────────────────
+
+/// An SSE server that sends every byte of `body` as its own network piece.
+async fn byte_sse_server(body: Vec<u8>) -> String {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let _ = socket.set_nodelay(true);
+        read_request(&mut socket).await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+            .await;
+        for byte in body {
+            let mut framed = format!("1\r\n").into_bytes();
+            framed.push(byte);
+            framed.extend_from_slice(b"\r\n");
+            if socket.write_all(&framed).await.is_err() || socket.flush().await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_micros(200)).await;
+        }
+        let _ = socket.write_all(b"0\r\n\r\n").await;
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+async fn collect_stream(client: &A2aClient, url: &str) -> Vec<Result<A2aStreamEvent>> {
+    use futures::StreamExt;
+    let mut stream = client
+        .send_message_stream(&agent(url), "do the thing")
+        .await
+        .expect("the stream opens");
+    let mut items = Vec::new();
+    while let Some(item) = stream.next().await {
+        items.push(item);
+    }
+    items
+}
+
+fn artifact_texts(items: &[Result<A2aStreamEvent>]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Ok(A2aStreamEvent::ArtifactUpdate { text, .. }) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const ACCENTED: &str = "caf\u{e9} costs \u{20ac}5 \u{1f600}";
+
+fn artifact_event(parts: &[&str]) -> String {
+    let parts: Vec<Value> = parts
+        .iter()
+        .map(|t| json!({ "kind": "text", "text": t }))
+        .collect();
+    let value = json!({"jsonrpc":"2.0","id":1,"result":{"id":"t","artifact":{"parts":parts,"lastChunk":true}}});
+    format!("data: {value}")
+}
+
+#[test]
+fn event_buffer_keeps_split_characters_and_separators() {
+    for sep in ["\n\n", "\r\n\r\n"] {
+        let wire = format!("data: {ACCENTED}{sep}data: next{sep}");
+        let mut buffer = super::sse::EventBuffer::default();
+        let mut events = Vec::new();
+        for byte in wire.as_bytes() {
+            buffer.push(&[*byte]);
+            while let Some(raw) = buffer.next_event() {
+                events.push(super::sse::event_text(&raw));
+            }
+        }
+        assert_eq!(
+            events,
+            vec![format!("data: {ACCENTED}"), "data: next".to_string()]
+        );
+        assert_eq!(buffer.pending(), 0);
+    }
+}
+
+#[tokio::test]
+async fn text_split_over_network_pieces_arrives_unchanged() {
+    for sep in ["\n\n", "\r\n\r\n"] {
+        let status = r#"data: {"jsonrpc":"2.0","id":1,"result":{"id":"t","status":{"state":"completed"},"final":true}}"#;
+        let body = format!("{}{sep}{status}{sep}", artifact_event(&[ACCENTED]));
+        let url = byte_sse_server(body.into_bytes()).await;
+        let items = collect_stream(&A2aClient::new(), &url).await;
+        assert_eq!(
+            artifact_texts(&items),
+            vec![ACCENTED.to_string()],
+            "{sep:?}"
+        );
+        assert_eq!(items.len(), 2, "both events survive: {items:?}");
+    }
+}
+
+#[tokio::test]
+async fn stream_artifact_joins_all_its_text_parts() {
+    let body = format!("{}\n\n", artifact_event(&["one ", "two ", "three"]));
+    let url = raw_sse_server(vec![body], Duration::from_millis(50)).await;
+    let items = collect_stream(&A2aClient::new(), &url).await;
+    assert_eq!(artifact_texts(&items), vec!["one two three".to_string()]);
+}
+
+fn three_part_reply() -> String {
+    json!({"jsonrpc":"2.0","id":1,"result":{"id":"t","status":{"state":"completed"},
+        "artifacts":[{"parts":[{"text":"one "},{"kind":"file"},{"text":"two "},{"text":"three"}]}]}})
+    .to_string()
+}
+
+#[tokio::test]
+async fn message_send_joins_all_text_parts_and_all_artifacts() {
+    let (port, server) = http_server(vec![json_response(&three_part_reply())]).await;
+    let text = A2aClient::new()
+        .send_message(&agent(&format!("http://127.0.0.1:{port}")), "go")
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(text, "one two three");
+
+    let two = json!({"result":{"status":{"state":"completed"},"artifacts":[
+        {"parts":[{"text":"first"}]},{"parts":[{"text":"second"}]}]}})
+    .to_string();
+    let (port, server) = http_server(vec![json_response(&two)]).await;
+    let text = A2aClient::new()
+        .send_message(&agent(&format!("http://127.0.0.1:{port}")), "go")
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(text, "first\nsecond");
+}
+
+#[tokio::test]
+async fn non_streaming_answer_to_message_stream_has_all_parts() {
+    let items = stream_items(json_response(&three_part_reply())).await;
+    assert_eq!(artifact_texts(&items), vec!["one two three".to_string()]);
+}
+
+#[tokio::test]
+async fn rejected_task_is_a_failure_with_the_agents_reason() {
+    let reply = json!({"jsonrpc":"2.0","id":1,"result":{"id":"t","status":{"state":"rejected",
+        "message":{"parts":[{"text":"not my job"}]}}}})
+    .to_string();
+
+    // message/send
+    let (port, server) = http_server(vec![json_response(&reply)]).await;
+    let error = A2aClient::new()
+        .send_message(&agent(&format!("http://127.0.0.1:{port}")), "go")
+        .await
+        .expect_err("a rejected task is not a success");
+    server.await.unwrap();
+    let text = format!("{error:#}");
+    assert!(
+        text.contains("rejected") && text.contains("not my job"),
+        "{text}"
+    );
+
+    // message/stream, answered as a stream
+    let event = r#"data: {"jsonrpc":"2.0","id":1,"result":{"id":"t","status":{"state":"rejected","message":{"parts":[{"text":"not my job"}]}},"final":true}}"#;
+    let url = raw_sse_server(vec![format!("{event}\n\n")], Duration::from_millis(50)).await;
+    let items = collect_stream(&A2aClient::new(), &url).await;
+    match items[0].as_ref().expect("a status") {
+        A2aStreamEvent::StatusUpdate {
+            state,
+            is_final,
+            message,
+            ..
+        } => {
+            assert_eq!(state, "failed");
+            assert!(*is_final);
+            let message = message.as_deref().unwrap_or_default();
+            assert!(
+                message.contains("rejected") && message.contains("not my job"),
+                "{message}"
+            );
+        }
+        other => panic!("expected a failed status, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_oversized_event_in_small_pieces_is_still_refused() {
+    let limits = A2aLimits {
+        max_event_bytes: 1024,
+        max_stream_bytes: 1 << 20,
+        idle_timeout: Duration::from_millis(500),
+    };
+    let client = A2aClient::new().with_limits(limits);
+    let pieces: Vec<String> = std::iter::once("data:".to_string())
+        .chain(std::iter::repeat_n("x".repeat(100), 30))
+        .collect();
+    let url = raw_sse_server(pieces, Duration::from_secs(5)).await;
+    let (_, outcome) = drive(&client, &url).await;
+    let err = outcome.expect_err("an oversized event must fail the call");
+    assert!(format!("{err:#}").contains("event cap"), "{err:#}");
+}
