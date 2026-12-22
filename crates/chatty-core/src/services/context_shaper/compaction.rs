@@ -104,7 +104,6 @@ impl ContextShaper {
         }
         let settings = &self.inner.settings;
         let fraction = settings.compaction_trigger_fraction;
-        let counter = &self.inner.counter;
         let budget = self.history_budget(prompt_tokens);
         let trigger = (budget as f64 * fraction) as usize;
 
@@ -119,7 +118,7 @@ impl ContextShaper {
             Some(c) => c.apply(history),
             None => history.to_vec(),
         };
-        let current_tokens: usize = current.iter().map(|m| counter.count_message(m)).sum();
+        let current_tokens: usize = current.iter().map(|m| self.count_message(m)).sum();
         if current_tokens <= trigger {
             return previous.map(|_| current);
         }
@@ -131,7 +130,7 @@ impl ContextShaper {
         let mut start = history.len();
         let mut kept = 0usize;
         while start > offset + 1 {
-            let tokens = counter.count_message(&history[start - 1]);
+            let tokens = self.count_message(&history[start - 1]);
             if start < history.len() && kept + tokens > keep_budget {
                 break;
             }
@@ -141,7 +140,7 @@ impl ContextShaper {
         let start = offset + round_trip_safe_tail_start(&history[offset..], 0, start - offset);
         let freed: usize = history[offset..start]
             .iter()
-            .map(|m| counter.count_message(m))
+            .map(|m| self.count_message(m))
             .sum();
         if start <= offset || (freed as f64) < budget as f64 * COMPACTION_MIN_FREED_FRACTION {
             return previous.map(|_| current);
@@ -170,7 +169,7 @@ impl ContextShaper {
             prose: summary.prose,
         };
         let compacted = compaction.apply(history);
-        let tokens_after: usize = compacted.iter().map(|m| counter.count_message(m)).sum();
+        let tokens_after: usize = compacted.iter().map(|m| self.count_message(m)).sum();
         tracing::info!(
             turn,
             replaced = start,

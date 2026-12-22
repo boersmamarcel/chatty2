@@ -761,3 +761,80 @@ fn the_prompt_ratio_is_capped_and_falls_slowly() {
     shaper.observe_reported_prompt(1_000);
     assert_eq!(shaper.prompt_ratio(), 2.875, "and towards 1, never below");
 }
+
+// ── AGE-546: each text counted once ─────────────────────────────────────
+
+fn tool_call_message() -> Message {
+    use rig_core::completion::message::{ToolCall, ToolFunction};
+    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        AssistantContent::ToolCall(ToolCall::new(
+            CallId::from_wire("c1"),
+            ToolFunction::new(
+                crate::testing::tool_name("run_command"),
+                serde_json::json!({"command": "ls -la"}),
+            ),
+        )),
+    ]))
+}
+
+fn reasoning_message() -> Message {
+    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        AssistantContent::Reasoning(rig_core::message::Reasoning::new(
+            "First check the tests, then read the failing assertion.",
+        )),
+        AssistantContent::text("Done."),
+    ]))
+}
+
+#[test]
+fn cached_count_matches_count_message() {
+    use rig_core::completion::message::Image;
+    let c = counter();
+    let shaper = ContextShaper::new(settings(1_000), counter(), None);
+    let messages = [
+        user_text("hello there, how are you today"),
+        tool_call_message(),
+        text_result("a", 20),
+        json_result("b", 20),
+        reasoning_message(),
+        tool_result("i", ToolResultContent::Image(Image::default())),
+    ];
+    for m in &messages {
+        let plain = c.count_message(m);
+        assert_eq!(c.count_message_with(m, &|t| c.count(t)), plain);
+        assert_eq!(shaper.count_message(m), plain, "cold");
+        assert_eq!(shaper.count_message(m), plain, "warm");
+    }
+}
+
+#[test]
+fn request_tokens_counts_each_text_once() {
+    let shaper = ContextShaper::new(settings(1_000), counter(), None);
+    let mut history = vec![
+        user_text("first"),
+        text_result("a", 30),
+        json_result("b", 30),
+    ];
+    let prompt = user_text("the prompt");
+    let first = shaper.request_tokens(&history, &prompt);
+    let misses = shaper.inner.text_tokens.misses();
+    assert_eq!(misses, 4);
+    assert_eq!(shaper.request_tokens(&history, &prompt), first);
+    assert_eq!(shaper.inner.text_tokens.misses(), misses, "second call");
+
+    history.push(user_text("one more message"));
+    shaper.request_tokens(&history, &prompt);
+    assert_eq!(shaper.inner.text_tokens.misses(), misses + 1);
+}
+
+#[test]
+fn text_token_cache_stays_within_its_capacity() {
+    use crate::token_budget::cache::{TEXT_TOKEN_CACHE_CAPACITY, TextTokenCache};
+    let cache = TextTokenCache::new();
+    let c = counter();
+    for i in 0..TEXT_TOKEN_CACHE_CAPACITY + 50 {
+        cache.count(&format!("text number {i}"), &c);
+        assert!(cache.len() <= TEXT_TOKEN_CACHE_CAPACITY);
+    }
+    assert_eq!(cache.misses(), TEXT_TOKEN_CACHE_CAPACITY + 50);
+}

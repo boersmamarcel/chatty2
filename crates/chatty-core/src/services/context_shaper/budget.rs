@@ -265,11 +265,10 @@ impl ContextShaper {
 
     /// `history` and `prompt` in tokens: a request's messages.
     pub(super) fn request_tokens(&self, history: &[Message], prompt: &Message) -> usize {
-        let counter = &self.inner.counter;
         history
             .iter()
             .chain(std::iter::once(prompt))
-            .map(|m| counter.count_message(m))
+            .map(|m| self.count_message(m))
             .sum()
     }
 
@@ -283,7 +282,7 @@ impl ContextShaper {
     pub fn window_overflow(&self, history: &[Message], prompt: &Message) -> Option<String> {
         let window = self.inner.context_window?;
         let base = self.inner.base_tokens.load(Ordering::Relaxed);
-        let fixed = base + self.inner.counter.count_message(prompt);
+        let fixed = base + self.count_message(prompt);
         let tokens = base + self.request_tokens(history, prompt);
         (fixed <= window && tokens > window).then(|| {
             format!(
