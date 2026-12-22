@@ -135,6 +135,61 @@ fn harden_subcommand<'a>(args: &[&'a str]) -> Vec<&'a str> {
     out
 }
 
+/// Parse `git status --porcelain=v1 -z` into (staged, modified, untracked).
+///
+/// Entries are `XY name` separated by NUL; for a rename or copy the old name
+/// is the next entry. Conflicts (`UU`, `AA`, `DU`, ...) go in `modified` with
+/// both letters and not in `staged`.
+pub(crate) fn parse_porcelain_z(raw: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut staged = Vec::new();
+    let mut modified = Vec::new();
+    let mut untracked = Vec::new();
+
+    let mut entries = raw.split('\0');
+    while let Some(entry) = entries.next() {
+        let bytes = entry.as_bytes();
+        if bytes.len() < 4 || bytes[2] != b' ' || !entry.is_char_boundary(3) {
+            continue;
+        }
+        let (x, y) = (bytes[0] as char, bytes[1] as char);
+        let file = &entry[3..];
+        // The old name of a rename or copy follows as its own entry.
+        let old = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+            entries.next()
+        } else {
+            None
+        };
+
+        if matches!(
+            (x, y),
+            ('D', 'D')
+                | ('A', 'U')
+                | ('U', 'D')
+                | ('U', 'A')
+                | ('D', 'U')
+                | ('A', 'A')
+                | ('U', 'U')
+        ) {
+            modified.push(format!("{x}{y} {file}"));
+            continue;
+        }
+        if x == '?' {
+            untracked.push(file.to_string());
+            continue;
+        }
+        if matches!(x, 'A' | 'M' | 'D' | 'R' | 'C' | 'T') {
+            match old {
+                Some(old) if matches!(x, 'R' | 'C') => staged.push(format!("{x} {old} -> {file}")),
+                _ => staged.push(format!("{x} {file}")),
+            }
+        }
+        if matches!(y, 'M' | 'D' | 'T') {
+            modified.push(format!("{y} {file}"));
+        }
+    }
+    (staged, modified, untracked)
+}
+
 impl GitService {
     /// Create a new GitService with the given workspace root.
     ///
@@ -208,44 +263,22 @@ impl GitService {
 
     /// Get repository status.
     pub async fn status(&self) -> Result<GitStatusOutput> {
-        // Get branch name
+        // Get branch name; git prints an empty line (and succeeds) when no
+        // branch is checked out.
         let branch = self
             .run_git(&["branch", "--show-current"])
             .await
-            .unwrap_or_else(|_| "HEAD (detached)".to_string())
-            .trim()
-            .to_string();
+            .map(|b| b.trim().to_string())
+            .unwrap_or_default();
+        let branch = if branch.is_empty() {
+            "HEAD (detached)".to_string()
+        } else {
+            branch
+        };
 
-        // Get porcelain status for parsing
-        let raw = self.run_git(&["status", "--porcelain=v1"]).await?;
-
-        let mut staged = Vec::new();
-        let mut modified = Vec::new();
-        let mut untracked = Vec::new();
-
-        for line in raw.lines() {
-            if line.len() < 3 {
-                continue;
-            }
-            let index_status = line.as_bytes()[0] as char;
-            let worktree_status = line.as_bytes()[1] as char;
-            let file = line[3..].to_string();
-
-            // Staged changes (index column)
-            if matches!(index_status, 'A' | 'M' | 'D' | 'R' | 'C') {
-                staged.push(format!("{} {}", index_status, file));
-            }
-
-            // Unstaged changes (worktree column)
-            if matches!(worktree_status, 'M' | 'D') {
-                modified.push(format!("{} {}", worktree_status, file));
-            }
-
-            // Untracked
-            if index_status == '?' {
-                untracked.push(file);
-            }
-        }
+        // NUL-separated, so names are never quoted or escaped.
+        let raw = self.run_git(&["status", "--porcelain=v1", "-z"]).await?;
+        let (staged, modified, untracked) = parse_porcelain_z(&raw);
 
         // Get human-readable status for raw output
         let human_status = self.run_git(&["status"]).await?;
@@ -337,13 +370,14 @@ impl GitService {
         // Validate every path is within the workspace.
         // Uses PathValidator::validate() which canonicalizes both the path and
         // the workspace root, so symlinked roots (e.g. /tmp → /private/tmp on
-        // macOS) are handled correctly.
+        // macOS) are handled correctly. A path that is gone from disk may
+        // still be staged as a deletion when git knows it.
         for p in paths {
-            self.validator.validate(p).await?;
+            self.check_add_path(p).await?;
         }
 
         let path_refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
-        let mut args = vec!["add", "--"];
+        let mut args = vec!["--literal-pathspecs", "add", "--"];
         args.extend(path_refs.iter());
 
         self.run_git(&args).await?;
@@ -354,6 +388,56 @@ impl GitService {
             staged_files: paths.to_vec(),
             message: format!("Successfully staged {} file(s)", paths.len()),
         })
+    }
+
+    /// Check one path given to `add`. An entry on disk (a broken link
+    /// included) goes through `validate`. One that is gone is accepted only
+    /// as a deletion: no `..`, inside the workspace, and known to git.
+    async fn check_add_path(&self, p: &str) -> Result<()> {
+        let requested = std::path::Path::new(p);
+        let full = if requested.is_absolute() {
+            requested.to_path_buf()
+        } else {
+            self.workspace_root.join(requested)
+        };
+        if tokio::fs::symlink_metadata(&full).await.is_ok() {
+            return self.validator.validate(p).await.map(|_| ());
+        }
+        if self.is_tracked_deletion(p, requested, &full).await {
+            return Ok(());
+        }
+        self.validator.validate(p).await.map(|_| ())
+    }
+
+    async fn is_tracked_deletion(
+        &self,
+        p: &str,
+        requested: &std::path::Path,
+        full: &std::path::Path,
+    ) -> bool {
+        use std::path::Component;
+        if p.is_empty() || requested.components().any(|c| c == Component::ParentDir) {
+            return false;
+        }
+        // The nearest folder that still exists must resolve inside the workspace.
+        let mut inside = false;
+        for ancestor in full.ancestors().skip(1) {
+            if let Ok(canonical) = tokio::fs::canonicalize(ancestor).await {
+                inside = canonical.starts_with(&self.workspace_root);
+                break;
+            }
+        }
+        inside
+            && self
+                .run_git(&[
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--error-unmatch",
+                    "--",
+                    p,
+                ])
+                .await
+                .is_ok()
     }
 
     /// Create a commit with the given message.
