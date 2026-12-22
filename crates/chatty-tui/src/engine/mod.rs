@@ -2971,25 +2971,35 @@ mod tests {
     /// AGE-1316: the sender says what a turn is; the text does not.
     #[tokio::test]
     async fn typed_text_that_starts_like_a_follow_up_is_the_persons_turn() {
+        // Only a human turn takes the team's first-turn instruction, so
+        // whether it was taken shows the kind the send path gave the turn.
         let (mut engine, _event_rx) = test_engine().await;
-        let input = engine
-            .prepare_send(
-                QueuedSend::message("DEADLINE: Friday, fix the login".to_string()),
-                TurnKind::Human,
-                true,
-            )
-            .unwrap();
-        assert_eq!(input.kind, TurnKind::Human);
+        engine.pending_first_turn = Some("read_skill x and follow it.".to_string());
+        engine.send_message("DEADLINE: Friday, fix the login".to_string());
+        assert!(
+            engine.pending_first_turn.is_none(),
+            "typed text is the person's turn, whatever it starts with"
+        );
+        let bubble = engine
+            .transcript
+            .messages
+            .iter()
+            .find(|m| matches!(m.role, MessageRole::User))
+            .expect("the person's bubble")
+            .text();
+        assert_eq!(
+            bubble,
+            "read_skill x and follow it.\n\nDEADLINE: Friday, fix the login"
+        );
 
         let (mut engine, _event_rx) = test_engine().await;
-        let input = engine
-            .prepare_send(
-                QueuedSend::message("keep going".to_string()),
-                TurnKind::ProtocolFollowUp,
-                false,
-            )
-            .unwrap();
-        assert_eq!(input.kind, TurnKind::ProtocolFollowUp);
+        engine.pending_first_turn = Some("read_skill x and follow it.".to_string());
+        engine.send_protocol_follow_up("keep going".to_string());
+        assert!(engine.is_streaming, "the follow-up started a turn");
+        assert!(
+            engine.pending_first_turn.is_some(),
+            "a follow-up leaves the instruction for the person's turn"
+        );
     }
 
     /// AGE-482: Stop keeps the queue; the turn's cancelled end fires nothing.
