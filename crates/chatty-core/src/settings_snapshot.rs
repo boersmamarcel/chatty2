@@ -433,6 +433,7 @@ mod tests {
                 git_enabled: true,
                 browser_enabled: true,
                 browser_no_sandbox: true,
+                code_no_sandbox: true,
                 browser_upstream_proxy: Some("http://172.16.0.1:8090".to_string()),
                 browser_upstream_token: Some("token".to_string()),
                 browser_trace_path: Some("outputs/browser/session.har".to_string()),

@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::RwLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -163,7 +164,7 @@ pub struct LocalRunner {
     workspace: Option<WorkspaceFactory>,
     /// The root's workspace: where a task given without a spawn context
     /// gets its tree (BI-5).
-    workspace_root: Option<String>,
+    workspace_root: SharedWorkspaceRoot,
     /// The team's verification command for this agent, from the root's
     /// settings (AGE-406).
     verification: Option<String>,
@@ -177,7 +178,19 @@ pub struct LocalRunner {
     handoff: Option<HandoffContract>,
 }
 
+/// A workspace root many runners read and one owner writes (see
+/// [`LocalRunner::with_shared_workspace_root`]).
+pub type SharedWorkspaceRoot = Arc<RwLock<Option<String>>>;
+
 impl LocalRunner {
+    /// The root's workspace as it is right now.
+    pub fn workspace_root(&self) -> Option<String> {
+        self.workspace_root
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// `executable` is the chatty binary to spawn; `registry` is the one the
     /// gateway serves, so a spawned worker is reachable by name.
     pub fn new(executable: impl Into<PathBuf>, registry: ParticipantRegistry) -> Self {
@@ -190,7 +203,7 @@ impl LocalRunner {
             executable: executable.into(),
             args: Vec::new(),
             workspace: None,
-            workspace_root: None,
+            workspace_root: Arc::new(RwLock::new(None)),
             verification: None,
             registry,
             endpoint: None,
@@ -239,6 +252,14 @@ impl LocalRunner {
     /// its tree (BI-5). A sub-leader's worker gets its tree under the
     /// sub-leader's, from the task's spawn context.
     pub fn with_workspace_root(mut self, root: Option<String>) -> Self {
+        self.workspace_root = Arc::new(RwLock::new(root));
+        self
+    }
+
+    /// As [`with_workspace_root`](Self::with_workspace_root), over a handle
+    /// the caller keeps: every runner given the same handle reads the root
+    /// it holds at spawn time, so a `/cd` after start-up reaches them all.
+    pub fn with_shared_workspace_root(mut self, root: SharedWorkspaceRoot) -> Self {
         self.workspace_root = root;
         self
     }
@@ -362,7 +383,7 @@ impl LocalRunner {
             },
             None => WorkspaceRequest {
                 worker: name.clone(),
-                workspace_root: self.workspace_root.clone(),
+                workspace_root: self.workspace_root(),
                 base_branch: None,
                 verification: self.verification.clone(),
                 attach: task.attach.clone(),
@@ -575,8 +596,8 @@ impl VirtualAgent for LocalRunner {
         LocalRunner::registry(self)
     }
 
-    fn workspace_root(&self) -> Option<&str> {
-        self.workspace_root.as_deref()
+    fn workspace_root(&self) -> Option<String> {
+        LocalRunner::workspace_root(self)
     }
 
     fn verification(&self) -> Option<&str> {
@@ -1108,6 +1129,14 @@ mod tests {
         assert!(second.is_ok());
         assert_eq!(runner.queue_depth(), 0);
         assert!(runner.endpoint().is_none());
+    }
+
+    /// AGE-3616: a runner given a fixed root and never updated keeps it.
+    #[test]
+    fn a_runner_with_a_fixed_workspace_root_reports_it() {
+        let runner = LocalRunner::new("/bin/sh", ParticipantRegistry::new())
+            .with_workspace_root(Some("/work/a".to_string()));
+        assert_eq!(runner.workspace_root(), Some("/work/a".to_string()));
     }
 
     #[test]

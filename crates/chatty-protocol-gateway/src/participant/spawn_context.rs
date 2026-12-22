@@ -47,7 +47,7 @@ impl Target {
     pub fn of(runner: &dyn VirtualAgent) -> Self {
         Self {
             name: runner.agent_name().to_string(),
-            workspace_root: runner.workspace_root().map(str::to_string),
+            workspace_root: runner.workspace_root(),
             verification: runner.verification().map(str::to_string),
             endpoint: runner.endpoint().map(str::to_string),
         }

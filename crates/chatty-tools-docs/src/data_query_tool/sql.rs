@@ -12,18 +12,8 @@ pub(super) fn escape_sql_string(value: &str) -> String {
     value.replace('\'', "''")
 }
 
-/// What the innermost bracket of the scan is.
-#[derive(Clone, Copy, PartialEq)]
-enum FrameKind {
-    /// Top level, a plain group, or a function call.
-    Plain,
-    /// The brackets of `IN (…)`.
-    InList,
-}
-
 #[derive(Clone)]
 struct Frame {
-    kind: FrameKind,
     /// Lower-case name of the function whose brackets these are (a `[…]`
     /// list belongs to the function around it).
     func: Option<String>,
@@ -140,8 +130,24 @@ fn text_is_value(prev: &str, prev2: &str, top: &Frame) -> bool {
     if matches!(prev, "=" | "==") {
         return true;
     }
+    if prev == "FROM" && prev2 == "DISTINCT" {
+        // `IS [NOT] DISTINCT FROM 'x'` compares values.
+        return true;
+    }
     let after_to = prev == "TO" && prev2 != "SIMILAR";
-    if matches!(prev, "FROM" | "JOIN" | "ATTACH" | "COPY") || after_to {
+    if matches!(
+        prev,
+        "FROM"
+            | "JOIN"
+            | "ATTACH"
+            | "COPY"
+            | "PIVOT"
+            | "UNPIVOT"
+            | "DESCRIBE"
+            | "SUMMARIZE"
+            | "TABLE"
+    ) || after_to
+    {
         return false;
     }
     if prev == "," && top.in_from {
@@ -156,7 +162,7 @@ fn text_is_value(prev: &str, prev2: &str, top: &Frame) -> bool {
     {
         return true;
     }
-    top.kind == FrameKind::InList || top.func.is_some()
+    true
 }
 
 pub(super) fn rewrite_query_file_literals(
@@ -169,7 +175,6 @@ pub(super) fn rewrite_query_file_literals(
     let mut prev = String::new();
     let mut prev2 = String::new();
     let mut stack = vec![Frame {
-        kind: FrameKind::Plain,
         func: None,
         in_from: false,
     }];
@@ -270,7 +275,6 @@ pub(super) fn rewrite_query_file_literals(
                 }
             } else if prev == "IN" {
                 Frame {
-                    kind: FrameKind::InList,
                     func: None,
                     in_from: false,
                 }
@@ -278,13 +282,11 @@ pub(super) fn rewrite_query_file_literals(
                 && !NON_FUNCTION_WORDS.contains(&prev.as_str())
             {
                 Frame {
-                    kind: FrameKind::Plain,
                     func: Some(prev.to_ascii_lowercase()),
                     in_from: false,
                 }
             } else {
                 Frame {
-                    kind: FrameKind::Plain,
                     func: top.func,
                     in_from: false,
                 }
@@ -316,7 +318,7 @@ pub(super) fn rewrite_query_file_literals(
             rewritten.push_str(&word);
             let upper = word.to_ascii_uppercase();
             let top = stack.last_mut().expect("the base frame stays");
-            if matches!(upper.as_str(), "FROM" | "JOIN") {
+            if matches!(upper.as_str(), "FROM" | "JOIN") && prev != "DISTINCT" {
                 top.in_from = true;
             } else if CLAUSE_WORDS.contains(&upper.as_str()) {
                 top.in_from = false;
@@ -513,6 +515,14 @@ mod tests {
             "SELECT * FROM t WHERE a SIMILAR TO 'a/.*'",
             "SELECT CASE WHEN a THEN 'N/A' ELSE 'x/y' END FROM t",
             "SELECT 'N/A' FROM t",
+            "SELECT title, 'N/A' AS s FROM t",
+            "SELECT a, '?' FROM t",
+            "SELECT a, 'x.csv' AS src FROM t",
+            "SELECT j->'$.items[*].p' FROM t",
+            "SELECT * FROM (VALUES ('a/b'))",
+            "SELECT * FROM t WHERE 'N/A' <> s",
+            "SELECT * FROM t WHERE s IS DISTINCT FROM 'N/A'",
+            "SELECT * FROM t WHERE s = ('N/A')",
         ] {
             assert_eq!(rewrite(sql, &root), sql);
         }

@@ -32,6 +32,48 @@ impl ShellSession {
         }
     }
 
+    /// The bubblewrap a caller outside the shell uses by default: `bwrap`
+    /// from `PATH`.
+    pub(crate) fn default_bwrap() -> &'static str {
+        BWRAP
+    }
+
+    /// The program and arguments that run one `command` (program first) in
+    /// the shell's sandbox: bubblewrap on Linux, sandbox-exec on macOS, with
+    /// `workspace_dir` writable and the network off when
+    /// `network_isolation`. `Err` carries why the sandbox cannot run here
+    /// ([`Self::sandbox_check`]); then the command must not run at all.
+    pub(crate) fn sandboxed_command(
+        workspace_dir: &Option<String>,
+        network_isolation: bool,
+        bwrap: &str,
+        command: &[String],
+    ) -> Result<(String, Vec<String>)> {
+        Self::sandbox_check(bwrap, network_isolation)
+            .map_err(|reason| anyhow!("sandbox unavailable: {reason}"))?;
+
+        #[cfg(target_os = "linux")]
+        {
+            let mut args = Self::bwrap_args(workspace_dir, network_isolation, None);
+            args.extend(command.iter().cloned());
+            Ok((bwrap.to_string(), args))
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let profile = Self::build_macos_sandbox_profile(workspace_dir, network_isolation)?;
+            let mut args = vec!["-p".to_string(), profile];
+            args.extend(command.iter().cloned());
+            Ok(("sandbox-exec".to_string(), args))
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (workspace_dir, command);
+            Err(anyhow!("Sandboxing not supported on this platform"))
+        }
+    }
+
     /// The bubblewrap to run: `bwrap` from `PATH` (tests: a fake).
     pub(super) fn bwrap(&self) -> &str {
         #[cfg(test)]
@@ -60,7 +102,7 @@ impl ShellSession {
     ) -> Result<TerminalConfig> {
         #[cfg(target_os = "linux")]
         {
-            let mut args = Self::bwrap_args(workspace_dir, network_isolation, session_dir);
+            let mut args = Self::bwrap_args(workspace_dir, network_isolation, Some(session_dir));
             args.push("/bin/bash".into());
             args.extend(bash_args());
             Ok(TerminalConfig {
@@ -98,7 +140,7 @@ impl ShellSession {
     pub(super) fn bwrap_args(
         workspace_dir: &Option<String>,
         network_isolation: bool,
-        session_dir: &std::path::Path,
+        session_dir: Option<&std::path::Path>,
     ) -> Vec<String> {
         let mut args: Vec<String> = [
             // Bind essential system directories as read-only
@@ -139,9 +181,12 @@ impl ShellSession {
         }
 
         // The session directory (runner and command files), read-only, at
-        // its own path: after `--tmpfs /tmp`, so it shows through that.
-        let session_dir = session_dir.to_string_lossy().into_owned();
-        args.extend(["--ro-bind".into(), session_dir.clone(), session_dir]);
+        // its own path: after `--tmpfs /tmp`, so it shows through that. A
+        // one-off command (see [`Self::sandboxed_command`]) has none.
+        if let Some(session_dir) = session_dir {
+            let session_dir = session_dir.to_string_lossy().into_owned();
+            args.extend(["--ro-bind".into(), session_dir.clone(), session_dir]);
+        }
 
         // Bind workspace at its original path so existing path references work
         if let Some(workspace) = workspace_dir {
@@ -345,7 +390,7 @@ fn probe_bwrap(bwrap: &str, network_isolation: bool) -> Result<(), String> {
 fn run_bwrap_probe(bwrap: &str, network_isolation: bool) -> Result<(), String> {
     use std::io::Read;
     let dir = session_dir().map_err(|e| e.to_string())?;
-    let mut args = ShellSession::bwrap_args(&None, network_isolation, dir.path());
+    let mut args = ShellSession::bwrap_args(&None, network_isolation, Some(dir.path()));
     args.extend(["/bin/bash", "--norc", "--noprofile", "-c", "true"].map(String::from));
     let mut child = chatty_guard::process::command(bwrap)
         .args(&args)
