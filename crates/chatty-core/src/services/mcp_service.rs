@@ -1275,7 +1275,9 @@ mod tests {
                     let response = if first
                         .starts_with("GET /.well-known/oauth-authorization-server")
                     {
-                        let body = r#"{"authorization_endpoint":"https://auth.example.com/authorize","token_endpoint":"https://auth.example.com/token"}"#;
+                        let body = format!(
+                            r#"{{"issuer":"http://127.0.0.1:{port}/mcp","authorization_endpoint":"https://auth.example.com/authorize","token_endpoint":"https://auth.example.com/token"}}"#
+                        );
                         format!(
                             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                             body.len()
