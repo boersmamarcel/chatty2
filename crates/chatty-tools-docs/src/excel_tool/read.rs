@@ -7,6 +7,7 @@ use std::sync::Arc;
 use chatty_guard::filesystem_service::FileSystemService;
 
 use super::ExcelToolError;
+use super::formula_eval::col_letters;
 use super::parsing::{calamine_to_json, format_markdown_table, parse_range};
 
 #[derive(Deserialize, Serialize)]
@@ -27,9 +28,27 @@ pub struct ReadExcelOutput {
     pub selected_sheet: String,
     pub dimensions: String,
     pub total_rows: usize,
+    /// The cell the first value of the first row comes from, such as `B3`.
+    pub first_cell: String,
     pub rows_returned: usize,
     pub data: Vec<Vec<Value>>,
     pub markdown_preview: String,
+}
+
+/// A cell as JSON. A date becomes ISO text; the rest goes through
+/// `calamine_to_json`.
+fn cell_to_json(cell: &calamine::Data) -> Value {
+    match cell {
+        calamine::Data::DateTime(dt) if dt.is_datetime() => {
+            let (y, mo, d, h, mi, s, _) = dt.to_ymd_hms_milli();
+            if (h, mi, s) == (0, 0, 0) {
+                Value::String(format!("{y:04}-{mo:02}-{d:02}"))
+            } else {
+                Value::String(format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}"))
+            }
+        }
+        other => calamine_to_json(other),
+    }
 }
 
 #[derive(Clone)]
@@ -129,40 +148,46 @@ impl Tool for ReadExcelTool {
         let total_rows = range_data.height();
         let total_cols = range_data.width();
 
-        // Convert to JSON rows, optionally filtering by range
+        // Build at most max_rows + 1 rows (header + max_rows data rows).
+        let keep = max_rows.saturating_add(1);
         let mut rows: Vec<Vec<Value>> = Vec::new();
+        let total_named;
+        let first_cell;
 
         if let Some(ref range_str) = args.range {
             let ((sr, sc), (er, ec)) = parse_range(range_str)?;
-            for r in sr..=er {
-                let mut row_data = Vec::new();
-                for c in sc..=ec {
-                    let val = range_data
-                        .get((r as usize, c as usize))
-                        .map(calamine_to_json)
-                        .unwrap_or(Value::Null);
-                    row_data.push(val);
-                }
+            total_named = if er >= sr { (er - sr) as usize + 1 } else { 0 };
+            first_cell = format!("{}{}", col_letters(sc), sr as u64 + 1);
+            // `get_value` takes the position on the sheet; `get` counts from
+            // the first used cell.
+            for r in (sr..=er).take(keep) {
+                let row_data = (sc..=ec)
+                    .map(|c| {
+                        range_data
+                            .get_value((r, u32::from(c)))
+                            .map(cell_to_json)
+                            .unwrap_or(Value::Null)
+                    })
+                    .collect();
                 rows.push(row_data);
             }
         } else {
-            for r in 0..total_rows {
-                let mut row_data = Vec::new();
-                for c in 0..total_cols {
-                    let val = range_data
-                        .get((r, c))
-                        .map(calamine_to_json)
-                        .unwrap_or(Value::Null);
-                    row_data.push(val);
-                }
+            total_named = total_rows;
+            first_cell = match range_data.start() {
+                Some((r, c)) => format!("{}{}", col_letters(c as u16), r as u64 + 1),
+                None => "A1".to_string(),
+            };
+            for r in 0..total_rows.min(keep) {
+                let row_data = (0..total_cols)
+                    .map(|c| {
+                        range_data
+                            .get((r, c))
+                            .map(cell_to_json)
+                            .unwrap_or(Value::Null)
+                    })
+                    .collect();
                 rows.push(row_data);
             }
-        }
-
-        // Cap to max_rows (keep header + max_rows data rows)
-        let rows_returned = rows.len();
-        if rows.len() > max_rows + 1 {
-            rows.truncate(max_rows + 1);
         }
         let rows_returned_final = rows.len();
 
@@ -174,10 +199,126 @@ impl Tool for ReadExcelTool {
             sheet_names,
             selected_sheet,
             dimensions,
-            total_rows: rows_returned,
+            total_rows: total_named,
+            first_cell,
             rows_returned: rows_returned_final,
             data: rows,
             markdown_preview,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
+
+    async fn read(
+        dir: &std::path::Path,
+        range: Option<&str>,
+        max_rows: Option<usize>,
+    ) -> ReadExcelOutput {
+        let service = Arc::new(FileSystemService::new(dir.to_str().unwrap()).await.unwrap());
+        ReadExcelTool::new(service)
+            .call(
+                &mut ToolContext::new(),
+                ReadExcelArgs {
+                    path: dir.join("t.xlsx").to_str().unwrap().to_string(),
+                    sheet: None,
+                    range: range.map(String::from),
+                    max_rows,
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Values only in B3:D5: 1..=9 row by row.
+    fn offset_sheet(dir: &std::path::Path) {
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        for r in 0..3u32 {
+            for c in 0..3u16 {
+                ws.write_number(2 + r, 1 + c, f64::from(r * 3 + u32::from(c) + 1))
+                    .unwrap();
+            }
+        }
+        wb.save(dir.join("t.xlsx")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn range_counts_from_a1_not_first_used_cell() {
+        let tmp = tempfile::tempdir().unwrap();
+        offset_sheet(tmp.path());
+        let out = read(tmp.path(), Some("B3:C4"), None).await;
+        assert_eq!(out.first_cell, "B3");
+        assert_eq!(
+            out.data,
+            vec![
+                vec![Value::from(1.0), Value::from(2.0)],
+                vec![Value::from(4.0), Value::from(5.0)]
+            ]
+        );
+        let out = read(tmp.path(), Some("A1:B3"), None).await;
+        assert_eq!(out.first_cell, "A1");
+        assert_eq!(out.data.len(), 3);
+        assert_eq!(out.data[0], vec![Value::Null, Value::Null]);
+        assert_eq!(out.data[2], vec![Value::Null, Value::from(1.0)]);
+    }
+
+    #[tokio::test]
+    async fn no_range_reports_where_data_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        offset_sheet(tmp.path());
+        let out = read(tmp.path(), None, None).await;
+        assert_eq!(out.first_cell, "B3");
+        assert_eq!(out.total_rows, 3);
+        assert_eq!(out.data[0][0], Value::from(1.0));
+    }
+
+    #[tokio::test]
+    async fn huge_range_builds_only_max_rows_plus_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        offset_sheet(tmp.path());
+        let out = read(tmp.path(), Some("A1:D1048576"), Some(10)).await;
+        assert_eq!(out.data.len(), 11);
+        assert_eq!(out.rows_returned, 11);
+        assert_eq!(out.total_rows, 1_048_576);
+    }
+
+    #[tokio::test]
+    async fn dates_read_as_iso_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        let date = Format::new().set_num_format("yyyy-mm-dd");
+        let stamp = Format::new().set_num_format("yyyy-mm-dd hh:mm:ss");
+        ws.write_datetime_with_format(0, 0, ExcelDateTime::from_ymd(2024, 1, 1).unwrap(), &date)
+            .unwrap();
+        ws.write_datetime_with_format(
+            0,
+            1,
+            ExcelDateTime::from_ymd(2024, 1, 1)
+                .unwrap()
+                .and_hms(12, 0, 0)
+                .unwrap(),
+            &stamp,
+        )
+        .unwrap();
+        wb.save(tmp.path().join("t.xlsx")).unwrap();
+        let out = read(tmp.path(), None, None).await;
+        assert_eq!(out.data[0][0], Value::from("2024-01-01"));
+        assert_eq!(out.data[0][1], Value::from("2024-01-01 12:00:00"));
+    }
+
+    #[tokio::test]
+    async fn empty_sheet_still_previews() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut wb = Workbook::new();
+        wb.add_worksheet();
+        wb.save(tmp.path().join("t.xlsx")).unwrap();
+        let out = read(tmp.path(), None, None).await;
+        assert_eq!(out.markdown_preview, "(empty sheet)");
+        assert_eq!(out.first_cell, "A1");
     }
 }
