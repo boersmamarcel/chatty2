@@ -190,6 +190,7 @@ use rig_core::completion::Message;
 use crate::models::token_usage::ApiCallUsage;
 use crate::services::context_compaction::Summarizer;
 use crate::settings::models::models_store::ModelConfig;
+use crate::token_budget::cache::TextTokenCache;
 use crate::token_budget::counter::TokenCounter;
 
 pub use self::budget::ASSUMED_CONTEXT_WINDOW;
@@ -315,6 +316,8 @@ pub struct ContextShaper {
 struct Inner {
     settings: ContextShaperSettings,
     counter: TokenCounter,
+    /// Token counts by text, so a long history is not counted again on every call.
+    text_tokens: TextTokenCache,
     context_window: Option<usize>,
     /// Preamble plus tool schemas, in tokens. Zero until the factory measures
     /// it, which only makes the guard more lenient, never wrong in the other
@@ -349,6 +352,13 @@ struct Inner {
 }
 
 impl ContextShaper {
+    /// A message's tokens, each text counted once (cached by text).
+    fn count_message(&self, message: &Message) -> usize {
+        self.inner.counter.count_message_with(message, &|text| {
+            self.inner.text_tokens.count(text, &self.inner.counter)
+        })
+    }
+
     /// A guard for `model_config`: its `max_context_window` when it has one,
     /// its `max_tokens` as the reply reserve when set, its tokenizer.
     pub fn for_model(model_config: &ModelConfig) -> Self {
@@ -379,6 +389,7 @@ impl ContextShaper {
             inner: Arc::new(Inner {
                 settings,
                 counter,
+                text_tokens: TextTokenCache::new(),
                 context_window,
                 base_tokens: AtomicUsize::new(0),
                 summarizer: OnceLock::new(),

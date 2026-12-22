@@ -121,25 +121,35 @@ impl TokenCounter {
     /// serialized into the request — so it is counted by its serialized form
     /// (AGE-504); every native chatty tool returns one.
     pub fn count_message(&self, message: &Message) -> usize {
+        self.count_message_with(message, &|text| self.count(text))
+    }
+
+    /// [`count_message`](Self::count_message) with the counting of each text
+    /// supplied by the caller (a cache, say). Images, audio and documents keep
+    /// their fixed cost and never reach `count`.
+    pub fn count_message_with(&self, message: &Message, count: &dyn Fn(&str) -> usize) -> usize {
         match message {
-            Message::System { content } => self.count(content),
-            Message::User { content } => content.iter().map(|c| self.count_user_content(c)).sum(),
+            Message::System { content } => count(content),
+            Message::User { content } => content
+                .iter()
+                .map(|c| Self::count_user_content(c, count))
+                .sum(),
             Message::Assistant(rig_core::message::AssistantMessage { content, .. }) => content
                 .iter()
-                .map(|c| self.count_assistant_content(c))
+                .map(|c| Self::count_assistant_content(c, count))
                 .sum(),
         }
     }
 
-    fn count_user_content(&self, content: &UserContent) -> usize {
+    fn count_user_content(content: &UserContent, count: &dyn Fn(&str) -> usize) -> usize {
         match content {
-            UserContent::Text(text) => self.count(&text.text),
+            UserContent::Text(text) => count(&text.text),
             UserContent::ToolResult(tool_result) => tool_result
                 .content
                 .iter()
                 .map(|item| match item {
-                    ToolResultContent::Text(text) => self.count(&text.text),
-                    ToolResultContent::Json { value } => self.count(&value.to_string()),
+                    ToolResultContent::Text(text) => count(&text.text),
+                    ToolResultContent::Json { value } => count(&value.to_string()),
                     ToolResultContent::Image(_) => NON_TEXT_CONTENT_TOKENS,
                 })
                 .sum(),
@@ -150,16 +160,15 @@ impl TokenCounter {
         }
     }
 
-    fn count_assistant_content(&self, content: &AssistantContent) -> usize {
+    fn count_assistant_content(content: &AssistantContent, count: &dyn Fn(&str) -> usize) -> usize {
         match content {
-            AssistantContent::Text(text) => self.count(&text.text),
+            AssistantContent::Text(text) => count(&text.text),
             AssistantContent::ToolCall(tool_call) => {
-                self.count(&tool_call.function.name)
-                    + self.count(&tool_call.function.arguments_json())
+                count(&tool_call.function.name) + count(&tool_call.function.arguments_json())
             }
             // Reasoning a provider sends back is resent with the history and
             // billed as prompt (AGE-2326).
-            AssistantContent::Reasoning(reasoning) => self.count(&reasoning.text),
+            AssistantContent::Reasoning(reasoning) => count(&reasoning.text),
             _ => 0,
         }
     }
