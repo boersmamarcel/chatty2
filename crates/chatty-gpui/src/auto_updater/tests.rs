@@ -324,3 +324,135 @@ fn should_poll_retries_after_error_but_not_while_busy() {
     )));
     assert!(!should_poll(&AutoUpdateStatus::Installing));
 }
+
+// --- Download and request time limits (AGE-3475) ---
+
+mod timeouts {
+    use super::*;
+    use std::future::Future;
+    use std::time::Instant;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    /// Test-sized silence limit for the download client. Generous, because a
+    /// loaded CI box or a swapping VM can stall a test process for ~1 s.
+    const READ_TIMEOUT: Duration = Duration::from_millis(1500);
+    /// Gap between two pieces of the slow download: well inside READ_TIMEOUT.
+    const PIECE_GAP: Duration = Duration::from_millis(300);
+    /// Pieces of the slow download: 15 x 300 ms = 4.5 s, 3x READ_TIMEOUT.
+    const PIECES: usize = 15;
+    /// How long a test waits for a failure it expects.
+    const TEST_LIMIT: Duration = Duration::from_secs(6);
+    /// How long a silent server stays silent: far past TEST_LIMIT.
+    const SILENCE: Duration = Duration::from_secs(30);
+
+    /// Serve one connection on a local port: read the request, then hand the
+    /// stream to `handler`. Returns the URL.
+    async fn serve<F, Fut>(handler: F) -> String
+    where
+        F: FnOnce(TcpStream) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                handler(stream).await;
+            }
+        });
+        format!("http://{addr}/file")
+    }
+
+    async fn head(stream: &mut TcpStream, len: usize) {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n");
+        let _ = stream.write_all(head.as_bytes()).await;
+        let _ = stream.flush().await;
+    }
+
+    fn client() -> reqwest::Client {
+        build_download_client(Duration::from_secs(5), READ_TIMEOUT).unwrap()
+    }
+
+    #[tokio::test]
+    async fn slow_download_in_small_pieces_completes() {
+        // Many pieces, each well inside the read timeout, several read
+        // timeouts in all: a whole-request `timeout` would cut this off.
+        let url = serve(|mut s| async move {
+            head(&mut s, PIECES * 100).await;
+            for _ in 0..PIECES {
+                tokio::time::sleep(PIECE_GAP).await;
+                let _ = s.write_all(&[7u8; 100]).await;
+                let _ = s.flush().await;
+            }
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        let mut last = 0.0f32;
+        download_to_file(&client(), &url, &path, |p| last = p)
+            .await
+            .expect("slow but steady download must finish");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            (PIECES * 100) as u64
+        );
+        assert_eq!(last, 1.0);
+    }
+
+    #[tokio::test]
+    async fn silent_server_stops_download() {
+        let url = serve(|mut s| async move {
+            head(&mut s, 1000).await;
+            let _ = s.write_all(&[1u8; 500]).await;
+            let _ = s.flush().await;
+            tokio::time::sleep(SILENCE).await;
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let res = download_to_file(&client(), &url, &dir.path().join("f.bin"), |_| {}).await;
+        let elapsed = start.elapsed();
+        assert!(res.is_err(), "a stalled download must fail");
+        assert!(elapsed >= READ_TIMEOUT, "failed before the read timeout");
+        assert!(elapsed < TEST_LIMIT, "failed too late: {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn short_body_is_an_error() {
+        let url = serve(|mut s| async move {
+            head(&mut s, 1000).await;
+            let _ = s.write_all(&[1u8; 500]).await;
+            let _ = s.flush().await;
+            // dropped here: the connection closes after 500 bytes
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let err = download_to_file(&client(), &url, &dir.path().join("f.bin"), |_| {})
+            .await
+            .expect_err("500 of 1000 bytes must not be success");
+        let msg = err.to_string();
+        assert!(msg.contains("truncated"), "{msg}");
+        assert!(msg.contains("500 of 1000"), "{msg}");
+        assert!(!msg.to_lowercase().contains("checksum"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn api_client_gives_up_on_a_server_that_never_answers() {
+        let url = serve(|_s| async move {
+            tokio::time::sleep(SILENCE).await;
+        })
+        .await;
+        let client = build_api_client(
+            reqwest::header::HeaderMap::new(),
+            Duration::from_secs(5),
+            READ_TIMEOUT,
+        )
+        .unwrap();
+        let start = Instant::now();
+        let res = client.get(&url).send().await;
+        assert!(res.is_err(), "an unanswered request must fail");
+        assert!(start.elapsed() < TEST_LIMIT, "failed too late");
+    }
+}

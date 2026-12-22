@@ -136,13 +136,36 @@ pub(super) async fn download_update(asset: ReleaseAsset, cx: &mut AsyncApp) {
     }
 }
 
-/// Download a file with progress tracking
+/// Download a file with progress tracking, reporting to the updater status.
 pub(super) async fn download_file(
     url: &str,
-    path: &PathBuf,
+    path: &std::path::Path,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = chatty_guard::http_client::default_client(120);
+    let client = build_download_client(DOWNLOAD_CONNECT_TIMEOUT, DOWNLOAD_READ_TIMEOUT)?;
+    download_to_file(&client, url, path, |progress| {
+        cx.update(|cx| {
+            cx.update_global::<AutoUpdater, _>(|updater, _cx| {
+                updater.status = AutoUpdateStatus::Downloading(progress);
+            });
+        })
+        .map_err(|e| warn!(error = ?e, "Failed to update auto-updater UI"))
+        .ok();
+    })
+    .await
+}
+
+/// Stream `url` into `path`, calling `on_progress` (0.0..=1.0) after each
+/// piece when the server stated a length. Needs no `AsyncApp`, so tests use it.
+///
+/// Fails when the stream stalls (the client's `read_timeout`), breaks, or ends
+/// with fewer bytes than the `Content-Length` promised.
+pub(super) async fn download_to_file(
+    client: &reqwest::Client,
+    url: &str,
+    path: &std::path::Path,
+    mut on_progress: impl FnMut(f32),
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let response = client.get(url).send().await?;
 
     if !response.status().is_success() {
@@ -155,23 +178,44 @@ pub(super) async fn download_file(
     let mut stream = response.bytes_stream();
 
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
+        let chunk =
+            match chunk {
+                Ok(chunk) => chunk,
+                Err(e) if e.is_timeout() => {
+                    return Err(format!(
+                    "Download stalled: no data for too long after {downloaded} of {} bytes: {e}",
+                    if total_size > 0 { total_size.to_string() } else { "?".to_string() }
+                )
+                .into());
+                }
+                Err(e) if total_size > 0 && downloaded < total_size => {
+                    return Err(truncated(downloaded, total_size, Some(&e)).into());
+                }
+                Err(e) => return Err(e.into()),
+            };
         file.write_all(&chunk).await?;
         downloaded += chunk.len() as u64;
 
-        // Update progress
         if total_size > 0 {
-            let progress = downloaded as f32 / total_size as f32;
-            cx.update(|cx| {
-                cx.update_global::<AutoUpdater, _>(|updater, _cx| {
-                    updater.status = AutoUpdateStatus::Downloading(progress);
-                });
-            })
-            .map_err(|e| warn!(error = ?e, "Failed to update auto-updater UI"))
-            .ok();
+            on_progress((downloaded as f32 / total_size as f32).min(1.0));
         }
     }
 
     file.flush().await?;
+
+    if total_size > 0 && downloaded < total_size {
+        return Err(truncated(downloaded, total_size, None).into());
+    }
     Ok(())
+}
+
+/// The error for a body shorter than its `Content-Length`.
+fn truncated(downloaded: u64, total_size: u64, cause: Option<&reqwest::Error>) -> String {
+    let mut msg = format!(
+        "Download truncated: received {downloaded} of {total_size} bytes (connection closed early)"
+    );
+    if let Some(e) = cause {
+        msg.push_str(&format!(": {e}"));
+    }
+    msg
 }
