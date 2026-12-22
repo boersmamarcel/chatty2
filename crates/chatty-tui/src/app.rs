@@ -1361,6 +1361,32 @@ mod tests {
         assert!(input.peek_input().is_empty());
     }
 
+    /// An engine that can start a turn, so a stray send shows as a user row.
+    async fn ready_engine() -> ChatEngine {
+        use chatty_core::factories::agent_factory::{AgentBuildContext, AgentServices};
+        let _ = chatty_core::init_repositories();
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        let model = ModelConfig::new(
+            "m1".to_string(),
+            "Test Model".to_string(),
+            ProviderType::Ollama,
+            "llama3.2".to_string(),
+        );
+        let provider = ProviderConfig::new("Ollama".to_string(), ProviderType::Ollama);
+        let conversation = chatty_core::models::Conversation::new(
+            "c1".to_string(),
+            "New Chat".to_string(),
+            &model,
+            &provider,
+            AgentBuildContext::from_services(AgentServices::default()),
+        )
+        .await
+        .expect("conversation should build without network access");
+        engine.session.set_conversation(Some(conversation));
+        engine.is_ready = true;
+        engine
+    }
+
     fn user_rows(engine: &ChatEngine) -> Vec<String> {
         engine
             .transcript
@@ -1373,9 +1399,9 @@ mod tests {
 
     /// AGE-3611: an idle `/bg` runs the command and stops; it never goes on
     /// to send the emptied input as a user message.
-    #[test]
-    fn idle_bg_does_not_send_an_empty_message() {
-        let mut engine = test_engine(ExecutionSettingsModel::default());
+    #[tokio::test]
+    async fn idle_bg_does_not_send_an_empty_message() {
+        let mut engine = ready_engine().await;
         let mut input = InputState::new();
         input.set_input_text("/bg");
         press_enter(&mut engine, &mut input);
@@ -1414,9 +1440,9 @@ mod tests {
         assert!(input.peek_input().is_empty());
     }
 
-    #[test]
-    fn idle_now_queues_no_extra_empty_message() {
-        let mut engine = test_engine(ExecutionSettingsModel::default());
+    #[tokio::test]
+    async fn idle_now_queues_no_extra_empty_message() {
+        let mut engine = ready_engine().await;
         let mut input = InputState::new();
         input.set_input_text("/now fix it");
         press_enter(&mut engine, &mut input);
@@ -1425,15 +1451,13 @@ mod tests {
         assert!(input.peek_input().is_empty());
     }
 
-    #[test]
-    fn idle_plain_message_still_goes_to_the_engine() {
-        let mut engine = test_engine(ExecutionSettingsModel::default());
+    #[tokio::test]
+    async fn idle_plain_message_still_goes_to_the_engine() {
+        let mut engine = ready_engine().await;
         let mut input = InputState::new();
         input.set_input_text("hello");
         press_enter(&mut engine, &mut input);
         assert!(input.peek_input().is_empty());
-        // The unready test engine drops the send; what matters is that the
-        // input went to the engine and no command ran in its place.
-        assert!(engine.transcript.messages.is_empty());
+        assert_eq!(user_rows(&engine), ["hello"]);
     }
 }
