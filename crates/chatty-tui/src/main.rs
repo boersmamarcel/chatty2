@@ -37,6 +37,7 @@ use tracing::{info, warn};
 
 use discovery::{
     discover_ollama, discover_openai_compat, inject_discovered, normalize_openai_compat_base_url,
+    unknown_window_notice,
 };
 use engine::{ChatEngine, ChatEngineConfig};
 use events::AppEvent;
@@ -344,6 +345,14 @@ async fn run(cli: Cli, usage: headless::usage_file::UsageRecorder) -> Result<()>
     // Resolve which model to use: the spec's (--model already applied to
     // it), else the roster's default.
     let mut model_config = resolve_model(spec.agent.model.as_deref(), &models)?;
+
+    // These runs compact their history for the window; nobody is there to
+    // notice that it was guessed.
+    if (cli.headless || cli.pipe || cli.participant_fd.is_some())
+        && let Some(notice) = unknown_window_notice(&model_config)
+    {
+        eprintln!("{notice}");
+    }
 
     // --think (AGE-455): explicit override of the model's `extra_params.think`
     // switch, so a bare `--openai-compat-url`/`--ollama` session can toggle

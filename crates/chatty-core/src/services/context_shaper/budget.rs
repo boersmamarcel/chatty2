@@ -11,9 +11,10 @@ use super::ContextShaper;
 use crate::token_budget::counter::TokenCounter;
 
 /// The context window assumed for a model that has none configured. Every
-/// local model chatty is run against today fits in 32k; a larger window only
-/// costs a model some history it could have kept.
-pub(super) const ASSUMED_CONTEXT_WINDOW: usize = 32_768;
+/// local model chatty is run against today fits in 32k. On a hosted model it
+/// is far too small: an unattended run then compacts its history every few
+/// calls, so whoever starts one says that the window is not known.
+pub const ASSUMED_CONTEXT_WINDOW: usize = 32_768;
 
 /// Tokens left for the model's reply when it has no `max_tokens` configured.
 pub(super) const RESPONSE_RESERVE: usize = 4_096;
