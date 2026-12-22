@@ -122,6 +122,8 @@ to the options.
 
 The terminal app has a few commands of its own — `/model`, `/tools`, `/modules`, `/login`, `/logout`, `/update`, `/paste`, `/now`, `/unqueue`, `/export`, `/swarm`, `/msg`, `/stop`, `/quit` — alongside the shared ones. All of them: [slash commands](../dev/reference/slash-commands.md).
 
+While a reply is streaming, only commands that show something or address the running turn work (`/stop`, `/msg`, `/now`, `/unqueue`, `/swarm`, `/agents`, `/context`, `/copy`, `/paste`, `/verbose`, `/quit`). Commands that change the conversation, model, tools or session (such as `/clear`, `/compact`, `/model`, `/tools`) stay in the input with a note that they work when the turn is over; `Ctrl+C` stops the turn.
+
 `/swarm` prints the agent tree for the conversation's latest delegation as an indented list, one row per agent: name, model, status (running, done or failed) and spend. With no delegation yet, it says so.
 
 `/msg <agent> <text>` sends a message to a running agent, by the name `/swarm` shows. The agent reads it at its next tool call rather than waiting for its run to end.
