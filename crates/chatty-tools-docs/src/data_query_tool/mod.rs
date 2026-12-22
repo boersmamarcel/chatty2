@@ -38,7 +38,7 @@ use duckdb::Connection;
 use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::info;
 
 use chatty_guard::filesystem_service::FileSystemService;
 
@@ -484,50 +484,16 @@ impl Tool for DescribeDataTool {
 
             let escaped = escape_sql_string(&file_path_owned);
 
-            // Get schema via DESCRIBE
-            let describe_sql = match format_owned.as_str() {
-                "parquet" => format!("DESCRIBE SELECT * FROM read_parquet('{}')", escaped),
-                "csv" => format!("DESCRIBE SELECT * FROM read_csv('{}')", escaped),
-                "json" => format!("DESCRIBE SELECT * FROM read_json_auto('{}')", escaped),
+            let source = match format_owned.as_str() {
+                "parquet" => format!("read_parquet('{}')", escaped),
+                "csv" => format!("read_csv('{}')", escaped),
+                "json" => format!("read_json_auto('{}')", escaped),
                 _ => unreachable!(),
             };
 
-            let mut columns = Vec::new();
-            {
-                let mut stmt = conn
-                    .prepare(&describe_sql)
-                    .map_err(|e| DataQueryError::QueryFailed(e.to_string()))?;
-                let rows = stmt
-                    .query([])
-                    .map_err(|e| DataQueryError::QueryFailed(e.to_string()))?;
-                let mut row_iter = rows;
-                loop {
-                    match row_iter.next() {
-                        Ok(Some(row)) => {
-                            let name: String = row.get(0).unwrap_or_default();
-                            let data_type: String = row.get(1).unwrap_or_default();
-                            columns.push(ColumnInfo { name, data_type });
-                        }
-                        Ok(None) => break,
-                        Err(e) => {
-                            warn!(error = ?e, "Error reading DESCRIBE result");
-                            break;
-                        }
-                    }
-                }
-            }
-
-            // Get row count
-            let count_sql = match format_owned.as_str() {
-                "parquet" => format!("SELECT COUNT(*) FROM read_parquet('{}')", escaped),
-                "csv" => format!("SELECT COUNT(*) FROM read_csv('{}')", escaped),
-                "json" => format!("SELECT COUNT(*) FROM read_json_auto('{}')", escaped),
-                _ => unreachable!(),
-            };
-
-            let row_count: u64 = conn
-                .query_row(&count_sql, [], |row| row.get(0))
-                .unwrap_or(0);
+            // Errors propagate: a failed count must not read as an empty file.
+            let columns = describe_source(&conn, &source)?;
+            let row_count = count_source_rows(&conn, &source)?;
 
             Ok::<_, DataQueryError>((columns, row_count))
         })
