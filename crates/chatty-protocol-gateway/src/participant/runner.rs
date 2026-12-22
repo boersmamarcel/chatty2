@@ -1131,6 +1131,14 @@ mod tests {
         assert!(runner.endpoint().is_none());
     }
 
+    /// AGE-3616: a runner given a fixed root and never updated keeps it.
+    #[test]
+    fn a_runner_with_a_fixed_workspace_root_reports_it() {
+        let runner = LocalRunner::new("/bin/sh", ParticipantRegistry::new())
+            .with_workspace_root(Some("/work/a".to_string()));
+        assert_eq!(runner.workspace_root(), Some("/work/a".to_string()));
+    }
+
     #[test]
     fn the_agent_card_describes_the_worker_it_would_spawn() {
         let runner = LocalRunner::new("/bin/sh", ParticipantRegistry::new());

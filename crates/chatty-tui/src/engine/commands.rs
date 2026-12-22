@@ -1216,12 +1216,24 @@ mod tests {
     #[tokio::test]
     async fn changing_the_workspace_tells_the_broker() {
         use crate::engine::ChatEngineConfig;
-        use crate::participant::stand_in::RecordingBroker;
         use chatty_core::services::StreamSurface;
         use chatty_core::settings::models::models_store::ModelConfig;
         use chatty_core::settings::models::module_settings::ModuleSettingsModel;
         use chatty_core::settings::models::providers_store::{ProviderConfig, ProviderType};
         use chatty_core::settings::models::{ExecutionSettingsModel, ModelsModel};
+
+        #[derive(Default)]
+        struct RecordingBroker {
+            roots: std::sync::Mutex<Vec<Option<String>>>,
+        }
+        impl chatty_core::services::lazy_broker::LazyBroker for RecordingBroker {
+            fn bound_sockets(&self) -> Vec<std::path::PathBuf> {
+                Vec::new()
+            }
+            fn set_workspace_root(&self, root: Option<String>) {
+                self.roots.lock().unwrap().push(root);
+            }
+        }
 
         let broker = std::sync::Arc::new(RecordingBroker::default());
         let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();

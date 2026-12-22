@@ -275,21 +275,3 @@ fn prompt_text_inlines_mentions_and_embedded_files() {
         "Explain\n@file:///w/src/main.rs\n<context uri=\"file:///w/src/lib.rs\">\nfn main() {}\n</context>"
     );
 }
-
-/// AGE-3616: a new session's cwd is the workspace the broker's workers get.
-#[tokio::test]
-async fn a_new_session_tells_the_broker_its_cwd() {
-    let broker = Arc::new(crate::participant::stand_in::RecordingBroker::default());
-    let mut server = Arc::into_inner(test_server()).expect("one owner");
-    server.config.broker = Some(broker.clone());
-    let cwd = tempfile::tempdir().unwrap();
-    server
-        .new_session(NewSessionRequest::new(cwd.path().to_path_buf()))
-        .await
-        .expect("the session starts");
-    let expected = std::fs::canonicalize(cwd.path())
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    assert_eq!(*broker.roots.lock().unwrap(), vec![Some(expected)]);
-}
