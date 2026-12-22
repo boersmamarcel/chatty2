@@ -32,7 +32,7 @@ Azure serves your own deployments rather than a public catalogue, so it needs th
 2. **Endpoint URL** — your resource address, e.g. `https://my-resource.openai.azure.com`. The v1 base URL (`https://my-resource.openai.azure.com/openai/v1/`) and the deployment or Responses URLs the Azure portal shows work too.
 3. **Deployment name** — the deployment you created in Azure, e.g. `gpt-5-chat`.
 
-Press **Connect & fetch models**. Each further deployment is added by name in the **Add model** sheet.
+Press **Connect**. With a deployment name filled in, the deployment is also added to your model list (a name already in the list is not added twice); a status line under the Azure row says what happened, or what is missing. Each further deployment is added by name in the **Add model** sheet.
 
 When a request carries tools (an agent turn), chatty sends it to the resource's Responses API, the one OpenAI's reasoning models accept tools on. A plain chat without tools, such as a title or a summary, goes to the deployment's chat completions, so an older deployment without the Responses API still chats. The API version under **Edit… → Advanced** applies to those chat completions. A model-inference endpoint (`…services.ai.azure.com/models`) serves chat completions only: chatty uses it for everything, and a reasoning model with tools there asks you to switch to the resource's v1 base URL.
 
