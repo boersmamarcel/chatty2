@@ -373,7 +373,7 @@ impl GitService {
         // macOS) are handled correctly. A path that is gone from disk may
         // still be staged as a deletion when git knows it.
         for p in paths {
-            self.check_add_path(p).await?;
+            self.validator.validate(p).await?;
         }
 
         let path_refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
