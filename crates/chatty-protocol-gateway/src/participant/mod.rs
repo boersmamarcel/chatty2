@@ -84,6 +84,6 @@ pub use client::{ParticipantConnection, ParticipantReader, ParticipantWriter};
 pub use listener::{LocalConnection, bind, open_connection, serve, serve_connection, unbind};
 #[cfg(unix)]
 pub use runner::{
-    EvidenceFactory, LocalRunner, PARTICIPANT_FD, SharedWorkspaceRoot, Worker, WorkerWorkspace,
-    WorkspaceFactory, WorkspaceRequest,
+    EvidenceFactory, LocalRunner, PARTICIPANT_FD, Worker, WorkerWorkspace, WorkspaceFactory,
+    WorkspaceRequest,
 };
