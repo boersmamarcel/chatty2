@@ -369,7 +369,7 @@ impl AgentClient {
                     tracing::info!("Shell session tools enabled");
                     Some((
                         ShellExecuteTool::new(session.clone(), settings.clone(), approvals.clone()),
-                        ShellSetEnvTool::new(session.clone(), settings.clone()),
+                        ShellSetEnvTool::new(session.clone(), settings.clone(), approvals.clone()),
                         ShellCdTool::new(session.clone(), settings.clone()),
                         ShellStatusTool::new(session.clone()),
                         BackgroundTaskTool::new(session.clone(), settings.clone()),
