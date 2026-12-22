@@ -432,6 +432,27 @@ fn delete_rows_xlsx(
     }
 }
 
+/// Gives every cell of a shared (filled-down) formula group its own formula
+/// text (AGE-3579). umya keeps a child's text only in a read-only view that the
+/// writer ignores, so editing it in place leaves stale values and empty
+/// formulas. The cached results stay as they are.
+fn unshare_formulas(workbook: &mut umya_spreadsheet::Workbook) {
+    use umya_spreadsheet::{CellFormula, CellFormulaValues};
+    for ws in workbook.sheet_collection_mut().iter_mut() {
+        for cell in ws.cells_mut() {
+            let Some(old) = cell.formula_obj() else {
+                continue;
+            };
+            if old.formula_type() != &CellFormulaValues::Shared {
+                continue;
+            }
+            let mut fresh = CellFormula::default();
+            fresh.set_text(old.text());
+            cell.cell_value_mut().set_formula_obj(fresh);
+        }
+    }
+}
+
 /// Returns the final sheet names and the formula evaluation.
 fn apply_preserving_template_edits(
     canonical: &Path,
@@ -445,6 +466,7 @@ fn apply_preserving_template_edits(
             e
         ))
     })?;
+    unshare_formulas(&mut workbook);
 
     for op in operations {
         match op {
@@ -1222,6 +1244,107 @@ mod tests {
     fn column_a(book: &umya_spreadsheet::Workbook, sheet: &str) -> Vec<String> {
         let ws = book.sheet_by_name(sheet).unwrap();
         (1..=ws.highest_row()).map(|r| ws.value((1, r))).collect()
+    }
+
+    // --- AGE-3579: shared (filled-down) formulas ---
+
+    /// Data and Summary, A1:A12 = n on both. A shared group is written per
+    /// `(sheet, column, first row, last row, master text)`: a master with the
+    /// text and the reference, children with type and index only.
+    fn shared_fixture(
+        groups: &[(&str, u32, u32, u32, &str)],
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
+        use umya_spreadsheet::{CellFormula, CellFormulaValues};
+        let mut book = umya_spreadsheet::new_file();
+        book.sheet_mut(0).unwrap().set_name("Data");
+        book.new_sheet("Summary").unwrap();
+        for name in ["Data", "Summary"] {
+            let ws = book.sheet_by_name_mut(name).unwrap();
+            for r in 1..=12u32 {
+                ws.cell_mut((1, r)).set_value_number(f64::from(r));
+            }
+        }
+        for (sheet, col, first, last, text) in groups {
+            let ws = book.sheet_by_name_mut(sheet).unwrap();
+            for r in *first..=*last {
+                let mut f = CellFormula::default();
+                f.set_formula_type(CellFormulaValues::Shared);
+                f.set_shared_index(0);
+                if r == *first {
+                    f.set_text(*text);
+                    let letter = (b'A' + (*col as u8) - 1) as char;
+                    f.set_reference(format!("{letter}{first}:{letter}{last}"));
+                }
+                ws.cell_mut((*col, r)).cell_value_mut().set_formula_obj(f);
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.xlsx");
+        writer::xlsx::write(&book, &path).unwrap();
+        (dir, path)
+    }
+
+    fn formula_at(book: &umya_spreadsheet::Workbook, sheet: &str, col: u32, row: u32) -> String {
+        let ws = book.sheet_by_name(sheet).unwrap();
+        ws.cell((col, row)).unwrap().formula().to_string()
+    }
+
+    fn value_at(book: &umya_spreadsheet::Workbook, sheet: &str, col: u32, row: u32) -> String {
+        book.sheet_by_name(sheet).unwrap().value((col, row))
+    }
+
+    #[test]
+    fn shared_child_formula_text_is_readable_from_a_file() {
+        let (_dir, path) = shared_fixture(&[("Summary", 2, 2, 10, "A2*2")]);
+        let book = reader::xlsx::read(&path).unwrap();
+        assert_eq!(formula_at(&book, "Summary", 2, 7), "A7*2");
+    }
+
+    #[test]
+    fn delete_rows_fixes_a_filled_down_local_formula() {
+        let (_dir, path) = shared_fixture(&[("Summary", 2, 2, 10, "A2*2")]);
+        run(&path, &[delete("Summary", 5, 2)]).unwrap();
+        let book = reader::xlsx::read(&path).unwrap();
+        assert_eq!(formula_at(&book, "Summary", 2, 3), "A3*2");
+        assert_eq!(value_at(&book, "Summary", 2, 3), "6");
+        assert_eq!(formula_at(&book, "Summary", 2, 5), "A5*2");
+        assert_eq!(value_at(&book, "Summary", 2, 5), "14");
+        assert_eq!(formula_at(&book, "Summary", 2, 8), "A8*2");
+        assert_eq!(value_at(&book, "Summary", 2, 8), "20");
+    }
+
+    #[test]
+    fn delete_rows_fixes_a_filled_down_formula_pointing_at_another_sheet() {
+        let (_dir, path) = shared_fixture(&[("Summary", 2, 2, 10, "Data!B2")]);
+        run(&path, &[delete("Summary", 5, 2)]).unwrap();
+        let book = reader::xlsx::read(&path).unwrap();
+        assert_eq!(formula_at(&book, "Summary", 2, 3), "Data!B3");
+        assert_eq!(formula_at(&book, "Summary", 2, 5), "Data!B7");
+    }
+
+    #[test]
+    fn delete_rows_on_the_master_row_leaves_no_empty_formula() {
+        let (_dir, path) = shared_fixture(&[("Summary", 2, 2, 10, "Data!B2")]);
+        run(&path, &[delete("Summary", 2, 1)]).unwrap();
+        let book = reader::xlsx::read(&path).unwrap();
+        assert_eq!(formula_at(&book, "Summary", 2, 2), "Data!B3");
+        assert_eq!(formula_at(&book, "Summary", 2, 3), "Data!B4");
+        for r in 2..=9 {
+            assert!(!formula_at(&book, "Summary", 2, r).is_empty(), "row {r}");
+        }
+    }
+
+    #[test]
+    fn delete_rows_fixes_a_shared_group_on_another_sheet() {
+        let (_dir, path) = shared_fixture(&[("Data", 3, 2, 6, "Summary!A2")]);
+        run(&path, &[delete("Summary", 3, 1)]).unwrap();
+        let book = reader::xlsx::read(&path).unwrap();
+        assert_eq!(formula_at(&book, "Data", 3, 2), "Summary!A2");
+        assert_eq!(formula_at(&book, "Data", 3, 3), "#REF!");
+        assert_eq!(formula_at(&book, "Data", 3, 4), "Summary!A3");
+        for r in 2..=6 {
+            assert!(!formula_at(&book, "Data", 3, r).is_empty(), "row {r}");
+        }
     }
 
     #[test]
