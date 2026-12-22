@@ -146,7 +146,7 @@ pub fn init_repositories_with(keychain_timeout: Option<std::time::Duration>) -> 
         user_secrets: Arc::new(UserSecretsJsonRepository::new()?),
         module_settings: Arc::new(ModuleSettingsJsonRepository::new()?),
         hive_settings: Arc::new(HiveSettingsJsonRepository::new(secrets.clone())?),
-        extensions: Arc::new(ExtensionsJsonRepository::new()?),
+        extensions: Arc::new(ExtensionsJsonRepository::new(secrets.clone())?),
         token_tracking: Arc::new(TokenTrackingJsonRepository::new()?),
     };
     REPOSITORY_REGISTRY.set(registry).ok();
