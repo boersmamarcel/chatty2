@@ -1133,3 +1133,139 @@ async fn a_turn_the_owner_cancelled_shows_no_lost_connection_error() {
     assert_eq!(error_count(&events), 0, "{events:?}");
     assert!(matches!(events.last(), Some(SessionEvent::TurnEnded)));
 }
+
+// ── the busy flag follows the future (AGE-3577) ─────────────────────────
+
+type Later = std::rc::Rc<std::cell::RefCell<Vec<std::pin::Pin<Box<dyn Future<Output = ()>>>>>>;
+
+#[tokio::test]
+async fn a_dropped_unpolled_turn_releases_the_session() {
+    let mut session = HostedSession::new("http://127.0.0.1:1", "c-1");
+    let turn = session
+        .begin_turn(&TurnInput::text("hello"), |_| {})
+        .expect("the turn starts");
+    assert!(session.is_turn_active());
+    drop(turn);
+    assert!(!session.is_turn_active());
+    assert!(
+        session
+            .begin_turn(&TurnInput::text("again"), |_| {})
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_half_run_turn_releases_and_a_live_one_refuses() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/conversations/c-1/turns"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+    let mut session = HostedSession::new(server.uri(), "c-1");
+    let turn = session
+        .begin_turn(&TurnInput::text("hello"), |_| {})
+        .expect("the turn starts");
+    let mut turn = Box::pin(turn);
+    let polled = tokio::time::timeout(std::time::Duration::from_millis(100), &mut turn).await;
+    assert!(polled.is_err(), "the server holds the turn open");
+    assert!(
+        session.is_turn_active(),
+        "a live turn keeps the session busy"
+    );
+    let refused = session
+        .begin_turn(&TurnInput::text("second"), |_| {})
+        .err()
+        .expect("refused while running");
+    assert!(
+        refused.to_string().contains("a turn is already running"),
+        "{refused}"
+    );
+    drop(turn);
+    assert!(!session.is_turn_active());
+    assert!(
+        session
+            .begin_turn(&TurnInput::text("again"), |_| {})
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_attach_releases_the_session() {
+    let mut session = HostedSession::new("http://127.0.0.1:1", "c-1");
+    let attach = session
+        .attach(Arc::new(AtomicBool::new(false)), false, |_| {})
+        .expect("attach starts");
+    assert!(session.is_turn_active());
+    drop(attach);
+    assert!(!session.is_turn_active());
+    assert!(
+        session
+            .attach(Arc::new(AtomicBool::new(false)), false, |_| {})
+            .is_ok()
+    );
+}
+
+/// The owner starts the next turn from inside `TurnEnded`; the finished
+/// future's drop must not clear the flag the new turn set.
+#[tokio::test]
+async fn a_turn_started_from_turn_ended_keeps_the_session_busy() {
+    let session = std::rc::Rc::new(std::cell::RefCell::new(HostedSession::new(
+        "http://127.0.0.1:1",
+        "c-1",
+    )));
+    let later: Later = Default::default();
+    let (s, l) = (session.clone(), later.clone());
+    let first = session
+        .borrow_mut()
+        .begin_turn(&TurnInput::text("one"), move |event| {
+            if matches!(event, SessionEvent::TurnEnded) {
+                let next = s
+                    .borrow_mut()
+                    .begin_turn(&TurnInput::text("two"), |_| {})
+                    .expect("the next turn starts from TurnEnded");
+                l.borrow_mut().push(Box::pin(next));
+            }
+        })
+        .expect("the first turn starts");
+    first.await;
+    assert_eq!(later.borrow().len(), 1);
+    assert!(
+        session.borrow().is_turn_active(),
+        "the second turn is alive"
+    );
+    later.borrow_mut().clear();
+    assert!(!session.borrow().is_turn_active());
+}
+
+#[tokio::test]
+async fn an_attach_started_from_turn_ended_keeps_the_session_busy() {
+    let session = std::rc::Rc::new(std::cell::RefCell::new(HostedSession::new(
+        "http://127.0.0.1:1",
+        "c-1",
+    )));
+    let later: Later = Default::default();
+    let (s, l) = (session.clone(), later.clone());
+    let first = session
+        .borrow_mut()
+        .attach_with_timing(
+            Arc::new(AtomicBool::new(false)),
+            false,
+            fast(),
+            move |event| {
+                if matches!(event, SessionEvent::TurnEnded) {
+                    let next = s
+                        .borrow_mut()
+                        .begin_turn(&TurnInput::text("two"), |_| {})
+                        .expect("the next turn starts from TurnEnded");
+                    l.borrow_mut().push(Box::pin(next));
+                }
+            },
+        )
+        .expect("attach starts");
+    first.await;
+    assert_eq!(later.borrow().len(), 1);
+    assert!(session.borrow().is_turn_active());
+    later.borrow_mut().clear();
+    assert!(!session.borrow().is_turn_active());
+}
