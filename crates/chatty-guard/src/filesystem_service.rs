@@ -51,9 +51,12 @@ fn skip_class(b: &[u8], i: usize) -> Option<usize> {
     None
 }
 
-/// First `{a,b,...}` group (with a top-level comma): its start, end (index of
-/// the closing brace) and the byte ranges of its alternatives.
-fn find_brace_group(s: &str) -> Option<(usize, usize, Vec<(usize, usize)>)> {
+/// A brace group: its start, end (index of the closing brace) and the byte
+/// ranges of its alternatives.
+type BraceGroup = (usize, usize, Vec<(usize, usize)>);
+
+/// First `{a,b,...}` group (with a top-level comma) in `s`.
+fn find_brace_group(s: &str) -> Option<BraceGroup> {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
