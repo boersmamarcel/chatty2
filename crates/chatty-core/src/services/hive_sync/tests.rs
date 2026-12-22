@@ -772,3 +772,74 @@ fn a_synced_trace_keeps_its_triggered_mark() {
         assert!(trace.get("triggered").is_none(), "no mark at {index}");
     }
 }
+
+// --- A request Hive never answers ends in an error (AGE-3464) ---
+
+#[tokio::test]
+async fn a_read_the_server_never_answers_is_an_error() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+    let api = HttpHiveConversationsApi::new(&server.uri(), None)
+        .with_timeouts(Duration::from_secs(2), Duration::from_millis(300));
+    let result = tokio::time::timeout(Duration::from_secs(5), api.conversation("r-1"))
+        .await
+        .expect("the read ended at the time limit");
+    assert!(matches!(result, Err(ApiError::Other(_))), "{result:?}");
+}
+
+/// A server that sends `pieces` of one reply, `gap` apart.
+async fn drip_server(pieces: Vec<Vec<u8>>, gap: Duration) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.set_nodelay(true).unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut chunk).await.unwrap();
+            if n == 0 {
+                return;
+            }
+            request.extend_from_slice(&chunk[..n]);
+        }
+        let total: usize = pieces.iter().map(Vec::len).sum();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {total}\r\nconnection: close\r\n\r\n"
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        for piece in pieces {
+            socket.write_all(&piece).await.unwrap();
+            socket.flush().await.unwrap();
+            tokio::time::sleep(gap).await;
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn a_reply_in_slow_pieces_is_read_in_full() {
+    let body = serde_json::json!({"id": "r-1", "title": "x".repeat(60)}).to_string();
+    let pieces: Vec<Vec<u8>> = body.as_bytes().chunks(10).map(<[u8]>::to_vec).collect();
+    let gap = Duration::from_millis(400);
+    let read_limit = Duration::from_millis(3000);
+    // Together slower than the limit, each piece well inside it.
+    assert!(gap * pieces.len() as u32 > read_limit);
+    let url = drip_server(pieces, gap).await;
+    let api =
+        HttpHiveConversationsApi::new(&url, None).with_timeouts(Duration::from_secs(2), read_limit);
+    let detail = tokio::time::timeout(Duration::from_secs(10), api.conversation("r-1"))
+        .await
+        .expect("the read finished")
+        .unwrap();
+    assert_eq!(detail.id, "r-1");
+    assert_eq!(detail.title, "x".repeat(60));
+}

@@ -89,10 +89,21 @@ pub struct HttpHiveMemoryApi {
 impl HttpHiveMemoryApi {
     pub fn new(server_url: &str, auth: Option<Arc<HiveSession>>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: crate::services::hive_sync::hive_http_client(),
             server_url: server_url.trim_end_matches('/').to_string(),
             auth,
         }
+    }
+
+    /// The same API with short time limits, for a test.
+    #[cfg(test)]
+    pub(crate) fn with_timeouts(
+        mut self,
+        connect: std::time::Duration,
+        read: std::time::Duration,
+    ) -> Self {
+        self.http = crate::services::hive_sync::hive_http_client_with(connect, read);
+        self
     }
 
     fn failed(url: &str, status: reqwest::StatusCode) -> ApiError {

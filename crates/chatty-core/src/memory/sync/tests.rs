@@ -948,3 +948,26 @@ async fn many_writes_beside_repeated_syncs_lose_nothing() {
     sent.dedup();
     assert_eq!(sent.len(), written.len());
 }
+
+#[tokio::test]
+async fn a_memory_call_the_server_never_answers_is_an_error() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+    let api = HttpHiveMemoryApi::new(&server.uri(), None).with_timeouts(
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_millis(300),
+    );
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        api.changes_since("0", 100),
+    )
+    .await
+    .expect("the call ended at the time limit");
+    assert!(matches!(result, Err(ApiError::Other(_))), "{result:?}");
+}

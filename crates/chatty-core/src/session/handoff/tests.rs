@@ -879,3 +879,17 @@ async fn push_history_and_placement_replies_are_capped() {
     let big = HandoffServer::new(&format!("{}/", server.uri()), None);
     assert_eq!(push_history(&big, "r-1", 4, &local).await.unwrap(), 5);
 }
+
+#[tokio::test]
+async fn a_call_the_server_never_answers_is_a_server_error() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+    let silent = handoff(&server).with_timeouts(Duration::from_secs(2), Duration::from_millis(300));
+    let result = tokio::time::timeout(Duration::from_secs(5), cloud_models(&silent))
+        .await
+        .expect("the call ended at the time limit");
+    assert!(matches!(result, Err(HandoffError::Server(_))), "{result:?}");
+}
