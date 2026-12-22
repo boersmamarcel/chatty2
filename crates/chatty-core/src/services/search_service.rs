@@ -104,6 +104,24 @@ fn cut_line(line: &str) -> String {
     }
 }
 
+/// Decide what ripgrep's exit code means for a search that ran to its end.
+///
+/// ripgrep exits with 0 (matches), 1 (no matches), or 2+ (error). It also
+/// exits with 2 when it found matches but could not read one file: then the
+/// matches are kept and stderr is only logged.
+fn check_exit_code(code: Option<i32>, match_count: usize, stderr: &str) -> Result<()> {
+    match code {
+        Some(code) if code >= 2 => {
+            if match_count == 0 {
+                return Err(anyhow!("ripgrep error: {}", stderr));
+            }
+            warn!(code, stderr = %stderr, "ripgrep reported errors; returning the matches it found");
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 enum BoundedLine {
     Eof,
     Line,
@@ -294,15 +312,8 @@ impl CodeSearchService {
 
         // ripgrep exits with 0 (matches), 1 (no matches), or 2+ (error). It also
         // exits with 2 when it found matches but could not read one file.
-        if !stopped_early
-            && let Ok(status) = status
-            && let Some(code) = status.code()
-            && code >= 2
-        {
-            if matches.is_empty() {
-                return Err(anyhow!("ripgrep error: {}", stderr_text));
-            }
-            warn!(code, stderr = %stderr_text, "ripgrep reported errors; returning the matches it found");
+        if !stopped_early && let Ok(status) = status {
+            check_exit_code(status.code(), matches.len(), &stderr_text)?;
         }
 
         let count = matches.len();
@@ -863,9 +874,35 @@ class MyClass:
                 .collect_matches(&mut reader, max, &mut matches, &mut truncated)
                 .await
                 .unwrap();
-            assert_eq!(matches.len(), 3.max(if max == 3 { 0 } else { 5 }));
+            let expected = if max == 3 { 3 } else { 5 };
+            assert_eq!(matches.len(), expected);
             assert_eq!(truncated, max == 3);
         }
+    }
+
+    #[test]
+    fn test_check_exit_code() {
+        // Exit 2 with matches keeps them (an unreadable file, say).
+        assert!(check_exit_code(Some(2), 3, "locked.txt: Permission denied").is_ok());
+        // Exit 2 with nothing found is ripgrep's error.
+        let err = check_exit_code(Some(2), 0, "regex parse error").unwrap_err();
+        assert!(err.to_string().contains("regex parse error"), "{err}");
+        assert!(check_exit_code(Some(0), 1, "").is_ok());
+        assert!(check_exit_code(Some(1), 0, "").is_ok());
+        assert!(check_exit_code(None, 0, "").is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_parse_ripgrep_json_cuts_a_long_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let root = service.workspace_root.clone();
+        let text = format!("{}😀😀😀", "z".repeat(MAX_LINE_CHARS - 1));
+        let m = service
+            .parse_ripgrep_json(&match_line(&root, "min.js", 1, &text))
+            .unwrap();
+        assert_eq!(m.line.chars().count(), MAX_LINE_CHARS + 1);
+        assert!(m.line.ends_with('…'));
     }
 
     #[tokio::test]
