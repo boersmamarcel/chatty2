@@ -861,6 +861,10 @@ fn sync_hive_token_to_mcp(token: Option<String>, cx: &mut App) {
 // ── Persistence helpers ────────────────────────────────────────────────────
 
 fn save_extensions_async(model: ExtensionsModel, cx: &mut App) {
+    // Unit tests have no repository registry.
+    if cfg!(test) {
+        return;
+    }
     cx.spawn(|_cx: &mut AsyncApp| async move {
         let repo = chatty_core::extensions_repository();
         if let Err(e) = repo.save(model).await {
@@ -896,6 +900,10 @@ pub fn persisted_mcp_servers(cx: &App) -> Vec<McpServerConfig> {
 fn save_servers_async(servers: Vec<McpServerConfig>, cx: &mut App) {
     #[cfg(test)]
     tests::SAVED_MCP_LISTS.lock().unwrap().push(servers.clone());
+    // Unit tests have no repository registry; they only observe the list.
+    if cfg!(test) {
+        return;
+    }
     cx.spawn(|_cx: &mut AsyncApp| async move {
         let repo = chatty_core::mcp_repository();
         if let Err(e) = repo.save_all(servers).await {
@@ -981,14 +989,39 @@ mod tests {
         SAVED_MCP_LISTS.lock().unwrap().len()
     }
 
+    /// The desktop polls its tasks inside a Tokio runtime (`main`); the
+    /// tasks these controllers spawn (module rescan, MCP connect) need one.
+    fn tokio_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Runtime::new().expect("failed to create a Tokio runtime")
+    }
+
     #[gpui::test]
-    fn removing_an_mcp_server_drops_it_from_mcp_servers_json(cx: &mut gpui::TestAppContext) {
+    async fn removing_an_mcp_server_drops_it_from_mcp_servers_json(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::settings::models::{AgentConfigEvent, GlobalAgentConfigNotifier};
+        use gpui::AppContext as _;
+        let runtime = tokio_runtime();
+        let _guard = runtime.enter();
+        let rebuilds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let from = saved_len();
-        cx.update(|cx| {
+        let notifier = cx.update(|cx| {
             set_globals(vec![mcp_ext("demo"), mcp_ext("demo-sibling")], cx);
+            let notifier = cx.new(|_| AgentConfigNotifier::new());
+            cx.set_global(GlobalAgentConfigNotifier::new(notifier.downgrade()));
+            let counter = rebuilds.clone();
+            cx.subscribe(&notifier, move |_, event: &AgentConfigEvent, _| {
+                if matches!(event, AgentConfigEvent::RebuildRequired) {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+            .detach();
             uninstall_extension("mcp-demo".to_string(), cx);
             assert!(cx.global::<ExtensionsModel>().find("mcp-demo").is_none());
+            notifier
         });
+        cx.run_until_parked();
+
         let lists = saved_since(from);
         let ours: Vec<_> = lists
             .iter()
@@ -999,12 +1032,17 @@ mod tests {
             ours.iter().all(|l| l.iter().all(|s| s.name != "demo")),
             "removed server still in the saved list: {ours:?}"
         );
+        // The disconnect task ran to its end: it asks for the rebuild last.
+        assert!(rebuilds.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        drop(notifier);
     }
 
     #[gpui::test]
-    fn removing_a_non_mcp_extension_does_not_write_mcp_servers_json(
+    async fn removing_a_non_mcp_extension_does_not_write_mcp_servers_json(
         cx: &mut gpui::TestAppContext,
     ) {
+        let runtime = tokio_runtime();
+        let _guard = runtime.enter();
         let from = saved_len();
         cx.update(|cx| {
             set_globals(
@@ -1021,6 +1059,7 @@ mod tests {
                     .is_none()
             );
         });
+        cx.run_until_parked();
         assert!(
             saved_since(from)
                 .iter()
@@ -1030,7 +1069,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn toggling_an_mcp_server_saves_its_enabled_flag(cx: &mut gpui::TestAppContext) {
+    async fn toggling_an_mcp_server_saves_its_enabled_flag(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio_runtime();
+        let _guard = runtime.enter();
         let enabled_in_saves = |from: usize| -> Vec<bool> {
             saved_since(from)
                 .iter()
@@ -1048,12 +1089,16 @@ mod tests {
         let from = saved_len();
         cx.update(|cx| toggle_extension("mcp-toggle-demo".to_string(), cx));
         assert_eq!(enabled_in_saves(from), vec![true]);
+        // Let the connect attempt run while the runtime is still entered.
+        cx.run_until_parked();
     }
 
     #[gpui::test]
-    fn toggling_a_non_mcp_extension_does_not_write_mcp_servers_json(
+    async fn toggling_a_non_mcp_extension_does_not_write_mcp_servers_json(
         cx: &mut gpui::TestAppContext,
     ) {
+        let runtime = tokio_runtime();
+        let _guard = runtime.enter();
         let from = saved_len();
         cx.update(|cx| {
             set_globals(
@@ -1067,6 +1112,7 @@ mod tests {
             toggle_extension("wasm-toggle-module".to_string(), cx);
             toggle_extension("a2a-toggle-agent".to_string(), cx);
         });
+        cx.run_until_parked();
         assert!(
             saved_since(from)
                 .iter()
