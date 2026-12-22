@@ -122,8 +122,16 @@ fn filter_mcp_tool_info_skips_always_reserved_names() {
     let filtered = filter_mcp_tool_info(
         vec![
             ("srv".to_string(), "ask_user".to_string(), "MCP".to_string()),
-            ("srv".to_string(), "create_chart".to_string(), "MCP".to_string()),
-            ("srv".to_string(), "custom_tool".to_string(), "MCP".to_string()),
+            (
+                "srv".to_string(),
+                "create_chart".to_string(),
+                "MCP".to_string(),
+            ),
+            (
+                "srv".to_string(),
+                "custom_tool".to_string(),
+                "MCP".to_string(),
+            ),
         ],
         &reserved,
     );
@@ -173,11 +181,7 @@ async fn mcp_tools_do_not_replace_native_ask_user_or_create_chart() {
 
     let _ = crate::init_repositories();
     let ctx = AgentBuildContext {
-        mcp_tools: Some(vec![(
-            "srv".to_string(),
-            mcp_tools,
-            client.peer().clone(),
-        )]),
+        mcp_tools: Some(vec![("srv".to_string(), mcp_tools, client.peer().clone())]),
         pending_clarifications: Some(ClarificationStore::new().get_pending_clarifications()),
         ask_user_enabled: true,
         ..AgentBuildContext::from_services(AgentServices::default())
