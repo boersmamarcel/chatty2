@@ -63,6 +63,11 @@ use server::log_refused;
 /// turn that yields nothing, and it runs on the server side of a hosted turn.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// What the owner is told when a cloud turn's connection is gone and the turn
+/// did not end. Shared by the turn and by `attach`.
+const LOST_CONNECTION: &str =
+    "Lost the connection to the cloud run. Reopen the conversation to pick it up again.";
+
 /// A conversation whose turns run on a `chatty-server`.
 ///
 /// Cheap to clone-ish and holds no turn state beyond the cancel flag: the
@@ -91,6 +96,9 @@ pub struct HostedSession {
     /// `None` to send them bare (signed out, or a test against a server
     /// that does not check).
     auth: Option<Arc<HiveSession>>,
+    /// How long a turn waits for the server to answer its POST. Only a test
+    /// shortens it.
+    accept_wait: std::time::Duration,
     /// Where the frames that are not a [`SessionEvent`] go (HX-2). Logging
     /// unless the owner installs its own with [`set_frame_sink`](Self::set_frame_sink).
     frame_sink: FrameSink,
@@ -125,6 +133,7 @@ impl HostedSession {
             cancel_flag: None,
             turn_active: Arc::new(AtomicBool::new(false)),
             auth: None,
+            accept_wait: CONNECT_TIMEOUT,
             frame_sink: Arc::new(log_frame),
             files_dir: None,
         }
@@ -223,6 +232,7 @@ impl HostedSession {
         );
         let http = self.http.clone();
         let auth = self.auth.clone();
+        let accept_wait = self.accept_wait;
         let frame_sink = self.frame_sink.clone();
         let remote_id = self.remote_id.clone();
         self.cancel_flag = Some(cancel_flag.clone());
@@ -265,6 +275,7 @@ impl HostedSession {
                             &url,
                             &remote_id,
                             body,
+                            accept_wait,
                             &cancel_flag,
                             &mut forward,
                             &frame_sink,

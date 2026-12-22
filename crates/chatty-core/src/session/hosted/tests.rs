@@ -336,8 +336,10 @@ async fn non_session_frames_reach_the_sink_and_never_end_the_turn() {
         let (mut stream, _) = listener.accept().unwrap();
         let mut buf = [0u8; 4096];
         let _ = stream.read(&mut buf);
-        let body = "event: from_the_future\ndata: {\"x\":1}\n\n\
-                        event: connector_needs_sign_in\ndata: {\"connector\":\"github\"}\n\n";
+        let body = format!(
+            "event: from_the_future\ndata: {{\"x\":1}}\n\nevent: connector_needs_sign_in\ndata: {{\"connector\":\"github\"}}\n\n{}",
+            sse_session(&SessionEvent::TurnEnded)
+        );
         let _ = write!(
             stream,
             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
@@ -477,7 +479,10 @@ async fn a_hosted_turn_sends_the_hive_bearer_and_retries_once_after_a_refresh() 
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
-                .set_body_string(format!("event: text\ndata: {text}\n\n")),
+                .set_body_string(format!(
+                    "event: text\ndata: {text}\n\n{}",
+                    sse_session(&SessionEvent::TurnEnded)
+                )),
         )
         .expect(1)
         .mount(&server)
@@ -535,7 +540,10 @@ async fn a_hosted_turn_with_an_uploaded_image_is_accepted() {
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
-                .set_body_string(format!("event: text\ndata: {text}\n\n")),
+                .set_body_string(format!(
+                    "event: text\ndata: {text}\n\n{}",
+                    sse_session(&SessionEvent::TurnEnded)
+                )),
         )
         .expect(1)
         .mount(&server)
@@ -971,4 +979,157 @@ fn the_connector_card_opens_hives_connector_settings_over_http_or_https_only() {
     assert_eq!(connector_settings_url("file:///etc/passwd"), None);
     assert_eq!(connector_settings_url("javascript:alert(1)"), None);
     assert_eq!(connector_settings_url(""), None);
+}
+
+// ── a turn's stream is not cut off, and a short one is not a finished one ──
+
+/// A local server that answers the turn's headers at once, then writes each
+/// `(wait before, bytes)` step and closes. With `hold`, it keeps the
+/// connection open after the last step instead of closing it.
+fn script_server(
+    steps: Vec<(std::time::Duration, String)>,
+    hold: Option<std::time::Duration>,
+) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 8192];
+        let _ = stream.read(&mut buf);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+        );
+        for (wait, bytes) in steps {
+            std::thread::sleep(wait);
+            let _ = stream.write_all(bytes.as_bytes());
+            let _ = stream.flush();
+        }
+        if let Some(hold) = hold {
+            std::thread::sleep(hold);
+        }
+    });
+    (url, handle)
+}
+
+fn ms(n: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(n)
+}
+
+fn text_frame(text: &str) -> String {
+    sse_session(&SessionEvent::Text(text.into()))
+}
+
+fn error_count(events: &[SessionEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::Error(_)))
+        .count()
+}
+
+#[tokio::test]
+async fn a_turn_that_streams_longer_than_the_wait_for_an_answer_is_not_cut_off() {
+    let steps = vec![
+        (ms(0), text_frame("a")),
+        (ms(300), text_frame("b")),
+        (ms(300), text_frame("c")),
+        (ms(300), sse_session(&SessionEvent::TurnEnded)),
+    ];
+    let (url, server) = script_server(steps, None);
+    let mut session = HostedSession::new(url, "c-1");
+    session.accept_wait = ms(200);
+    let events = run_turn(&mut session).await;
+    server.join().unwrap();
+
+    assert_eq!(
+        names(&events),
+        ["start", "text:a", "text:b", "text:c", "end"],
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_never_answers_gives_one_transport_error_then_the_end() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 8192];
+        let _ = stream.read(&mut buf);
+        std::thread::sleep(ms(1500));
+    });
+    let mut session = HostedSession::new(url, "c-1");
+    session.accept_wait = ms(200);
+    let events = run_turn(&mut session).await;
+    drop(server);
+
+    assert_eq!(names(&events), ["start", "error", "end"], "{events:?}");
+    let Some(SessionEvent::Error(error)) = events.get(1) else {
+        panic!("{events:?}");
+    };
+    assert_eq!(error.kind, StreamErrorKind::Transport);
+    assert!(
+        error.message.contains("did not answer in time"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stream_that_closes_before_the_turn_ended_says_the_connection_was_lost() {
+    let (url, server) = script_server(vec![(ms(0), text_frame("half"))], None);
+    let mut session = HostedSession::new(url, "c-1");
+    let events = run_turn(&mut session).await;
+    server.join().unwrap();
+
+    assert_eq!(
+        names(&events),
+        ["start", "text:half", "error", "end"],
+        "{events:?}"
+    );
+    let Some(SessionEvent::Error(error)) = events.get(2) else {
+        panic!("{events:?}");
+    };
+    assert_eq!(error.kind, StreamErrorKind::Transport);
+    assert_eq!(error.message, LOST_CONNECTION);
+}
+
+#[tokio::test]
+async fn a_stream_that_sends_the_end_and_closes_shows_no_error() {
+    let steps = vec![
+        (ms(0), text_frame("whole")),
+        (ms(0), sse_session(&SessionEvent::TurnEnded)),
+    ];
+    let (url, server) = script_server(steps, None);
+    let mut session = HostedSession::new(url, "c-1");
+    let events = run_turn(&mut session).await;
+    server.join().unwrap();
+
+    assert_eq!(names(&events), ["start", "text:whole", "end"], "{events:?}");
+    assert_eq!(error_count(&events), 0);
+}
+
+#[tokio::test]
+async fn a_turn_the_owner_cancelled_shows_no_lost_connection_error() {
+    let steps = vec![(ms(0), text_frame("a")), (ms(200), text_frame("b"))];
+    let (url, server) = script_server(steps, None);
+    let mut session = HostedSession::new(url, "c-1");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    session
+        .begin_turn_with_flag(&TurnInput::text("hello"), cancel, move |event| {
+            if matches!(event, SessionEvent::Text(_)) {
+                flag.store(true, Ordering::Relaxed);
+            }
+            sink.borrow_mut().push(event)
+        })
+        .expect("the turn starts")
+        .await;
+    server.join().unwrap();
+
+    let events = seen.take();
+    assert_eq!(error_count(&events), 0, "{events:?}");
+    assert!(matches!(events.last(), Some(SessionEvent::TurnEnded)));
 }
