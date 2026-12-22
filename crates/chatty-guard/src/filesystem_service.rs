@@ -28,6 +28,112 @@ pub struct DirectoryEntry {
     pub size: u64,
 }
 
+/// Most patterns a brace expansion may produce.
+const MAX_BRACE_PATTERNS: usize = 256;
+/// Deepest nesting of brace expansion followed.
+const MAX_BRACE_DEPTH: usize = 16;
+
+/// Index just after a `[...]` class starting at `i`, or `None` if it is not closed.
+fn skip_class(b: &[u8], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    if b.get(j) == Some(&b'!') {
+        j += 1;
+    }
+    if b.get(j) == Some(&b']') {
+        j += 1;
+    }
+    while j < b.len() {
+        if b[j] == b']' {
+            return Some(j + 1);
+        }
+        j += 1;
+    }
+    None
+}
+
+/// A brace group: its start, end (index of the closing brace) and the byte
+/// ranges of its alternatives.
+type BraceGroup = (usize, usize, Vec<(usize, usize)>);
+
+/// First `{a,b,...}` group (with a top-level comma) in `s`.
+fn find_brace_group(s: &str) -> Option<BraceGroup> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'[' => i = skip_class(b, i).unwrap_or(i + 1),
+            b'{' => {
+                let mut depth = 0usize;
+                let mut commas = Vec::new();
+                let mut j = i + 1;
+                while j < b.len() {
+                    match b[j] {
+                        b'[' => {
+                            j = skip_class(b, j).unwrap_or(j + 1);
+                            continue;
+                        }
+                        b'{' => depth += 1,
+                        b'}' if depth == 0 => {
+                            if commas.is_empty() {
+                                break;
+                            }
+                            let mut ranges = Vec::new();
+                            let mut start = i + 1;
+                            for c in commas {
+                                ranges.push((start, c));
+                                start = c + 1;
+                            }
+                            ranges.push((start, j));
+                            return Some((i, j, ranges));
+                        }
+                        b'}' => depth -= 1,
+                        b',' if depth == 0 => commas.push(j),
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn expand_into(s: &str, depth: usize, out: &mut Vec<String>) -> Result<()> {
+    if depth > MAX_BRACE_DEPTH {
+        return Err(anyhow!(
+            "Glob pattern has braces nested too deeply; use fewer alternatives"
+        ));
+    }
+    match find_brace_group(s) {
+        None => {
+            if out.len() >= MAX_BRACE_PATTERNS {
+                return Err(anyhow!(
+                    "Glob pattern expands to more than {MAX_BRACE_PATTERNS} patterns; use fewer alternatives"
+                ));
+            }
+            out.push(s.to_string());
+        }
+        Some((start, end, ranges)) => {
+            for (a, b) in ranges {
+                let next = format!("{}{}{}", &s[..start], &s[a..b], &s[end + 1..]);
+                expand_into(&next, depth + 1, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Turn one pattern with brace groups into the patterns without them:
+/// `*.{json,toml}` gives `*.json` and `*.toml`. Unpaired braces, groups
+/// without a comma and braces inside `[...]` stay as they are.
+fn expand_braces(pattern: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    expand_into(pattern, 0, &mut out)?;
+    Ok(out)
+}
+
 /// Result of a glob search
 #[derive(Debug, Serialize)]
 pub struct GlobResult {
@@ -307,55 +413,69 @@ impl FileSystemService {
 
     /// Search for files matching a glob pattern within the workspace.
     ///
-    /// Supports patterns like `**/*.rs`, `src/*.txt`, etc.
-    /// Results are limited to 1000 matches to prevent excessive output.
+    /// Supports patterns like `**/*.rs`, `src/*.txt` and brace groups such as
+    /// `*.{json,toml}` (expanded before the search, at most
+    /// [`MAX_BRACE_PATTERNS`] patterns). Results are limited to 1000 matches
+    /// in total to prevent excessive output.
     pub async fn glob_search(&self, pattern: &str) -> Result<GlobResult> {
         let workspace_root = self.validator.workspace_root().to_path_buf();
 
-        // Build the full glob pattern anchored to the workspace root
-        let full_pattern = if Path::new(pattern).is_absolute() {
-            // Validate absolute patterns are within workspace
-            if !pattern.starts_with(workspace_root.to_str().unwrap_or("")) {
-                return Err(anyhow!(
-                    "Access denied: glob pattern '{}' is outside the workspace root",
-                    pattern
-                ));
-            }
-            pattern.to_string()
-        } else {
-            format!("{}/{}", workspace_root.display(), pattern)
-        };
-
-        debug!(pattern = %full_pattern, "Executing glob search");
-
-        let matches: Vec<String> = glob::glob(&full_pattern)
-            .map_err(|e| anyhow!("Invalid glob pattern '{}': {}", pattern, e))?
-            .filter_map(|entry| {
-                match entry {
-                    Ok(path) => {
-                        // Ensure result is within workspace (extra safety)
-                        if let Ok(canonical) = path.canonicalize() {
-                            if canonical.starts_with(&workspace_root) {
-                                // Return path relative to workspace root
-                                canonical
-                                    .strip_prefix(&workspace_root)
-                                    .ok()
-                                    .map(|p| p.to_string_lossy().to_string())
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    }
-                    Err(e) => {
-                        warn!(error = ?e, "Glob entry error");
-                        None
+        let expanded = expand_braces(pattern)?;
+        let mut full_patterns = Vec::with_capacity(expanded.len());
+        let root_escaped = glob::Pattern::escape(&workspace_root.to_string_lossy());
+        for alt in &expanded {
+            let rest: String = if Path::new(alt).is_absolute() {
+                // Compare whole path parts, not letters.
+                match Path::new(alt).strip_prefix(&workspace_root) {
+                    Ok(rest) => rest.to_string_lossy().to_string(),
+                    Err(_) => {
+                        return Err(anyhow!(
+                            "Access denied: glob pattern '{}' is outside the workspace root",
+                            pattern
+                        ));
                     }
                 }
-            })
-            .take(1000) // Limit results
-            .collect();
+            } else {
+                alt.clone()
+            };
+            full_patterns.push(format!("{}/{}", root_escaped, rest));
+        }
+
+        debug!(patterns = ?full_patterns, "Executing glob search");
+
+        let original = pattern.to_string();
+        let matches = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+            let mut seen = std::collections::HashSet::new();
+            let mut matches: Vec<String> = Vec::new();
+            for full_pattern in &full_patterns {
+                let paths = glob::glob(full_pattern)
+                    .map_err(|e| anyhow!("Invalid glob pattern '{}': {}", original, e))?;
+                for entry in paths {
+                    if matches.len() >= 1000 {
+                        return Ok(matches);
+                    }
+                    match entry {
+                        Ok(path) => {
+                            // Ensure result is within workspace (extra safety)
+                            if let Ok(canonical) = path.canonicalize()
+                                && let Ok(rel) = canonical.strip_prefix(&workspace_root)
+                            {
+                                let rel = rel.to_string_lossy().to_string();
+                                if seen.insert(rel.clone()) {
+                                    matches.push(rel);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            warn!(error = ?e, "Glob entry error");
+                        }
+                    }
+                }
+            }
+            Ok(matches)
+        })
+        .await
+        .map_err(|e| anyhow!("Glob search task failed: {}", e))??;
 
         let count = matches.len();
         Ok(GlobResult { matches, count })
@@ -907,6 +1027,118 @@ mod tests {
         let result = service.glob_search("**/*.xyz").await.unwrap();
         assert_eq!(result.count, 0);
         assert!(result.matches.is_empty());
+    }
+
+    #[test]
+    fn test_expand_braces() {
+        assert_eq!(expand_braces("a{b,c{d,e}}").unwrap(), ["ab", "acd", "ace"]);
+        assert_eq!(expand_braces("{a}").unwrap(), ["{a}"]);
+        assert_eq!(expand_braces("{a,b").unwrap(), ["{a,b"]);
+        assert_eq!(expand_braces("[{,}]x").unwrap(), ["[{,}]x"]);
+        assert_eq!(expand_braces("file{,.bak}").unwrap(), ["file", "file.bak"]);
+        assert_eq!(
+            expand_braces("{a,b}{1,2}").unwrap(),
+            ["a1", "a2", "b1", "b2"]
+        );
+    }
+
+    #[test]
+    fn test_expand_braces_too_many() {
+        let group = "{0,1,2,3,4,5,6,7,8,9}";
+        let err = expand_braces(&group.repeat(10)).unwrap_err().to_string();
+        assert!(err.contains("fewer alternatives"), "{err}");
+    }
+
+    async fn brace_fixture(dir: &Path) {
+        fs::write(dir.join("a.json"), "{}").unwrap();
+        fs::write(dir.join("b.toml"), "").unwrap();
+        fs::write(dir.join("c.yaml"), "").unwrap();
+        fs::write(dir.join("d.txt"), "").unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_glob_search_braces() {
+        let tmp = tempfile::tempdir().unwrap();
+        brace_fixture(tmp.path()).await;
+        let service = FileSystemService::new(tmp.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let mut m = service
+            .glob_search("*.{json,toml,yaml}")
+            .await
+            .unwrap()
+            .matches;
+        m.sort();
+        assert_eq!(m, ["a.json", "b.toml", "c.yaml"]);
+    }
+
+    #[tokio::test]
+    async fn test_glob_search_braces_folders_and_dedup() {
+        let tmp = tempfile::tempdir().unwrap();
+        brace_fixture(tmp.path()).await;
+        for d in ["src", "tests"] {
+            fs::create_dir(tmp.path().join(d)).unwrap();
+        }
+        fs::write(tmp.path().join("src/x.rs"), "").unwrap();
+        fs::write(tmp.path().join("tests/y.md"), "").unwrap();
+        let service = FileSystemService::new(tmp.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let mut m = service
+            .glob_search("{src,tests}/**/*.{rs,md}")
+            .await
+            .unwrap()
+            .matches;
+        m.sort();
+        assert_eq!(m, ["src/x.rs", "tests/y.md"]);
+        let r = service.glob_search("{*.json,a.*}").await.unwrap();
+        assert_eq!(r.matches, ["a.json"]);
+    }
+
+    #[tokio::test]
+    async fn test_glob_search_brackets_in_workspace_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("clients [2026]");
+        fs::create_dir(&ws).unwrap();
+        fs::write(ws.join("a.rs"), "").unwrap();
+        let service = FileSystemService::new(ws.to_str().unwrap()).await.unwrap();
+        assert_eq!(service.glob_search("*.rs").await.unwrap().matches, ["a.rs"]);
+        let abs = format!("{}/*.rs", service.validator.workspace_root().display());
+        assert_eq!(service.glob_search(&abs).await.unwrap().matches, ["a.rs"]);
+    }
+
+    #[tokio::test]
+    async fn test_glob_search_absolute_sibling_prefix_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("work");
+        let other = tmp.path().join("work-other");
+        fs::create_dir(&ws).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("secret.txt"), "").unwrap();
+        let service = FileSystemService::new(ws.to_str().unwrap()).await.unwrap();
+        let pat = format!("{}/*.txt", other.canonicalize().unwrap().display());
+        assert!(service.glob_search(&pat).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_glob_search_symlink_outside_gives_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let out = tmp.path().join("out");
+        fs::create_dir(&ws).unwrap();
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("s.txt"), "").unwrap();
+        std::os::unix::fs::symlink(&out, ws.join("link")).unwrap();
+        let service = FileSystemService::new(ws.to_str().unwrap()).await.unwrap();
+        assert!(
+            service
+                .glob_search("link/*.txt")
+                .await
+                .unwrap()
+                .matches
+                .is_empty()
+        );
     }
 
     #[tokio::test]
