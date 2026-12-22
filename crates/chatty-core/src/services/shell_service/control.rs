@@ -127,8 +127,11 @@ impl ShellSession {
         self.background.output(id, offset)
     }
 
-    /// Set an environment variable in the shell session.
-    pub async fn set_env(&self, key: &str, value: &str) -> Result<ShellOutput> {
+    /// The command that sets `key` to `value` in the shell: `export KEY='value'`,
+    /// the value single-quoted so nothing in it expands. Fails for a name that is
+    /// not only alphanumerics and underscores. `shell_set_env` shows exactly this
+    /// command on its approval card (AGE-536).
+    pub(crate) fn set_env_command(key: &str, value: &str) -> Result<String> {
         // Validate key contains only safe characters
         if !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
             return Err(anyhow!(
@@ -139,7 +142,12 @@ impl ShellSession {
 
         // Use single quotes for value to prevent expansion, escaping single quotes
         let escaped_value = value.replace('\'', "'\\''");
-        let command = format!("export {}='{}'", key, escaped_value);
+        Ok(format!("export {}='{}'", key, escaped_value))
+    }
+
+    /// Set an environment variable in the shell session.
+    pub async fn set_env(&self, key: &str, value: &str) -> Result<ShellOutput> {
+        let command = Self::set_env_command(key, value)?;
         self.execute(&command).await
     }
 
