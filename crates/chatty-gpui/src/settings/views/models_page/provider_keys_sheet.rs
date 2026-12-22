@@ -60,7 +60,10 @@ enum AzureConnectPlan {
     /// Save the connection only. Holds the message to show.
     ConnectOnly(String),
     /// Save the connection and add this deployment as a model.
-    ConnectAndAdd { model: ModelConfig, note: String },
+    ConnectAndAdd {
+        model: Box<ModelConfig>,
+        note: String,
+    },
 }
 
 /// Decide what the Azure "Connect" button does. Pure: no globals, no I/O.
@@ -93,12 +96,12 @@ fn plan_azure_connect(
         ));
     }
     AzureConnectPlan::ConnectAndAdd {
-        model: ModelConfig::new(
+        model: Box::new(ModelConfig::new(
             uuid::Uuid::new_v4().to_string(),
             deployment.to_string(),
             ProviderType::AzureOpenAI,
             deployment.to_string(),
-        ),
+        )),
         note: format!("Connected · added {deployment}"),
     }
 }
@@ -339,7 +342,7 @@ fn azure_connect_button(
                 }
                 AzureConnectPlan::ConnectAndAdd { model, note } => {
                     providers_controller::update_or_create_azure(cx, key, endpoint);
-                    models_controller::create_model(model, cx);
+                    models_controller::create_model(*model, cx);
                     TestState::Ok(note)
                 }
             };
