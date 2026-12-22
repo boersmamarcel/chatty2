@@ -41,6 +41,7 @@ use chatty_core::services::composer_context::{
 };
 use chatty_core::services::recent_folders::FolderInfo;
 use chatty_core::services::team_choices::TeamChoice;
+use chatty_core::services::terminal::context::TerminalContext;
 
 // ---------------------------------------------------------------------------
 // Path / type helpers
@@ -748,15 +749,253 @@ fn render_attachment_popover(
 }
 
 // ---------------------------------------------------------------------------
+// Composer sub-renders
+// ---------------------------------------------------------------------------
+
+/// The Team and Project chips' lists are read when the composer first
+/// draws and when the folder changes, not on every frame (AGE-2359).
+fn refresh_choices_if_outdated(state: &Entity<ChatInputState>, dir: Option<&Path>, cx: &mut App) {
+    if state.read(cx).choices_outdated(dir) {
+        state.update(cx, |state, _| state.refresh_choices(dir));
+    }
+}
+
+/// The "×" that drops a per-chat working directory back to the global one.
+fn render_working_dir_reset(state: Entity<ChatInputState>) -> impl IntoElement {
+    div()
+        .id("working-dir-reset")
+        .px_1()
+        .py_1()
+        .rounded_sm()
+        .cursor_pointer()
+        .text_xs()
+        .text_color(rgb(0x9ca3af))
+        .hover(|s| s.bg(rgb(0xe5e7eb)))
+        .tooltip(|window, cx| Tooltip::new("Reset to global working directory").build(window, cx))
+        .child("\u{d7}")
+        .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_working_dir(None, cx);
+            });
+        })
+}
+
+/// The model selector: a picker, or a plain label when the server hosts the model.
+fn render_model_slot(state: Entity<ChatInputState>, cx: &App) -> AnyElement {
+    // Model display name: full text for the tooltip, elided text for the
+    // button label (AGE-184).
+    let model_tooltip = state.read(cx).get_selected_model_display_name();
+    let model_display = state.read(cx).selected_model_button_label();
+    let provider = state
+        .read(cx)
+        .selected_model()
+        .map(|m| m.provider_type.clone());
+    let local_picker_offered = state.read(cx).local_model_picker_offered();
+    // Model dropdown button. The label is the widest and most variable
+    // element in the composer's bottom row, so it is the one that gives up
+    // space when the row runs out (AGE-184) — never Send.
+    let model_button = if let Some(provider) = provider {
+        Button::new("model-select")
+            .label(model_display.clone())
+            .icon(Icon::new(provider_icon(&provider)).size_3())
+    } else {
+        Button::new("model-select").label(model_display.clone())
+    };
+    let model_popover = render_model_popover(state, model_button);
+    // The model selector is the flexible
+    // element: it shrinks and clips before
+    // Send ever loses space (AGE-184).
+    div()
+        .id("model-selector-slot")
+        .flex()
+        .min_w_0()
+        .flex_shrink()
+        .overflow_hidden()
+        .tooltip(move |window, cx| Tooltip::new(model_tooltip.clone()).build(window, cx))
+        .child(if local_picker_offered {
+            model_popover.into_any_element()
+        } else {
+            // Hosted: the server's model, a label and not a
+            // picker (AGE-849).
+            div()
+                .id("model-hosted")
+                .px_2()
+                .text_sm()
+                .truncate()
+                .text_color(cx.theme().muted_foreground)
+                .child(model_display)
+                .into_any_element()
+        })
+        .into_any_element()
+}
+
+/// Send while a reply streams: the message waits in the mailbox.
+fn render_queued_send_button(state: Entity<ChatInputState>, cx: &App) -> impl IntoElement {
+    // Send stays while a reply streams: the
+    // message waits in the conversation's
+    // mailbox and runs when the reply ends
+    // (AGE-482). Enter does the same.
+    div()
+        .id("send-queued")
+        .flex_shrink_0()
+        .px_3()
+        .py_1()
+        .rounded_sm()
+        .text_color(cx.theme().primary_foreground)
+        .cursor_pointer()
+        .bg(cx.theme().primary)
+        .hover(|style| style.bg(cx.theme().primary_hover))
+        .tooltip(|window, cx| {
+            Tooltip::new("Sent after the current reply finishes").build(window, cx)
+        })
+        .child("Send")
+        .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+            state.update(cx, |state, cx| {
+                state.send_message(cx);
+            });
+        })
+}
+
+/// Send/Stop button (conditional based on streaming state).
+fn render_send_stop_button(
+    state: Entity<ChatInputState>,
+    is_streaming: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let state_for_stop = state.clone();
+    let state_for_send = state;
+    // Fixed size, never shrinks: it must stay
+    // fully rendered and hit-testable.
+    div()
+        .flex_shrink_0()
+        .px_3()
+        .py_1()
+        .rounded_sm()
+        .text_color(cx.theme().primary_foreground)
+        .cursor_pointer()
+        .when(is_streaming, |div| {
+            // Stop button when streaming
+            div.bg(cx.theme().danger)
+                .hover(|style| style.bg(cx.theme().danger_hover))
+                .child("Stop")
+                .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                    state_for_stop.update(cx, |state, cx| {
+                        state.stop_stream(cx);
+                    });
+                })
+        })
+        .when(!is_streaming, |div| {
+            // Send button when not streaming
+            div.bg(cx.theme().primary)
+                .hover(|style| style.bg(cx.theme().primary_hover))
+                .child("Send")
+                .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                    state_for_send.update(cx, |state, cx| {
+                        state.send_message(cx);
+                    });
+                })
+        })
+}
+
+/// What the action row lays out besides the state; one struct keeps the
+/// argument count under clippy's limit.
+struct ActionRow {
+    attachment_popover: Option<AnyElement>,
+    team_chip: AnyElement,
+    project_chip: AnyElement,
+    has_working_dir_override: bool,
+    model_slot: AnyElement,
+    is_streaming: bool,
+}
+
+/// The row under the input: attach, chips, spacer, model slot and buttons.
+fn render_action_row(state: &Entity<ChatInputState>, row: ActionRow, cx: &App) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap_2()
+        .when_some(row.attachment_popover, |d, popover| {
+            // Attach reserves its space like Send.
+            d.child(div().flex_shrink_0().child(popover))
+        })
+        .child(row.team_chip)
+        .child(row.project_chip)
+        .when(row.has_working_dir_override, |d| {
+            d.child(render_working_dir_reset(state.clone()))
+        })
+        .child(div().flex_grow())
+        .child(row.model_slot)
+        .when(row.is_streaming, |r| {
+            r.child(render_queued_send_button(state.clone(), cx))
+        })
+        .child(render_send_stop_button(state.clone(), row.is_streaming, cx))
+}
+
+/// The row of attached-file chips.
+fn render_attachment_strip(
+    state: &Entity<ChatInputState>,
+    attachments: &[PathBuf],
+    thumbnail_cache: &ThumbnailCache,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .gap_2()
+        .p_2()
+        .mt_2()
+        .rounded_lg()
+        .children(
+            attachments
+                .iter()
+                .enumerate()
+                .map(|(index, path)| render_file_chip(path, index, state, thumbnail_cache)),
+        )
+}
+
+/// The `composer-terminal-context` chip.
+fn render_terminal_context_row(
+    state: &Entity<ChatInputState>,
+    context: &TerminalContext,
+    cx: &App,
+) -> impl IntoElement {
+    let state = state.clone();
+    div()
+        .flex()
+        .flex_row()
+        .px_2()
+        .mt_2()
+        .child(render_context_chip(
+            "composer-terminal-context",
+            context,
+            Some(std::rc::Rc::new(move |cx: &mut App| {
+                state.update(cx, |state, cx| state.remove_terminal_context(cx));
+            })),
+            cx,
+        ))
+}
+
+/// Add dropped files as context and put the cursor back in the input.
+fn add_dropped_paths(
+    state: &Entity<ChatInputState>,
+    paths: Vec<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    state.update(cx, |state, cx| {
+        state.add_context_paths(paths, cx);
+        state.input.update(cx, |input, cx| input.focus(window, cx));
+    });
+}
+
+// ---------------------------------------------------------------------------
 // RenderOnce impl
 // ---------------------------------------------------------------------------
 
 impl RenderOnce for ChatInput {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state_for_send = self.state.clone();
-        let state_for_queue = self.state.clone();
-        let state_for_stop = self.state.clone();
-        let state_for_dir_reset = self.state.clone();
         let input_entity = self.state.read(cx).input.clone();
 
         // Read capabilities and attachments
@@ -766,7 +1005,6 @@ impl RenderOnce for ChatInput {
         let terminal_context = self.state.read(cx).terminal_context().cloned();
         let context_paths = self.state.read(cx).context_paths().to_vec();
         let open_artifact = self.state.read(cx).open_artifact().cloned();
-        let state_for_terminal_context = self.state.clone();
         let is_streaming = self.state.read(cx).is_streaming();
 
         // Read thumbnail cache (for PDF previews)
@@ -782,17 +1020,7 @@ impl RenderOnce for ChatInput {
         let context_root = effective_working_dir.clone();
         let has_working_dir_override = per_chat_working_dir.is_some();
 
-        // The Team and Project chips' lists are read when the composer first
-        // draws and when the folder changes, not on every frame (AGE-2359).
-        if self
-            .state
-            .read(cx)
-            .choices_outdated(effective_working_dir.as_deref())
-        {
-            let current = effective_working_dir.clone();
-            self.state
-                .update(cx, |state, _| state.refresh_choices(current.as_deref()));
-        }
+        refresh_choices_if_outdated(&self.state, effective_working_dir.as_deref(), cx);
         let selected_team = self.state.read(cx).selected_team().cloned();
         let team_choices = self.state.read(cx).team_choices().to_vec();
         let recent_folders = self.state.read(cx).recent_folders().to_vec();
@@ -805,12 +1033,6 @@ impl RenderOnce for ChatInput {
             recent_folders,
         );
 
-        // Model display name: full text for the tooltip, elided text for the
-        // button label (AGE-184).
-        let model_display_full = self.state.read(cx).get_selected_model_display_name();
-        let model_display = self.state.read(cx).selected_model_button_label();
-        let selected_model = self.state.read(cx).selected_model().cloned();
-        let local_picker_offered = self.state.read(cx).local_model_picker_offered();
         let _no_models = self.state.read(cx).available_models.is_empty();
 
         // --- Slash menu ---
@@ -829,22 +1051,22 @@ impl RenderOnce for ChatInput {
         };
         let at_menu_selected = self.state.read(cx).at_menu_selected();
 
-        // Model dropdown button. The label is the widest and most variable
-        // element in the composer's bottom row, so it is the one that gives up
-        // space when the row runs out (AGE-184) — never Send.
-        let model_button = if let Some(model) = selected_model {
-            Button::new("model-select")
-                .label(model_display.clone())
-                .icon(Icon::new(provider_icon(&model.provider_type)).size_3())
-        } else {
-            Button::new("model-select").label(model_display.clone())
-        };
-        let model_tooltip = model_display_full;
-
-        let model_popover = render_model_popover(self.state.clone(), model_button);
+        let model_slot = render_model_slot(self.state.clone(), cx);
 
         let attachment_popover =
             render_attachment_popover(self.state.clone(), supports_images, supports_pdf);
+        let action_row = render_action_row(
+            &self.state,
+            ActionRow {
+                attachment_popover,
+                team_chip: team_chip.into_any_element(),
+                project_chip: project_chip.into_any_element(),
+                has_working_dir_override,
+                model_slot,
+                is_streaming,
+            },
+            cx,
+        );
 
         // The outer wrapper uses flex-col so the slash/@ menus appear above the input box.
         div()
@@ -895,11 +1117,7 @@ impl RenderOnce for ChatInput {
                     .on_drop::<DraggedEntries>({
                         let state = self.state.clone();
                         move |dragged, window, cx| {
-                            let paths = dragged.paths.clone();
-                            state.update(cx, |state, cx| {
-                                state.add_context_paths(paths, cx);
-                                state.input.update(cx, |input, cx| input.focus(window, cx));
-                            });
+                            add_dropped_paths(&state, dragged.paths.clone(), window, cx)
                         }
                     })
                     .drag_over::<ExternalPaths>(|style, _, _, cx| {
@@ -910,11 +1128,7 @@ impl RenderOnce for ChatInput {
                     .on_drop::<ExternalPaths>({
                         let state = self.state.clone();
                         move |dropped, window, cx| {
-                            let paths = dropped.paths().to_vec();
-                            state.update(cx, |state, cx| {
-                                state.add_context_paths(paths, cx);
-                                state.input.update(cx, |input, cx| input.focus(window, cx));
-                            });
+                            add_dropped_paths(&state, dropped.paths().to_vec(), window, cx)
                         }
                     })
                     .child(
@@ -926,190 +1140,13 @@ impl RenderOnce for ChatInput {
                                         .flex_row()
                                         .child(Input::new(&input_entity).appearance(false)),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .w_full()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap_2()
-                                        .when_some(attachment_popover, |d, popover| {
-                                            // Attach reserves its space like Send.
-                                            d.child(div().flex_shrink_0().child(popover))
-                                        })
-                                        .child(team_chip)
-                                        .child(project_chip)
-                                        .when(has_working_dir_override, |d| {
-                                            d.child(
-                                                div()
-                                                    .id("working-dir-reset")
-                                                    .px_1()
-                                                    .py_1()
-                                                    .rounded_sm()
-                                                    .cursor_pointer()
-                                                    .text_xs()
-                                                    .text_color(rgb(0x9ca3af))
-                                                    .hover(|s| s.bg(rgb(0xe5e7eb)))
-                                                    .tooltip(|window, cx| {
-                                                        Tooltip::new(
-                                                            "Reset to global working directory",
-                                                        )
-                                                        .build(window, cx)
-                                                    })
-                                                    .child("\u{d7}")
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        move |_event, _window, cx| {
-                                                            state_for_dir_reset.update(
-                                                                cx,
-                                                                |state, cx| {
-                                                                    state.set_working_dir(None, cx);
-                                                                },
-                                                            );
-                                                        },
-                                                    ),
-                                            )
-                                        })
-                                        .child(div().flex_grow())
-                                        .child(
-                                            // The model selector is the flexible
-                                            // element: it shrinks and clips before
-                                            // Send ever loses space (AGE-184).
-                                            div()
-                                                .id("model-selector-slot")
-                                                .flex()
-                                                .min_w_0()
-                                                .flex_shrink()
-                                                .overflow_hidden()
-                                                .tooltip(move |window, cx| {
-                                                    Tooltip::new(model_tooltip.clone())
-                                                        .build(window, cx)
-                                                })
-                                                .child(if local_picker_offered {
-                                                    model_popover.into_any_element()
-                                                } else {
-                                                    // Hosted: the server's model, a label and not a
-                                                    // picker (AGE-849).
-                                                    div()
-                                                        .id("model-hosted")
-                                                        .px_2()
-                                                        .text_sm()
-                                                        .truncate()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(model_display.clone())
-                                                        .into_any_element()
-                                                }),
-                                        )
-                                        .when(is_streaming, |row| {
-                                            // Send stays while a reply streams: the
-                                            // message waits in the conversation's
-                                            // mailbox and runs when the reply ends
-                                            // (AGE-482). Enter does the same.
-                                            row.child(
-                                                div()
-                                                    .id("send-queued")
-                                                    .flex_shrink_0()
-                                                    .px_3()
-                                                    .py_1()
-                                                    .rounded_sm()
-                                                    .text_color(cx.theme().primary_foreground)
-                                                    .cursor_pointer()
-                                                    .bg(cx.theme().primary)
-                                                    .hover(|style| {
-                                                        style.bg(cx.theme().primary_hover)
-                                                    })
-                                                    .tooltip(|window, cx| {
-                                                        Tooltip::new(
-                                                            "Sent after the current reply finishes",
-                                                        )
-                                                        .build(window, cx)
-                                                    })
-                                                    .child("Send")
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        move |_event, _window, cx| {
-                                                            state_for_queue.update(
-                                                                cx,
-                                                                |state, cx| {
-                                                                    state.send_message(cx);
-                                                                },
-                                                            );
-                                                        },
-                                                    ),
-                                            )
-                                        })
-                                        .child(
-                                            // Send/Stop button (conditional based on streaming state).
-                                            // Fixed size, never shrinks: it must stay
-                                            // fully rendered and hit-testable.
-                                            div()
-                                                .flex_shrink_0()
-                                                .px_3()
-                                                .py_1()
-                                                .rounded_sm()
-                                                .text_color(cx.theme().primary_foreground)
-                                                .cursor_pointer()
-                                                .when(is_streaming, |div| {
-                                                    // Stop button when streaming
-                                                    div.bg(cx.theme().danger)
-                                                        .hover(|style| {
-                                                            style.bg(cx.theme().danger_hover)
-                                                        })
-                                                        .child("Stop")
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            move |_event, _window, cx| {
-                                                                state_for_stop.update(
-                                                                    cx,
-                                                                    |state, cx| {
-                                                                        state.stop_stream(cx);
-                                                                    },
-                                                                );
-                                                            },
-                                                        )
-                                                })
-                                                .when(!is_streaming, |div| {
-                                                    // Send button when not streaming
-                                                    div.bg(cx.theme().primary)
-                                                        .hover(|style| {
-                                                            style.bg(cx.theme().primary_hover)
-                                                        })
-                                                        .child("Send")
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            move |_event, _window, cx| {
-                                                                state_for_send.update(
-                                                                    cx,
-                                                                    |state, cx| {
-                                                                        state.send_message(cx);
-                                                                    },
-                                                                );
-                                                            },
-                                                        )
-                                                }),
-                                        ),
-                                )
+                                .child(action_row)
                                 .when(!attachments.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .gap_2()
-                                            .p_2()
-                                            .mt_2()
-                                            .rounded_lg()
-                                            .children(attachments.iter().enumerate().map(
-                                                |(index, path)| {
-                                                    render_file_chip(
-                                                        path,
-                                                        index,
-                                                        &self.state,
-                                                        &thumbnail_cache,
-                                                    )
-                                                },
-                                            )),
-                                    )
+                                    d.child(render_attachment_strip(
+                                        &self.state,
+                                        &attachments,
+                                        &thumbnail_cache,
+                                    ))
                                 })
                                 .when(!context_paths.is_empty() || open_artifact.is_some(), |d| {
                                     d.child(render_composer_context_chips(
@@ -1121,19 +1158,7 @@ impl RenderOnce for ChatInput {
                                     ))
                                 })
                                 .when_some(terminal_context, |d, context| {
-                                    let state = state_for_terminal_context.clone();
-                                    d.child(div().flex().flex_row().px_2().mt_2().child(
-                                        render_context_chip(
-                                            "composer-terminal-context",
-                                            &context,
-                                            Some(std::rc::Rc::new(move |cx: &mut App| {
-                                                state.update(cx, |state, cx| {
-                                                    state.remove_terminal_context(cx)
-                                                });
-                                            })),
-                                            cx,
-                                        ),
-                                    ))
+                                    d.child(render_terminal_context_row(&self.state, &context, cx))
                                 }),
                         ),
                     ),
