@@ -66,9 +66,14 @@ pub(super) fn is_page_target(info: &TargetInfo) -> bool {
 ///
 /// Showing a page widens what the agent can see, so it is gated on the same
 /// navigation policy `browser_navigate` is. Asked both when a tab is tracked
-/// and on every navigation afterwards, so the answer cannot go stale.
-pub(super) fn may_drive_url(policy: &NavigationPolicy, url: &str) -> bool {
-    is_exempt_url(url) || policy.check(url).is_ok()
+/// and on every navigation afterwards, so the answer cannot go stale. A host
+/// name is looked up on `runtime`'s blocking pool (AGE-3472).
+pub(super) async fn may_drive_url(
+    policy: &NavigationPolicy,
+    url: &str,
+    runtime: &tokio::runtime::Handle,
+) -> bool {
+    is_exempt_url(url) || policy.check_async(url, runtime).await.is_ok()
 }
 
 /// Watch the browser's targets for the session's lifetime.
@@ -206,34 +211,38 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_page_with_no_content_of_its_own_is_exempt() {
+    async fn drivable(policy: &NavigationPolicy, url: &str) -> bool {
+        may_drive_url(policy, url, &tokio::runtime::Handle::current()).await
+    }
+
+    #[tokio::test]
+    async fn a_page_with_no_content_of_its_own_is_exempt() {
         let policy = NavigationPolicy::local_only(Some("/ws".into()));
-        assert!(may_drive_url(&policy, "about:blank"));
-        assert!(may_drive_url(&policy, "about:blank#blocked"));
-        assert!(may_drive_url(&policy, ""));
+        assert!(drivable(&policy, "about:blank").await);
+        assert!(drivable(&policy, "about:blank#blocked").await);
+        assert!(drivable(&policy, "").await);
         assert!(
-            may_drive_url(&policy, "chrome-error://chromewebdata/"),
+            drivable(&policy, "chrome-error://chromewebdata/").await,
             "a failed load must not look like a policy violation"
         );
     }
 
-    #[test]
-    fn a_page_the_policy_refuses_may_not_be_driven() {
+    #[tokio::test]
+    async fn a_page_the_policy_refuses_may_not_be_driven() {
         let policy = NavigationPolicy::local_only(Some("/ws".into()));
-        assert!(may_drive_url(&policy, "http://127.0.0.1:3000/callback"));
+        assert!(drivable(&policy, "http://127.0.0.1:3000/callback").await);
         assert!(
-            !may_drive_url(&policy, "https://accounts.example.com/oauth"),
+            !drivable(&policy, "https://accounts.example.com/oauth").await,
             "Lane A must not screencast an off-machine page"
         );
     }
 
-    #[test]
-    fn the_open_web_policy_still_refuses_internal_targets() {
+    #[tokio::test]
+    async fn the_open_web_policy_still_refuses_internal_targets() {
         let policy = NavigationPolicy::open(Some("/ws".into()), false);
-        assert!(may_drive_url(&policy, "http://127.0.0.1:3000/callback"));
+        assert!(drivable(&policy, "http://127.0.0.1:3000/callback").await);
         assert!(
-            !may_drive_url(&policy, "http://169.254.169.254/latest/meta-data/"),
+            !drivable(&policy, "http://169.254.169.254/latest/meta-data/").await,
             "a page on cloud metadata must not be driven"
         );
     }

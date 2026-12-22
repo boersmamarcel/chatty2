@@ -592,7 +592,7 @@ impl BrowserSession {
     /// drive: policy check, the CDP round trip, the redirect-landing check,
     /// snapshot invalidation, and broadcasting the new URL to the address bar.
     async fn do_navigate(&self, url: &str) -> Result<String, BrowserError> {
-        self.policy.check(url)?;
+        self.policy.check_async(url, self.runtime()).await?;
         let page = self.active_page();
 
         // Drop the previous page's entries *before* navigating, not after:
@@ -621,11 +621,14 @@ impl BrowserSession {
             .unwrap_or_else(|| url.to_string());
 
         if final_url != url {
-            self.policy.check(&final_url).map_err(|e| {
-                BrowserError::NavigationRefused(format!(
-                    "{url} redirected to {final_url}, which is not allowed: {e}"
-                ))
-            })?;
+            self.policy
+                .check_async(&final_url, self.runtime())
+                .await
+                .map_err(|e| {
+                    BrowserError::NavigationRefused(format!(
+                        "{url} redirected to {final_url}, which is not allowed: {e}"
+                    ))
+                })?;
         }
 
         self.invalidate_snapshot();
@@ -803,7 +806,8 @@ impl BrowserSession {
         if self.tabs.lock().find(target_id).is_some() {
             return;
         }
-        let blocked = (!targets::may_drive_url(&self.policy, &url)).then(|| url.clone());
+        let drivable = targets::may_drive_url(&self.policy, &url, self.runtime()).await;
+        let blocked = (!drivable).then(|| url.clone());
 
         // The guard has to be watching before the tab is in the strip, or a
         // tab that navigates itself the instant it is tracked slips through.
@@ -1067,7 +1071,8 @@ impl BrowserSession {
     /// (AGE-473): a background tab that lands somewhere refused is blocked
     /// the moment it does, not once someone switches to it.
     pub(super) async fn page_navigated(&self, target_id: &TargetId, url: String) {
-        let refused = !targets::may_drive_url(&self.policy, &url);
+        // Awaited before the `tabs` lock is taken: no lock is held over it.
+        let refused = !targets::may_drive_url(&self.policy, &url, self.runtime()).await;
         let (is_active, was_blocked) = {
             let mut tabs = self.tabs.lock();
             let is_active = tabs.active.target_id() == target_id;
