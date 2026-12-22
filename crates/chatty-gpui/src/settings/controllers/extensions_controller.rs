@@ -996,9 +996,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn removing_an_mcp_server_drops_it_from_mcp_servers_json(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    async fn removing_an_mcp_server_drops_it_from_mcp_servers_json(cx: &mut gpui::TestAppContext) {
         use crate::settings::models::{AgentConfigEvent, GlobalAgentConfigNotifier};
         use gpui::AppContext as _;
         let runtime = tokio_runtime();
@@ -1089,8 +1087,29 @@ mod tests {
         let from = saved_len();
         cx.update(|cx| toggle_extension("mcp-toggle-demo".to_string(), cx));
         assert_eq!(enabled_in_saves(from), vec![true]);
-        // Let the connect attempt run while the runtime is still entered.
-        cx.run_until_parked();
+        // Let the connect attempt (to a closed local port) end while the
+        // runtime is still alive, or it is polled after the runtime is gone.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            // The first toggle's disconnect task may still reset the status
+            // to `NotRequired`; wait for the connect's own outcome.
+            let settled = cx.update(|cx| {
+                matches!(
+                    cx.global::<ExtensionsModel>()
+                        .mcp_auth_status("toggle-demo"),
+                    Some(
+                        McpAuthStatus::Failed(_)
+                            | McpAuthStatus::NeedsAuth
+                            | McpAuthStatus::Authenticated
+                    )
+                )
+            });
+            if settled || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[gpui::test]
