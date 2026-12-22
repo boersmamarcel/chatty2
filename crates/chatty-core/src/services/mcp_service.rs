@@ -21,6 +21,90 @@ const MAX_OAUTH_METADATA_BYTES: usize = 1024 * 1024;
 /// [`McpAuthStatus::NeedsAuth`](crate::settings::models::mcp_store::McpAuthStatus::NeedsAuth).
 pub const SIGN_IN_NEEDED: &str = "Auth required: sign in from Settings → Extensions";
 
+/// How long a connect (the MCP handshake after the transport is up) may take.
+/// A server that accepts the connection and never answers used to hold the
+/// connect for ever (AGE-3467).
+const MCP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long reading one server's whole tool list (all pages) may take.
+const MCP_LIST_TOOLS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Most pages of a tool list that are read from one server.
+const MAX_TOOL_PAGES: usize = 100;
+
+/// Why `().serve(transport)` gave no connection.
+#[derive(Debug)]
+enum ServeError {
+    /// The server did not answer within the limit.
+    TimedOut(std::time::Duration),
+    Failed(Box<rmcp::service::ClientInitializeError>),
+}
+
+impl std::fmt::Display for ServeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimedOut(limit) => {
+                write!(
+                    f,
+                    "MCP server did not answer in time ({}s)",
+                    limit.as_secs_f32()
+                )
+            }
+            Self::Failed(e) => std::fmt::Display::fmt(e, f),
+        }
+    }
+}
+
+impl std::error::Error for ServeError {}
+
+/// `().serve(transport)` with a limit. The derived `Debug` of [`ServeError`]
+/// keeps the inner error's text, which `connect_with` reads; a timeout matches
+/// none of its retry or OAuth patterns, so it is never retried.
+async fn serve_within<T, E, A>(
+    transport: T,
+    limit: std::time::Duration,
+) -> Result<rmcp::service::RunningService<rmcp::RoleClient, ()>, ServeError>
+where
+    T: rmcp::transport::IntoTransport<rmcp::RoleClient, E, A>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    match tokio::time::timeout(limit, ().serve(transport)).await {
+        Ok(Ok(service)) => Ok(service),
+        Ok(Err(e)) => Err(ServeError::Failed(Box::new(e))),
+        Err(_) => Err(ServeError::TimedOut(limit)),
+    }
+}
+
+/// Every tool of one server: follows `next_cursor` page after page, in the
+/// order the server gives them. Fails on a cursor it has used already, or
+/// when `max_pages` pages did not reach the end, so a faulty server cannot
+/// keep it busy (rmcp's `list_all_tools` has neither guard).
+async fn list_all_tool_pages(
+    sink: &rmcp::service::ServerSink,
+    max_pages: usize,
+) -> Result<Vec<rmcp::model::Tool>> {
+    let mut tools = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..max_pages {
+        let params = cursor
+            .take()
+            .map(|c| rmcp::model::PaginatedRequestParams::default().with_cursor(Some(c)));
+        let page = sink.list_tools(params).await?;
+        tools.extend(page.tools);
+        match page.next_cursor {
+            None => return Ok(tools),
+            Some(next) => {
+                if !seen.insert(next.clone()) {
+                    anyhow::bail!("MCP server repeated a page cursor ({next:?})");
+                }
+                cursor = Some(next);
+            }
+        }
+    }
+    anyhow::bail!("MCP server tool list is longer than {max_pages} pages")
+}
+
 async fn read_json_capped<T: serde::de::DeserializeOwned>(
     mut resp: reqwest::Response,
 ) -> Option<T> {
@@ -98,6 +182,16 @@ impl McpConnection {
     /// connects this way: a sign-in nobody finished opened a tab on every
     /// start (AGE-2129).
     pub async fn connect_with(config: McpServerConfig, browser: bool) -> Result<Self> {
+        Self::connect_within(config, browser, MCP_CONNECT_TIMEOUT).await
+    }
+
+    /// [`connect_with`](Self::connect_with) with the limit of each handshake
+    /// given, so a test can use a short one.
+    async fn connect_within(
+        config: McpServerConfig,
+        browser: bool,
+        limit: std::time::Duration,
+    ) -> Result<Self> {
         hive_client::ensure_secure_url(&config.url).map_err(anyhow::Error::msg)?;
 
         let name = config.name.clone();
@@ -148,7 +242,7 @@ impl McpConnection {
 
             let transport = StreamableHttpClientTransport::from_config(transport_config.clone());
 
-            match ().serve(transport).await {
+            match serve_within(transport, limit).await {
                 Ok(service) => {
                     let server_info = service.peer_info();
                     info!(
@@ -519,8 +613,7 @@ impl McpConnection {
             StreamableHttpClientTransportConfig::with_uri(url),
         );
 
-        let service = ()
-            .serve(transport)
+        let service = serve_within(transport, MCP_CONNECT_TIMEOUT)
             .await
             .with_context(|| format!("Failed to connect to MCP server after OAuth: {name}"))?;
 
@@ -583,8 +676,7 @@ impl McpConnection {
             StreamableHttpClientTransportConfig::with_uri(url),
         );
 
-        let service = ()
-            .serve(transport)
+        let service = serve_within(transport, MCP_CONNECT_TIMEOUT)
             .await
             .with_context(|| format!("Failed to connect with cached OAuth tokens: {name}"))?;
 
@@ -904,13 +996,28 @@ impl McpService {
     /// Tool lists are cached after the first successful fetch per server.
     ///
     /// Takes only a read lock to snapshot each connection's peer and cached
-    /// state, in `BTreeMap` order (AGE-206); a cold cache is listed via the
-    /// cloned peer outside any lock and the result is written back with a
-    /// brief write lock. No `.await` runs while a write guard is held
+    /// state, in `BTreeMap` order (AGE-206); the cold caches are listed, all
+    /// servers at the same time under a limit, via the cloned peers outside any
+    /// lock, and each result is written back with a brief write lock. No `.await` runs while a write guard is held
     /// (AGE-228) — previously a cold cache serialised every concurrent
     /// conversation open behind the network round trip.
     pub async fn get_all_tools_with_sinks(
         &self,
+    ) -> Result<Vec<(String, Vec<rmcp::model::Tool>, rmcp::service::ServerSink)>> {
+        self.get_all_tools_within(MCP_LIST_TOOLS_TIMEOUT, MAX_TOOL_PAGES)
+            .await
+    }
+
+    /// [`get_all_tools_with_sinks`](Self::get_all_tools_with_sinks) with the
+    /// limits given, so a test can use short ones.
+    ///
+    /// The servers whose list is not cached are read at the same time, each
+    /// whole list (all pages) under `limit`. A server that fails or runs out
+    /// of time is logged and left out, and nothing is cached for it.
+    async fn get_all_tools_within(
+        &self,
+        limit: std::time::Duration,
+        max_pages: usize,
     ) -> Result<Vec<(String, Vec<rmcp::model::Tool>, rmcp::service::ServerSink)>> {
         let snapshot: Vec<(
             String,
@@ -930,32 +1037,49 @@ impl McpService {
                 .collect()
         };
 
-        let mut result = Vec::with_capacity(snapshot.len());
-
-        for (name, server_sink, cached) in snapshot {
-            let tools = match cached {
-                Some(tools) => {
+        // `join_all` keeps the snapshot's (server-name) order.
+        let fetched = futures::future::join_all(snapshot.into_iter().map(
+            |(name, server_sink, cached)| async move {
+                if let Some(tools) = cached {
                     debug!(server = %name, "Returning cached tool list");
-                    tools
+                    return (name, server_sink, Ok(tools), false);
                 }
-                None => match server_sink.list_tools(Default::default()).await {
-                    Ok(response) => {
-                        let mut connections = self.connections.write().await;
-                        if let Some(connection) = connections.get_mut(&name) {
-                            connection.cached_tools = Some(response.tools.clone());
-                        }
-                        response.tools
-                    }
-                    Err(e) => {
-                        error!(
-                            server = %name,
-                            error = ?e,
-                            "Failed to list tools from MCP server"
-                        );
-                        continue;
-                    }
-                },
+                let listed =
+                    match tokio::time::timeout(limit, list_all_tool_pages(&server_sink, max_pages))
+                        .await
+                    {
+                        Ok(listed) => listed,
+                        Err(_) => Err(anyhow::anyhow!(
+                            "MCP server did not list its tools within {}s",
+                            limit.as_secs_f32()
+                        )),
+                    };
+                (name, server_sink, listed, true)
+            },
+        ))
+        .await;
+
+        let mut result = Vec::with_capacity(fetched.len());
+
+        for (name, server_sink, listed, fresh) in fetched {
+            let tools = match listed {
+                Ok(tools) => tools,
+                Err(e) => {
+                    error!(
+                        server = %name,
+                        error = ?e,
+                        "Failed to list tools from MCP server"
+                    );
+                    continue;
+                }
             };
+            if fresh {
+                // A brief write lock, no `.await` while it is held (AGE-228).
+                let mut connections = self.connections.write().await;
+                if let Some(connection) = connections.get_mut(&name) {
+                    connection.cached_tools = Some(tools.clone());
+                }
+            }
 
             let tool_count = tools.len();
             for tool in &tools {
@@ -1409,5 +1533,257 @@ mod tests {
             None
         );
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    // --- tool listing over an in-process server (AGE-3467) ---
+
+    mod listing {
+        use super::*;
+        use rmcp::model::{ErrorData, ListToolsResult, PaginatedRequestParams, ServerCapabilities};
+        use rmcp::model::{ServerConfig, Tool};
+        use rmcp::service::{MaybeSendFuture, RequestContext};
+        use rmcp::{RoleServer, ServerHandler};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        #[derive(Clone)]
+        enum Mode {
+            /// One page per entry, linked by cursors "1", "2", ...
+            Pages(Vec<Vec<&'static str>>),
+            /// Every page names the same next cursor.
+            SameCursor,
+            /// Every page names a new next cursor, for ever.
+            Endless,
+            /// Never answers `tools/list`.
+            Silent,
+            /// Answers one page with `tool` after the delay.
+            Slow(Duration, &'static str),
+        }
+
+        struct TestServer {
+            mode: Mode,
+            calls: Arc<AtomicUsize>,
+        }
+
+        fn tool(name: &str) -> Tool {
+            Tool::new(name.to_string(), "test tool", Arc::new(Default::default()))
+        }
+
+        impl ServerHandler for TestServer {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            fn list_tools(
+                &self,
+                request: Option<PaginatedRequestParams>,
+                _context: RequestContext<RoleServer>,
+            ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + MaybeSendFuture + '_
+            {
+                let call = self.calls.fetch_add(1, Ordering::SeqCst);
+                let cursor = request.and_then(|r| r.cursor);
+                let mode = self.mode.clone();
+                async move {
+                    let (tools, next) = match mode {
+                        Mode::Pages(pages) => {
+                            let index: usize = cursor.map_or(0, |c| c.parse().unwrap());
+                            let next = (index + 1 < pages.len()).then(|| (index + 1).to_string());
+                            (pages[index].clone(), next)
+                        }
+                        Mode::SameCursor => (vec!["t"], Some("same".to_string())),
+                        Mode::Endless => (vec!["t"], Some(format!("c{call}"))),
+                        Mode::Silent => {
+                            tokio::time::sleep(Duration::from_secs(3600)).await;
+                            (vec![], None)
+                        }
+                        Mode::Slow(delay, name) => {
+                            tokio::time::sleep(delay).await;
+                            (vec![name], None)
+                        }
+                    };
+                    let mut result =
+                        ListToolsResult::with_all_items(tools.into_iter().map(tool).collect());
+                    result.next_cursor = next;
+                    Ok(result)
+                }
+            }
+        }
+
+        /// A service connected to one in-process server per entry, and how
+        /// often each was asked for a page.
+        async fn service_with(servers: Vec<(&str, Mode)>) -> (McpService, Vec<Arc<AtomicUsize>>) {
+            let svc = McpService::new();
+            let mut counters = Vec::new();
+            for (name, mode) in servers {
+                let calls = Arc::new(AtomicUsize::new(0));
+                counters.push(calls.clone());
+                let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+                tokio::spawn(async move {
+                    let server = TestServer { mode, calls }
+                        .serve(server_io)
+                        .await
+                        .expect("server starts");
+                    let _ = server.waiting().await;
+                });
+                let service = ().serve(client_io).await.expect("client connects");
+                svc.connections.write().await.insert(
+                    name.to_string(),
+                    McpConnection {
+                        name: name.to_string(),
+                        service,
+                        cached_tools: None,
+                    },
+                );
+            }
+            (svc, counters)
+        }
+
+        fn names(tools: &[Tool]) -> Vec<String> {
+            tools.iter().map(|t| t.name.to_string()).collect()
+        }
+
+        const LONG: Duration = Duration::from_secs(10);
+
+        #[tokio::test]
+        async fn reads_every_page_in_order_and_caches() {
+            let pages = vec![vec!["a", "b"], vec!["c"], vec!["d", "e"]];
+            let (svc, calls) = service_with(vec![("s", Mode::Pages(pages))]).await;
+
+            let first = svc
+                .get_all_tools_within(LONG, MAX_TOOL_PAGES)
+                .await
+                .unwrap();
+            assert_eq!(first.len(), 1);
+            assert_eq!(names(&first[0].1), ["a", "b", "c", "d", "e"]);
+            assert_eq!(calls[0].load(Ordering::SeqCst), 3);
+
+            let second = svc
+                .get_all_tools_within(LONG, MAX_TOOL_PAGES)
+                .await
+                .unwrap();
+            assert_eq!(names(&second[0].1), ["a", "b", "c", "d", "e"]);
+            assert_eq!(calls[0].load(Ordering::SeqCst), 3, "second call is cached");
+        }
+
+        #[tokio::test]
+        async fn a_repeated_cursor_leaves_the_server_out_and_caches_nothing() {
+            let (svc, calls) = service_with(vec![("s", Mode::SameCursor)]).await;
+
+            let result = tokio::time::timeout(LONG, svc.get_all_tools_within(LONG, MAX_TOOL_PAGES))
+                .await
+                .expect("no endless loop")
+                .unwrap();
+            assert!(result.is_empty());
+            assert_eq!(calls[0].load(Ordering::SeqCst), 2);
+            assert!(svc.connections.read().await["s"].cached_tools.is_none());
+        }
+
+        #[tokio::test]
+        async fn too_many_pages_leave_the_server_out() {
+            let (svc, calls) = service_with(vec![("s", Mode::Endless)]).await;
+
+            let result = svc.get_all_tools_within(LONG, 5).await.unwrap();
+            assert!(result.is_empty());
+            assert_eq!(calls[0].load(Ordering::SeqCst), 5);
+            assert!(svc.connections.read().await["s"].cached_tools.is_none());
+        }
+
+        #[tokio::test]
+        async fn a_silent_server_does_not_hold_up_the_others() {
+            // The silent one sorts first: read one after another it would
+            // block "b" for the whole outer limit.
+            let (svc, calls) = service_with(vec![
+                ("a_silent", Mode::Silent),
+                ("b", Mode::Pages(vec![vec!["x"]])),
+            ])
+            .await;
+            let short = Duration::from_millis(300);
+
+            let started = Instant::now();
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                svc.get_all_tools_within(short, MAX_TOOL_PAGES),
+            )
+            .await
+            .expect("the silent server is cut off by the limit")
+            .unwrap();
+            assert!(started.elapsed() < Duration::from_secs(3));
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].0, "b");
+            assert_eq!(names(&result[0].1), ["x"]);
+            assert!(
+                svc.connections.read().await["a_silent"]
+                    .cached_tools
+                    .is_none()
+            );
+
+            // Nothing was cached for the silent one: it is asked again.
+            let again = svc
+                .get_all_tools_within(short, MAX_TOOL_PAGES)
+                .await
+                .unwrap();
+            assert_eq!(again.len(), 1);
+            assert_eq!(calls[0].load(Ordering::SeqCst), 2);
+            assert_eq!(calls[1].load(Ordering::SeqCst), 1, "b came from the cache");
+        }
+
+        #[tokio::test]
+        async fn results_are_in_server_name_order_when_the_first_is_slowest() {
+            let (svc, _) = service_with(vec![
+                ("a", Mode::Slow(Duration::from_millis(400), "from_a")),
+                ("b", Mode::Pages(vec![vec!["from_b"]])),
+                ("c", Mode::Slow(Duration::from_millis(100), "from_c")),
+            ])
+            .await;
+
+            let started = Instant::now();
+            let result = svc
+                .get_all_tools_within(LONG, MAX_TOOL_PAGES)
+                .await
+                .unwrap();
+            let order: Vec<&str> = result.iter().map(|(n, _, _)| n.as_str()).collect();
+            assert_eq!(order, ["a", "b", "c"]);
+            assert_eq!(names(&result[0].1), ["from_a"]);
+            assert!(
+                started.elapsed() < Duration::from_millis(480),
+                "the servers are read at the same time"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_server_that_never_answers_a_connect_fails_once_after_the_limit() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let counter = accepted.clone();
+            tokio::spawn(async move {
+                let mut held = Vec::new();
+                while let Ok((socket, _)) = listener.accept().await {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    held.push(socket); // accepted, never answered
+                }
+            });
+            let config = McpServerConfig {
+                name: "mute".to_string(),
+                url: format!("http://127.0.0.1:{port}/mcp"),
+                // A key skips the OAuth probe, so only the connect is tested.
+                api_key: Some("k".to_string()),
+                enabled: true,
+                is_module: false,
+            };
+
+            let started = Instant::now();
+            let err = McpConnection::connect_within(config, false, Duration::from_millis(300))
+                .await
+                .err()
+                .expect("connect fails");
+            // A retry would wait 2 s before the second attempt.
+            assert!(started.elapsed() < Duration::from_millis(1500));
+            assert!(
+                format!("{err:#}").contains("did not answer in time"),
+                "{err:#}"
+            );
+            assert_eq!(accepted.load(Ordering::SeqCst), 1, "tried once");
+        }
     }
 }
