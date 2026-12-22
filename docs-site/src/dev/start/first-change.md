@@ -127,7 +127,7 @@ pub use word_count_tool::WordCountTool;
 
 Tool registration is spread over three files in `crates/chatty-core/src/factories/agent_factory/`; the compiler walks you through each.
 
-1. **[`tool_collector.rs`](https://github.com/boersmamarcel/chatty2/blob/main/crates/chatty-core/src/factories/agent_factory/tool_collector.rs)** — add a field to `NativeTools`, a `.tool(t)` call in `apply_to_builder`, and the field to the `native_tools!` macro (both its parameter list and the struct literal it expands to). rig registers typed tools with repeated `.tool(T)` calls, which is why the struct exists:
+1. **[`tool_collector.rs`](https://github.com/boersmamarcel/chatty2/blob/main/crates/chatty-core/src/factories/agent_factory/tool_collector.rs)** — add a field to `NativeTools` and a `.tool(t)` call in `apply_to_builder`. rig registers typed tools with repeated `.tool(T)` calls, which is why the struct exists:
 
    ```rust
    pub word_count_tool: Option<WordCountTool>,
@@ -137,7 +137,7 @@ Tool registration is spread over three files in `crates/chatty-core/src/factorie
    }
    ```
 
-2. **[`mod.rs`](https://github.com/boersmamarcel/chatty2/blob/main/crates/chatty-core/src/factories/agent_factory/mod.rs)** (`from_model_config_with_tools`) — construct the tool where the others are built, gated on whatever setting should enable it (`Some(WordCountTool)` for an always-on tool), and pass it in the single `native_tools!(…)` call.
+2. **[`mod.rs`](https://github.com/boersmamarcel/chatty2/blob/main/crates/chatty-core/src/factories/agent_factory/mod.rs)** (`from_model_config_with_tools`) — construct the tool where the others are built, gated on whatever setting should enable it (`Some(WordCountTool)` for an always-on tool), and set it in the `NativeTools { … }` literal (the field name alone when the local has the same name; add the same `#[cfg(feature = "…")]` the struct field has).
 
 3. **[`tool_registry.rs`](https://github.com/boersmamarcel/chatty2/blob/main/crates/chatty-core/src/factories/agent_factory/tool_registry.rs)** — add a `word_count: bool` flag to `ToolAvailability` and insert `"word_count"` in `active_native_tool_names` when it is set (or add the name to the always-on set at the top of that function). Then set the flag in both `ToolAvailability { … }` literals in `mod.rs`. These names are what `list_tools` reports, what the preamble's tool summary lists, and what `filter_mcp_tool_info` uses to drop MCP tools that would collide with a native name — a tool that is registered but not named here is invisible to the model's own inventory. The registry tests spell out every flag (`all_flags_enabled_produces_superset`), so the new field breaks them until you add it; if you chose the always-on set, `always_includes_baseline_tools` counts them.
 
@@ -181,7 +181,7 @@ make ci
 - [ ] `impl Tool` with `const NAME`, `description`, `parameters`, `call`
 - [ ] `map_error` delegates to `map_tool_error(Self::NAME, error)`
 - [ ] Exported from `tools/mod.rs`
-- [ ] `NativeTools` field, `apply_to_builder` call, `native_tools!` macro entry
+- [ ] `NativeTools` field, `apply_to_builder` call, value in the `NativeTools { … }` literal in `mod.rs`
 - [ ] Constructed in `from_model_config_with_tools`, flag set in both `ToolAvailability` literals
 - [ ] Name in `active_native_tool_names`
 - [ ] `gemini_compat` test added

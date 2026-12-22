@@ -1205,136 +1205,58 @@ impl AgentClient {
             search: search_tools.is_some(),
             add_attachment: add_attachment_tool.is_some(),
             view_image: view_image_tool.is_some(),
-            excel_read: {
-                #[cfg(feature = "excel")]
-                {
-                    excel_read_tool.is_some()
-                }
-                #[cfg(not(feature = "excel"))]
-                {
-                    false
-                }
-            },
-            excel_write: {
-                #[cfg(feature = "excel")]
-                {
-                    excel_write_tools.is_some()
-                }
-                #[cfg(not(feature = "excel"))]
-                {
-                    false
-                }
-            },
-            docx_read: {
-                #[cfg(feature = "docx")]
-                {
-                    docx_read_tool.is_some()
-                }
-                #[cfg(not(feature = "docx"))]
-                {
-                    false
-                }
-            },
-            docx_write: {
-                #[cfg(feature = "docx")]
-                {
-                    docx_write_tool.is_some()
-                }
-                #[cfg(not(feature = "docx"))]
-                {
-                    false
-                }
-            },
-            pptx_read: {
-                #[cfg(feature = "pptx")]
-                {
-                    pptx_read_tool.is_some()
-                }
-                #[cfg(not(feature = "pptx"))]
-                {
-                    false
-                }
-            },
-            pptx_write: {
-                #[cfg(feature = "pptx")]
-                {
-                    pptx_write_tool.is_some()
-                }
-                #[cfg(not(feature = "pptx"))]
-                {
-                    false
-                }
-            },
-            pdf_to_image: {
-                #[cfg(feature = "pdf")]
-                {
-                    pdf_to_image_tool.is_some()
-                }
-                #[cfg(not(feature = "pdf"))]
-                {
-                    false
-                }
-            },
-            pdf_info: {
-                #[cfg(feature = "pdf")]
-                {
-                    pdf_info_tool.is_some()
-                }
-                #[cfg(not(feature = "pdf"))]
-                {
-                    false
-                }
-            },
-            pdf_extract_text: {
-                #[cfg(feature = "pdf")]
-                {
-                    pdf_extract_text_tool.is_some()
-                }
-                #[cfg(not(feature = "pdf"))]
-                {
-                    false
-                }
-            },
-            archive_list: {
-                #[cfg(feature = "archive")]
-                {
-                    archive_list_tool.is_some()
-                }
-                #[cfg(not(feature = "archive"))]
-                {
-                    false
-                }
-            },
-            archive_extract: {
-                #[cfg(feature = "archive")]
-                {
-                    archive_extract_tool.is_some()
-                }
-                #[cfg(not(feature = "archive"))]
-                {
-                    false
-                }
-            },
-            data_query: {
-                #[cfg(feature = "duckdb")]
-                {
-                    data_query_tools.is_some()
-                }
-                #[cfg(not(feature = "duckdb"))]
-                {
-                    false
-                }
-            },
-            compile_typst: {
-                #[cfg(feature = "math-render")]
-                {
-                    typst_tool.is_some()
-                }
-                #[cfg(not(feature = "math-render"))]
-                {
-                    false
-                }
-            },
+            #[cfg(feature = "excel")]
+            excel_read: excel_read_tool.is_some(),
+            #[cfg(not(feature = "excel"))]
+            excel_read: false,
+            #[cfg(feature = "excel")]
+            excel_write: excel_write_tools.is_some(),
+            #[cfg(not(feature = "excel"))]
+            excel_write: false,
+            #[cfg(feature = "docx")]
+            docx_read: docx_read_tool.is_some(),
+            #[cfg(not(feature = "docx"))]
+            docx_read: false,
+            #[cfg(feature = "docx")]
+            docx_write: docx_write_tool.is_some(),
+            #[cfg(not(feature = "docx"))]
+            docx_write: false,
+            #[cfg(feature = "pptx")]
+            pptx_read: pptx_read_tool.is_some(),
+            #[cfg(not(feature = "pptx"))]
+            pptx_read: false,
+            #[cfg(feature = "pptx")]
+            pptx_write: pptx_write_tool.is_some(),
+            #[cfg(not(feature = "pptx"))]
+            pptx_write: false,
+            #[cfg(feature = "pdf")]
+            pdf_to_image: pdf_to_image_tool.is_some(),
+            #[cfg(not(feature = "pdf"))]
+            pdf_to_image: false,
+            #[cfg(feature = "pdf")]
+            pdf_info: pdf_info_tool.is_some(),
+            #[cfg(not(feature = "pdf"))]
+            pdf_info: false,
+            #[cfg(feature = "pdf")]
+            pdf_extract_text: pdf_extract_text_tool.is_some(),
+            #[cfg(not(feature = "pdf"))]
+            pdf_extract_text: false,
+            #[cfg(feature = "archive")]
+            archive_list: archive_list_tool.is_some(),
+            #[cfg(not(feature = "archive"))]
+            archive_list: false,
+            #[cfg(feature = "archive")]
+            archive_extract: archive_extract_tool.is_some(),
+            #[cfg(not(feature = "archive"))]
+            archive_extract: false,
+            #[cfg(feature = "duckdb")]
+            data_query: data_query_tools.is_some(),
+            #[cfg(not(feature = "duckdb"))]
+            data_query: false,
+            #[cfg(feature = "math-render")]
+            compile_typst: typst_tool.is_some(),
+            #[cfg(not(feature = "math-render"))]
+            compile_typst: false,
             execute_code: execute_code_tool.is_some(),
             memory: remember_tool.is_some(),
             search_web: search_web_tool.is_some(),
@@ -1654,53 +1576,67 @@ impl AgentClient {
         };
 
         // Build native tools once (all providers use the same set)
-        let native_tools = native_tools!(
-            tool_profile: tool_profile,
-            list_tools: list_tools,
-            write_todos_tool: write_todos_tool,
-            verify_completion_tool: verify_completion_tool,
-            offer_plan: offer_plan,
+        let native_tools = NativeTools {
+            tool_profile,
+            list_tools,
+            write_todos_tool,
+            verify_completion_tool,
+            offer_plan,
             fs_read: fs_read_tools,
             doc_retriever: doc_retriever_tool,
             fs_write: fs_write_tools,
             add_attachment: add_attachment_tool,
             view_image: view_image_tool,
+            #[cfg(feature = "pdf")]
             pdf_to_image: pdf_to_image_tool,
+            #[cfg(feature = "pdf")]
             pdf_info: pdf_info_tool,
+            #[cfg(feature = "pdf")]
             pdf_extract_text: pdf_extract_text_tool,
             mcp_mgmt: mcp_mgmt_tools,
-            fetch_tool: fetch_tool,
-            shell_tools: shell_tools,
-            git_tools: git_tools,
-            search_tools: search_tools,
+            fetch_tool,
+            shell_tools,
+            git_tools,
+            search_tools,
+            #[cfg(feature = "excel")]
             excel_read: excel_read_tool,
+            #[cfg(feature = "excel")]
             excel_write: excel_write_tools,
+            #[cfg(feature = "docx")]
             docx_read: docx_read_tool,
+            #[cfg(feature = "docx")]
             docx_write: docx_write_tool,
+            #[cfg(feature = "pptx")]
             pptx_read: pptx_read_tool,
+            #[cfg(feature = "pptx")]
             pptx_write: pptx_write_tool,
+            #[cfg(feature = "archive")]
             archive_list: archive_list_tool,
+            #[cfg(feature = "archive")]
             archive_extract: archive_extract_tool,
+            #[cfg(feature = "duckdb")]
             data_query: data_query_tools,
-            chart_tool: chart_tool,
-            typst_tool: typst_tool,
-            execute_code_tool: execute_code_tool,
-            remember_tool: remember_tool,
-            save_skill_tool: save_skill_tool,
-            search_memory_tool: search_memory_tool,
-            read_skill_tool: read_skill_tool,
-            search_web_tool: search_web_tool,
-            browser_tools: browser_tools,
-            browser_use_tool: browser_use_tool,
-            daytona_tool: daytona_tool,
+            chart_tool,
+            #[cfg(feature = "math-render")]
+            typst_tool,
+            execute_code_tool,
+            remember_tool,
+            save_skill_tool,
+            search_memory_tool,
+            read_skill_tool,
+            search_web_tool,
+            #[cfg(feature = "browser")]
+            browser_tools,
+            browser_use_tool,
+            daytona_tool,
             list_agents_tool: role.delegates.then_some(list_agents_tool),
             invoke_agent_tool: role.delegates.then_some(invoke_agent_tool),
-            best_of_tool: best_of_tool,
-            publish_module_tool: publish_module_tool,
-            ask_user_tool: ask_user_tool,
-            terminal_read_tool: terminal_read_tool,
-            terminal_run_tool: terminal_run_tool,
-            send_message_tool: send_message_tool,
+            best_of_tool,
+            publish_module_tool,
+            ask_user_tool,
+            terminal_read_tool,
+            terminal_run_tool,
+            send_message_tool,
             load_tools_tool: tool_loader.clone().map(LoadToolsTool::new),
             plugin_tools: {
                 let approvals = crate::tools::plugin_tool::PluginApprovals {
@@ -1712,11 +1648,13 @@ impl AgentClient {
                 };
                 plugins
                     .iter()
-                    .flat_map(|plugin| crate::tools::plugin_tool::PluginTool::all(plugin, &approvals))
+                    .flat_map(|plugin| {
+                        crate::tools::plugin_tool::PluginTool::all(plugin, &approvals)
+                    })
                     .map(crate::tools::plugin_tool::PluginTool::into_dynamic)
                     .collect()
             },
-        );
+        };
 
         // The mid-turn todo reminder (AGE-2189) is for an agent that is
         // offered `write_todos` from the start, by its profile and loader.
