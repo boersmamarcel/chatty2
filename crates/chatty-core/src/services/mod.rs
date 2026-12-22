@@ -61,6 +61,7 @@ pub mod lazy_broker;
 pub mod llm_service;
 #[cfg(feature = "math-render")]
 pub mod math_renderer_service;
+pub mod mcp_oauth_callback;
 pub mod mcp_service;
 pub mod mcp_token_store;
 pub mod memory_query;
