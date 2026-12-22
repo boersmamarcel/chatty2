@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::api::{ApiError, HiveMemoryApi, PutResult};
-use super::engine::pull;
+use super::engine::pull_with;
 use super::state::{QueueItem, SyncState};
 use super::wire::NewMemoryBody;
 use crate::memory::{MemoryEntry, MemoryStore, NewMemory, Scope, SyncableStore, secret_scan};
@@ -47,6 +47,71 @@ async fn entries_by_id<S: MemoryStore + ?Sized>(
     Ok(entries.into_iter().map(|e| (e.id.0.clone(), e)).collect())
 }
 
+/// One local change, waiting in the [`Inbox`] to enter the push queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// [`SyncState::queue_put`] of this local id.
+    Put(String),
+    /// [`SyncState::queue_delete`] of this local id.
+    Delete(String),
+}
+
+impl Change {
+    fn apply(&self, state: &mut SyncState) {
+        match self {
+            Change::Put(id) => state.queue_put(id),
+            Change::Delete(id) => state.queue_delete(id),
+        }
+    }
+}
+
+/// Local changes that have not entered [`SyncState::queue`] yet, because a
+/// sync held the state when they were made (AGE-3473).
+///
+/// `changes` sits behind a short, non-async lock that is never held over an
+/// `.await`, so a write never waits for the network. Whoever holds the state
+/// moves the inbox into it, in order, with [`move_into`](Self::move_into).
+///
+/// `gate` keeps a local write and a pull's applying of its pages apart: a
+/// write holds it shared from its write to `inner` until its change is in
+/// `changes`; a pull holds it exclusively from just before it moves the
+/// inbox until it has applied the pages. That part of a pull is local work
+/// only (all its requests are done), so a write never waits for the network
+/// on it either.
+#[derive(Default)]
+pub(crate) struct Inbox {
+    changes: parking_lot::Mutex<Vec<Change>>,
+    pub(crate) gate: tokio::sync::RwLock<()>,
+}
+
+impl Inbox {
+    pub(crate) fn push(&self, changes: impl IntoIterator<Item = Change>) {
+        self.changes.lock().extend(changes);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.changes.lock().is_empty()
+    }
+
+    /// Move every waiting change into `state`, in order. Returns whether
+    /// anything moved. Does not save.
+    pub(crate) fn move_into(&self, state: &mut SyncState) -> bool {
+        let changes = std::mem::take(&mut *self.changes.lock());
+        for change in &changes {
+            change.apply(state);
+        }
+        !changes.is_empty()
+    }
+
+    /// `state` as it will be once the waiting changes are moved in; the
+    /// inbox is left as it is.
+    pub(crate) fn overlay(&self, state: &mut SyncState) {
+        for change in self.changes.lock().iter() {
+            change.apply(state);
+        }
+    }
+}
+
 fn save(state: &SyncState) -> Result<(), ApiError> {
     state
         .save()
@@ -64,15 +129,47 @@ where
     A: HiveMemoryApi + ?Sized,
     S: SyncableStore + ?Sized,
 {
+    drain_with(api, store, state, None).await
+}
+
+/// [`drain`], taking in the changes `inbox` collected while it ran: once the
+/// queue is empty they are moved in and sent too, so an entry remembered
+/// during a drain is sent by it. An entry queued after the entries were read
+/// is read again rather than dropped.
+pub(crate) async fn drain_with<A, S>(
+    api: &A,
+    store: &S,
+    state: &mut SyncState,
+    inbox: Option<&Inbox>,
+) -> Result<DrainReport, ApiError>
+where
+    A: HiveMemoryApi + ?Sized,
+    S: SyncableStore + ?Sized,
+{
     let mut report = DrainReport::default();
     let mut entries = entries_by_id(store).await?;
-    while let Some(item) = state.queue.first().cloned() {
+    loop {
+        let Some(item) = state.queue.first().cloned() else {
+            match inbox {
+                Some(inbox) if inbox.move_into(state) => {
+                    save(state)?;
+                    continue;
+                }
+                _ => break,
+            }
+        };
         match &item {
             QueueItem::Put(local) => {
                 let local = local.clone();
                 let remote = state.remote_id(&local).to_string();
                 let mut retried = false;
+                let mut reread = false;
                 loop {
+                    if !entries.contains_key(&local) && !reread {
+                        // Queued after `entries` was read: read it again.
+                        reread = true;
+                        entries = entries_by_id(store).await?;
+                    }
                     let Some(entry) = entries.get(&local) else {
                         report.dropped += 1;
                         break;
@@ -92,7 +189,7 @@ where
                         }
                         PutResult::Stale { version } if !retried => {
                             retried = true;
-                            pull(api, store, state).await?;
+                            pull_with(api, store, state, inbox).await?;
                             state.versions.entry(remote.clone()).or_insert(version);
                             entries = entries_by_id(store).await?;
                         }

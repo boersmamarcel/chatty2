@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use super::api::{ApiError, HiveMemoryApi};
-use super::state::SyncState;
+use super::queue::Inbox;
+use super::state::{QueueItem, SyncState};
 use super::wire::{FULL_SYNC_CURSOR, PAGE_LIMIT, RemoteChange};
 use crate::memory::{MemoryError, MemoryId, SyncableStore};
 
@@ -46,6 +47,29 @@ where
     A: HiveMemoryApi + ?Sized,
     S: SyncableStore + ?Sized,
 {
+    pull_with(api, store, state, None).await
+}
+
+/// [`pull`], taking in the changes `inbox` collected while its requests ran
+/// before it applies the pages, so they count as waiting changes.
+///
+/// From that move until the pages are applied it holds `inbox.gate`
+/// exclusively. A local write holds the gate shared from its write to the
+/// store until its change is in the inbox, so every write either finished
+/// before the move (and is in `state` for the checks below) or starts after
+/// the pages are applied (and so lands on top of them). No write interleaves
+/// with the apply, and the wait is for local work only: the last request of
+/// the pull is done by then.
+pub(crate) async fn pull_with<A, S>(
+    api: &A,
+    store: &S,
+    state: &mut SyncState,
+    inbox: Option<&Inbox>,
+) -> Result<PullReport, ApiError>
+where
+    A: HiveMemoryApi + ?Sized,
+    S: SyncableStore + ?Sized,
+{
     let mut cursor = state.cursor.clone();
     let mut resynced = false;
     let mut changes: Vec<RemoteChange> = Vec::new();
@@ -76,6 +100,15 @@ where
         }
     }
 
+    let _gate = match inbox {
+        Some(inbox) => {
+            let gate = inbox.gate.write().await;
+            inbox.move_into(state);
+            Some(gate)
+        }
+        None => None,
+    };
+
     let mut versions = if resynced {
         Default::default()
     } else {
@@ -96,8 +129,13 @@ where
                 {
                     continue;
                 }
-                // A change waiting to be sent wins over the server's older copy.
-                if !state.is_queued_put(&local) {
+                // A change waiting to be sent wins over the server's older
+                // copy, and an entry deleted here does not come back.
+                let queued_delete = state
+                    .queue
+                    .iter()
+                    .any(|item| matches!(item, QueueItem::Delete(id) if *id == memory.id));
+                if !state.is_queued_put(&local) && !queued_delete {
                     store
                         .put(memory.to_entry(&local))
                         .await
