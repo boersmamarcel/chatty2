@@ -27,6 +27,13 @@ use crate::{
 pub struct HiveRegistryClient {
     base_url: String,
     http: reqwest::Client,
+    /// Only for the module download (AGE-3522): no limit for the whole
+    /// request, but a connect limit and a `read_timeout` (silence between
+    /// two pieces of the body), so a slow download that keeps going is not
+    /// cut off at `http`'s 30 seconds.
+    download_http: reqwest::Client,
+    /// The most time a whole download body may take, however steady.
+    download_total: std::time::Duration,
     cache: Option<Cache>,
     session: Option<Arc<HiveSession>>,
     /// The client and device a sign-in names (HX-7): sent with
@@ -46,6 +53,9 @@ pub struct HiveRegistryClient {
     session_key: tokio::sync::OnceCell<ed25519_dalek::VerifyingKey>,
 }
 
+/// The most time a whole module download may take (AGE-3522).
+const DOWNLOAD_TOTAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 impl HiveRegistryClient {
     /// Create a new client pointing at `base_url` (no trailing slash needed).
     pub fn new(base_url: impl Into<String>) -> Self {
@@ -60,12 +70,19 @@ impl HiveRegistryClient {
             .timeout(timeout)
             .build()
             .unwrap_or_default();
+        let download_http = reqwest::Client::builder()
+            .connect_timeout(timeout)
+            .read_timeout(timeout)
+            .build()
+            .unwrap_or_default();
         let base_url = base_url.into().trim_end_matches('/').to_string();
         Self {
             root_keys: trust::trusted_roots_from_env(&base_url),
             insecure_url: ensure_secure_url(&base_url).err(),
             base_url,
             http,
+            download_http,
+            download_total: DOWNLOAD_TOTAL_LIMIT,
             cache: None,
             session: None,
             device: None,
@@ -439,7 +456,13 @@ impl HiveRegistryClient {
 
         tracing::debug!(%url, "beginning streaming download");
 
-        let response = self.send_authed(|| self.http.get(&url)).await?;
+        // The per-request timeout covers the whole request up to the last
+        // byte of the body, so it is the total limit of the download: when
+        // it passes, the body stream ends with a timeout error.
+        let total = self.download_total;
+        let response = self
+            .send_authed(|| self.download_http.get(&url).timeout(total))
+            .await?;
         let status = response.status();
 
         if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -1078,5 +1101,130 @@ mod tests {
             .login("web@example.test", &password)
             .await
             .expect("no device: the body is as before");
+    }
+
+    // ── Download limits (AGE-3522) ─────────────────────────────────────
+
+    /// A localhost server that answers any request with the four chain
+    /// headers and `pieces` of body (each after its pause), declaring
+    /// `declared` bytes. With `hang`, it then keeps the connection open and
+    /// silent instead of closing it.
+    async fn download_server(
+        pieces: Vec<(std::time::Duration, &'static [u8])>,
+        declared: usize,
+        hang: bool,
+    ) -> String {
+        use base64::Engine as _;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let pieces = pieces.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let mut seen = Vec::new();
+                    while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match sock.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => seen.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let doc = base64::engine::general_purpose::STANDARD.encode("{}");
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {declared}\r\n{}: {doc}\r\n{}: sig\r\n{}: {doc}\r\n{}: sig\r\n\r\n",
+                        verify::HEADER_MANIFEST,
+                        verify::HEADER_MANIFEST_SIGNATURE,
+                        verify::HEADER_CERTIFICATE,
+                        verify::HEADER_CERTIFICATE_SIGNATURE,
+                    );
+                    if sock.write_all(head.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    for (pause, piece) in pieces {
+                        tokio::time::sleep(pause).await;
+                        if sock.write_all(piece).await.is_err() || sock.flush().await.is_err() {
+                            return;
+                        }
+                    }
+                    if hang {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    fn download_client(url: String, limit_ms: u64) -> HiveRegistryClient {
+        let root = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[7u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
+        HiveRegistryClient::with_timeout_inner(url, std::time::Duration::from_millis(limit_ms))
+            .with_local_root_key(&root)
+    }
+
+    /// Ten pieces, each pause under the silence limit and all together over
+    /// it: the body arrives whole, where a whole-request limit would cut it.
+    #[tokio::test]
+    async fn a_steady_download_longer_than_the_normal_limit_arrives_whole() {
+        let pause = std::time::Duration::from_millis(60);
+        let url = download_server(vec![(pause, b"0123456789" as &[u8]); 10], 100, false).await;
+        let client = download_client(url, 400);
+        let mut begun = client.begin_download("m", "1.0.0").await.unwrap();
+        let body = begun.read_body(|_| {}).await.unwrap();
+        assert_eq!(body.len(), 100);
+    }
+
+    /// The same pieces under a limit that is the whole-request limit of
+    /// `http` would have failed: the normal client gives up (mutation).
+    #[tokio::test]
+    async fn a_download_that_goes_silent_ends_after_the_silence_limit() {
+        let url = download_server(
+            vec![(std::time::Duration::ZERO, b"01234" as &[u8])],
+            10,
+            true,
+        )
+        .await;
+        let client = download_client(url, 200);
+        let started = std::time::Instant::now();
+        let mut begun = client.begin_download("m", "1.0.0").await.unwrap();
+        let err = begun.read_body(|_| {}).await.unwrap_err();
+        assert!(matches!(err, ClientError::Offline(_)), "{err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    /// A server that keeps sending, slowly, is cut at the total limit.
+    #[tokio::test]
+    async fn a_download_over_the_total_limit_ends_with_an_error() {
+        let pause = std::time::Duration::from_millis(60);
+        let url = download_server(vec![(pause, b"0123456789" as &[u8]); 10], 100, false).await;
+        let mut client = download_client(url, 400);
+        client.download_total = std::time::Duration::from_millis(250);
+        let mut begun = client.begin_download("m", "1.0.0").await.unwrap();
+        let err = begun.read_body(|_| {}).await.unwrap_err();
+        assert!(matches!(err, ClientError::Offline(_)), "{err:?}");
+    }
+
+    /// A normal request to a silent server still ends at its own limit.
+    #[tokio::test]
+    async fn a_normal_request_to_a_silent_server_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+        let client =
+            HiveRegistryClient::with_timeout_inner(url, std::time::Duration::from_millis(200));
+        let err = client.get_module("m").await.unwrap_err();
+        assert!(matches!(err, ClientError::Offline(_)), "{err:?}");
     }
 }
