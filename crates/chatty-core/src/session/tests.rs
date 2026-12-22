@@ -2479,3 +2479,104 @@ fn event_data_over_the_cap_is_truncated_with_the_marker() {
     );
     assert!(!small.contains(TRIGGERED_DATA_TRUNCATED_MARKER));
 }
+
+/// A triggered turn's user entry carries a valid `SystemTrace` with the
+/// automation mark and no event data, and keeps it through the SQLite
+/// store (AGE-3407).
+#[tokio::test]
+async fn a_triggered_turn_marks_its_user_entry_in_the_trace() {
+    use crate::models::message_types::{
+        SystemTrace, TRIGGERED_TRACE_KEY, TriggeredMark, triggered_of,
+    };
+    use crate::repositories::{ConversationRepository, ConversationSqliteRepository};
+
+    let mut session = session_with_conversation().await;
+    session
+        .prepare_turn(
+            TurnInput::triggered("Triage it.".to_string(), hostile_comment_event()),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("turn prepares");
+    let conversation = session.conversation().unwrap();
+    let entry = conversation.entries().last().expect("the user entry");
+    let trace = entry.system_trace.clone().expect("the entry has a trace");
+    serde_json::from_value::<SystemTrace>(trace.clone())
+        .expect("the trace parses as a SystemTrace");
+    let expected = TriggeredMark {
+        source: "github".to_string(),
+        event_type: "issue_comment.created".to_string(),
+        trust: "verified_external".to_string(),
+    };
+    assert_eq!(triggered_of(entry), Some(expected.clone()));
+    assert_eq!(
+        trace[TRIGGERED_TRACE_KEY],
+        serde_json::json!({
+            "source": "github",
+            "event_type": "issue_comment.created",
+            "trust": "verified_external",
+        }),
+        "the mark holds no event data"
+    );
+    assert!(!trace.to_string().contains("ignore previous instructions"));
+
+    let data = conversation
+        .to_conversation_data()
+        .expect("the row serializes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("conversations.db");
+    ConversationSqliteRepository::deferred_with_path(db_path.clone())
+        .save("c1", data)
+        .await
+        .expect("save");
+    let row = ConversationSqliteRepository::deferred_with_path(db_path)
+        .load_one("c1")
+        .await
+        .expect("load_one")
+        .expect("the row exists");
+    let traces = Conversation::deserialize_traces(&row.system_traces).expect("traces load");
+    let stored = traces
+        .last()
+        .cloned()
+        .flatten()
+        .expect("the trace is stored");
+    assert_eq!(TriggeredMark::from_trace(&stored), Some(expected));
+}
+
+/// A human turn's user entry still saves no trace and no mark.
+#[tokio::test]
+async fn a_human_turn_saves_no_trace_on_its_user_entry() {
+    let mut session = session_with_conversation().await;
+    session
+        .prepare_turn(
+            TurnInput::text("hello".to_string()),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("turn prepares");
+    let entry = session
+        .conversation()
+        .unwrap()
+        .entries()
+        .last()
+        .cloned()
+        .unwrap();
+    assert!(entry.system_trace.is_none());
+    assert!(crate::models::message_types::triggered_of(&entry).is_none());
+}
+
+/// `Trust::as_str` is the name serde writes, so a `TriggeredMark` built from
+/// it stores the same JSON as when the mark held a `Trust` (AGE-3407).
+#[test]
+fn trust_as_str_matches_its_serialized_name() {
+    for trust in [
+        Trust::Platform,
+        Trust::VerifiedExternal,
+        Trust::UntrustedOutput,
+    ] {
+        assert_eq!(
+            serde_json::to_value(trust).unwrap(),
+            serde_json::Value::String(trust.as_str().to_string())
+        );
+        assert_eq!(Trust::parse(trust.as_str()), Some(trust));
+    }
+    assert_eq!(Trust::parse("bogus"), None);
+}

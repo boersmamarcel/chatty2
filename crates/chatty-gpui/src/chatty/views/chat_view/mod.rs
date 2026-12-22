@@ -69,7 +69,9 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, trace, warn};
 
 use super::chat_input::{ChatInput, ChatInputEvent, ChatInputState, ModelOption, PrStatusBarView};
-use super::message_component::{DisplayMessage, MessageRenderCaches, MessageRole, render_message};
+use super::message_component::{
+    DisplayMessage, MessageRenderCaches, MessageRole, TriggeredFold, render_message,
+};
 use super::message_types::{ApprovalState, ClarificationState, SystemTrace, TraceItem};
 use super::parsed_cache::{ParsedContentCache, StreamingParseState};
 use super::terminal::dock::{DockResizeDrag, TerminalDock, TerminalDockEvent, dragged_dock_height};
@@ -152,6 +154,9 @@ pub struct ChatView {
     clarification_inputs_dirty: bool,
     /// Tracks which tool calls are collapsed: (message_idx, tool_idx) -> collapsed
     collapsed_tool_calls: HashMap<(usize, usize), bool>,
+    /// The user entries an automation started (AGE-3407), by `history_index`:
+    /// the note shown in their place, the folded text and whether it is open.
+    triggered_folds: HashMap<usize, TriggeredFold>,
     /// Tracks which diff views are fully expanded: (message_idx, tool_idx) -> expanded
     diff_expanded: HashMap<(usize, usize), bool>,
     /// Cache for parsed message content (markdown, math, code highlighting)
@@ -729,6 +734,7 @@ impl ChatView {
             clarification_inputs,
             clarification_inputs_dirty: false,
             collapsed_tool_calls: HashMap::new(),
+            triggered_folds: HashMap::new(),
             diff_expanded: HashMap::new(),
             parsed_cache: ParsedContentCache::new(),
             streaming_parse_cache: None,
@@ -2856,6 +2862,7 @@ impl ChatView {
         let entity_for_diff = entity.clone();
         let entity_for_feedback = entity.clone();
         let entity_for_regenerate = entity.clone();
+        let entity_for_triggered = entity.clone();
         let mut streaming_slot = if msg.is_streaming {
             self.streaming_parse_cache.take()
         } else {
@@ -3134,6 +3141,7 @@ impl ChatView {
             is_last_message,
             &self.collapsed_tool_calls,
             &self.diff_expanded,
+            &self.triggered_folds,
             &mut MessageRenderCaches {
                 parsed: &mut self.parsed_cache,
                 streaming: &mut streaming_slot,
@@ -3178,6 +3186,14 @@ impl ChatView {
                         cx.emit(ChatViewEvent::RegenerateMessage {
                             history_index: h_idx,
                         });
+                    }
+                });
+            },
+            move |h_idx, cx| {
+                entity_for_triggered.update(cx, |chat_view, cx| {
+                    if let Some(fold) = chat_view.triggered_folds.get_mut(&h_idx) {
+                        fold.open = !fold.open;
+                        cx.notify();
                     }
                 });
             },

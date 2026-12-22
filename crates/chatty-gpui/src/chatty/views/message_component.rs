@@ -54,6 +54,87 @@ pub struct DisplayMessage {
     pub swarm_tree: Option<std::sync::Arc<super::transcript::SwarmTree>>,
 }
 
+/// A user entry an automation started (AGE-3407), as `ChatView` keeps it by
+/// the entry's `history_index`: the note shown in the bubble's place, the
+/// full labelled text behind a fold, and whether the fold is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TriggeredFold {
+    pub note: String,
+    pub text: String,
+    pub open: bool,
+}
+
+impl TriggeredFold {
+    /// The note for `mark`, with `text` folded and the fold closed.
+    pub fn new(mark: &chatty_core::models::message_types::TriggeredMark, text: String) -> Self {
+        Self {
+            note: format!(
+                "Started by an automation ({}: {})",
+                mark.source, mark.event_type
+            ),
+            text,
+            open: false,
+        }
+    }
+}
+
+/// The system note of a triggered entry: a line-set row that opens and
+/// closes the labelled text under it.
+fn render_triggered_fold<T>(
+    fold: &TriggeredFold,
+    history_index: usize,
+    on_toggle: T,
+    cx: &App,
+) -> AnyElement
+where
+    T: Fn(usize, &mut App) + 'static,
+{
+    let chevron = if fold.open {
+        gpui_component::IconName::ChevronDown
+    } else {
+        gpui_component::IconName::ChevronRight
+    };
+    let header = div()
+        .id(ElementId::NamedInteger(
+            "triggered-fold".into(),
+            history_index as u64,
+        ))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .on_click(move |_, _, cx| on_toggle(history_index, cx))
+        .child(Icon::new(chevron).size_3())
+        .child(fold.note.clone());
+    let mut note = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .pl_3()
+        .py_1()
+        .border_l_2()
+        .border_color(cx.theme().border)
+        .child(header);
+    if fold.open {
+        note = note.child(
+            div()
+                .w_full()
+                .p_2()
+                .rounded_md()
+                .bg(cx.theme().muted)
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .whitespace_normal()
+                .children(fold.text.lines().map(|line| div().child(line.to_string()))),
+        );
+    }
+    note.into_any_element()
+}
+
 /// Build GPUI elements from pre-parsed cached content.
 ///
 /// Mirrors the logic of the thinking-block + code-block + math rendering paths
@@ -651,18 +732,20 @@ where
         })
 }
 
-#[allow(clippy::too_many_arguments)] // Rendering function with 5 generic callbacks
-pub fn render_message<F, D, G, R>(
+#[allow(clippy::too_many_arguments)] // Rendering function with 6 generic callbacks
+pub fn render_message<F, D, G, R, T>(
     msg: &DisplayMessage,
     index: usize,
     is_last_message: bool,
     collapsed_tool_calls: &std::collections::HashMap<(usize, usize), bool>,
     diff_expanded: &std::collections::HashMap<(usize, usize), bool>,
+    triggered_folds: &std::collections::HashMap<usize, TriggeredFold>,
     caches: &mut MessageRenderCaches<'_>,
     on_toggle_tool: F,
     on_toggle_diff: D,
     on_feedback: G,
     on_regenerate: R,
+    on_toggle_triggered: T,
     on_open_table: Option<OpenTable>,
     cx: &App,
 ) -> AnyElement
@@ -671,7 +754,17 @@ where
     D: Fn(usize, usize, &mut App) + 'static + Clone,
     G: Fn(usize, Option<MessageFeedback>, &mut App) + 'static + Clone,
     R: Fn(usize, &mut App) + 'static + Clone,
+    T: Fn(usize, &mut App) + 'static,
 {
+    // A user entry an automation started renders as a note, never as a
+    // user bubble (AGE-3407).
+    if matches!(msg.role, MessageRole::User)
+        && let Some(history_index) = msg.history_index
+        && let Some(fold) = triggered_folds.get(&history_index)
+    {
+        return render_triggered_fold(fold, history_index, on_toggle_triggered, cx);
+    }
+
     let theme = ThemeKey::current(cx);
 
     // Full render for messages in viewport.
@@ -1018,6 +1111,7 @@ mod tests {
             true,
             &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
             &mut MessageRenderCaches {
                 parsed,
                 streaming: &mut streaming,
@@ -1025,6 +1119,7 @@ mod tests {
             |_, _, _| {},
             |_, _, _| {},
             |_, _, _| {},
+            |_, _| {},
             |_, _| {},
             None,
             cx,
@@ -1081,5 +1176,23 @@ mod tests {
                 render_finalized(&msg, &mut parsed, cx);
             }
         });
+    }
+
+    /// A triggered entry's note names the source and event, and its labelled
+    /// text starts folded (AGE-3407).
+    #[test]
+    fn a_triggered_fold_names_the_event_and_starts_closed() {
+        let mark = chatty_core::models::message_types::TriggeredMark {
+            source: "github".to_string(),
+            event_type: "issue_comment.created".to_string(),
+            trust: "verified_external".to_string(),
+        };
+        let fold = TriggeredFold::new(&mark, "the labelled text".to_string());
+        assert_eq!(
+            fold.note,
+            "Started by an automation (github: issue_comment.created)"
+        );
+        assert_eq!(fold.text, "the labelled text");
+        assert!(!fold.open);
     }
 }
