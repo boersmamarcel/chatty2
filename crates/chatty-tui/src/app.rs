@@ -731,9 +731,7 @@ fn handle_key_event(
                     // Check for slash commands
                     if let Some(cmd) = engine.try_handle_command(&text) {
                         input_state.take_input(); // consume the input
-                        if let Some(action) = map_command_to_action(cmd, engine) {
-                            return action;
-                        }
+                        return map_command_to_action(cmd, engine).unwrap_or(KeyAction::None);
                     }
                     let text = input_state.take_input();
                     engine.send_message(text);
@@ -1361,5 +1359,80 @@ mod tests {
         input.set_input_text("hello there");
         press_enter(&mut engine, &mut input);
         assert!(input.peek_input().is_empty());
+    }
+
+    fn user_rows(engine: &ChatEngine) -> Vec<String> {
+        engine
+            .transcript
+            .messages
+            .iter()
+            .filter(|m| matches!(m.role, MessageRole::User))
+            .map(|m| m.text())
+            .collect()
+    }
+
+    /// AGE-3611: an idle `/bg` runs the command and stops; it never goes on
+    /// to send the emptied input as a user message.
+    #[test]
+    fn idle_bg_does_not_send_an_empty_message() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        let mut input = InputState::new();
+        input.set_input_text("/bg");
+        press_enter(&mut engine, &mut input);
+        assert!(user_rows(&engine).is_empty(), "{:?}", user_rows(&engine));
+        assert!(!engine.is_streaming);
+        assert!(input.peek_input().is_empty());
+    }
+
+    #[test]
+    fn idle_unqueue_withdraws_the_last_and_sends_nothing() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        engine.handle_event(AppEvent::StreamStarted);
+        engine.send_message("a".to_string());
+        engine.send_message("b".to_string());
+        engine.stop_stream();
+        engine.handle_event(AppEvent::StreamCancelled);
+        assert!(!engine.is_streaming);
+        assert_eq!(engine.queued_count(), 2);
+
+        let mut input = InputState::new();
+        input.set_input_text("/unqueue");
+        press_enter(&mut engine, &mut input);
+
+        assert_eq!(engine.take_back_queued().as_deref(), Some("a"));
+        assert!(user_rows(&engine).is_empty(), "{:?}", user_rows(&engine));
+        assert!(
+            !engine
+                .transcript
+                .messages
+                .iter()
+                .any(|m| m.text().contains("Queued #")),
+            "no queued notice"
+        );
+        assert!(input.peek_input().is_empty());
+    }
+
+    #[test]
+    fn idle_now_queues_no_extra_empty_message() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        let mut input = InputState::new();
+        input.set_input_text("/now fix it");
+        press_enter(&mut engine, &mut input);
+        assert_eq!(engine.queued_count(), 0);
+        assert!(!user_rows(&engine).iter().any(|t| t.is_empty()));
+        assert!(input.peek_input().is_empty());
+    }
+
+    #[test]
+    fn idle_plain_message_is_still_sent() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        let mut input = InputState::new();
+        input.set_input_text("hello");
+        press_enter(&mut engine, &mut input);
+        assert!(input.peek_input().is_empty());
+        assert!(
+            user_rows(&engine).iter().any(|t| t == "hello") || engine.queued_count() > 0,
+            "the message went to the engine"
+        );
     }
 }
