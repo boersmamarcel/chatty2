@@ -53,8 +53,8 @@ use chatty_module_registry::ModuleRegistry;
 use chatty_protocol_gateway::ProtocolGateway;
 use chatty_protocol_gateway::access::{PrivateDir, SocketServer};
 use chatty_protocol_gateway::participant::{
-    LocalRunner, ParticipantRegistry, TaskEvidence, WorkerWorkspace, WorkspaceFactory,
-    WorkspaceRequest,
+    LocalRunner, ParticipantRegistry, SharedWorkspaceRoot, TaskEvidence, WorkerWorkspace,
+    WorkspaceFactory, WorkspaceRequest,
 };
 #[cfg(test)]
 use chatty_protocol_gateway::{GatewayToken, RouteCounter};
@@ -126,10 +126,11 @@ impl Broker {
         module_settings: &ModuleSettingsModel,
         agents: &[AgentSpec],
         handoffs: &BTreeMap<String, HandoffContract>,
-        workspace_dir: Option<String>,
+        workspace_dir: SharedWorkspaceRoot,
         auto_approve: bool,
         provider_flags: &[String],
     ) -> Result<Self> {
+        let initial_dir = current_root(&workspace_dir);
         let mut common_args = Vec::new();
         if auto_approve {
             common_args.push("--auto-approve".to_string());
@@ -141,7 +142,7 @@ impl Broker {
             module_settings,
             agents,
             &common_args,
-            workspace_dir.as_deref().map(std::path::Path::new),
+            initial_dir.as_deref().map(std::path::Path::new),
         );
         for spec in &mut specs {
             spec.handoff = handoffs.get(&spec.name).cloned();
@@ -209,6 +210,32 @@ impl Broker {
         .await
     }
 
+    /// As [`start_at`](Self::start_at), over a workspace handle the caller
+    /// keeps writing to ([`PendingBroker::new_at`]).
+    #[cfg(test)]
+    pub(crate) async fn start_at_shared(
+        socket: PathBuf,
+        executable: PathBuf,
+        default_budget: usize,
+        specs: Vec<VirtualAgentSpec>,
+        workspace_dir: SharedWorkspaceRoot,
+    ) -> Result<Self> {
+        let data_dir = socket.parent().map(std::path::Path::to_path_buf);
+        Self::serve(
+            Arc::new(NoopProvider),
+            None,
+            BTreeMap::new(),
+            socket,
+            executable,
+            default_budget,
+            specs,
+            workspace_dir,
+            data_dir,
+            None,
+        )
+        .await
+    }
+
     /// As [`start_at`](Self::start_at), with the root running as `root`
     /// (see [`start`](Self::start)) and each task row's reported usage
     /// priced with `prices` (DP-3).
@@ -231,7 +258,7 @@ impl Broker {
             executable,
             default_budget,
             specs,
-            workspace_dir,
+            Arc::new(std::sync::RwLock::new(workspace_dir)),
             data_dir,
             prices,
         )
@@ -256,7 +283,7 @@ impl Broker {
             executable,
             default_budget,
             specs,
-            None,
+            Arc::new(std::sync::RwLock::new(None)),
             data_dir,
             None,
         )
@@ -287,7 +314,7 @@ impl Broker {
         executable: PathBuf,
         default_budget: usize,
         specs: Vec<VirtualAgentSpec>,
-        workspace_dir: Option<String>,
+        workspace_dir: SharedWorkspaceRoot,
         data_dir: Option<PathBuf>,
         prices: Option<PriceBook>,
     ) -> Result<Self> {
@@ -514,6 +541,9 @@ pub struct PendingBroker {
     once: tokio::sync::OnceCell<Broker>,
     /// The spec the broker checks the root's own calls against.
     root: Option<AgentSpec>,
+    /// The leader's workspace, shared with every runner: read when a worker
+    /// is spawned, so a `/cd` after start-up reaches it.
+    workspace: SharedWorkspaceRoot,
 }
 
 impl PendingBroker {
@@ -531,6 +561,8 @@ impl PendingBroker {
         provider_flags: Vec<String>,
     ) -> Self {
         let root_spec = root.clone();
+        let workspace: SharedWorkspaceRoot = Arc::new(std::sync::RwLock::new(workspace_dir));
+        let shared = workspace.clone();
         let start = move || -> StartFuture {
             let root = root.clone();
             let leader_model = leader_model.clone();
@@ -539,7 +571,7 @@ impl PendingBroker {
             let module_settings = module_settings.clone();
             let agents = agents.clone();
             let handoffs = handoffs.clone();
-            let workspace_dir = workspace_dir.clone();
+            let workspace_dir = shared.clone();
             let provider_flags = provider_flags.clone();
             Box::pin(async move {
                 Broker::start(
@@ -561,6 +593,7 @@ impl PendingBroker {
             start: Box::new(start),
             once: tokio::sync::OnceCell::new(),
             root: root_spec,
+            workspace,
         }
     }
 
@@ -576,19 +609,23 @@ impl PendingBroker {
         specs: Vec<VirtualAgentSpec>,
         workspace_dir: Option<String>,
     ) -> Self {
+        let workspace: SharedWorkspaceRoot = Arc::new(std::sync::RwLock::new(workspace_dir));
+        let shared = workspace.clone();
         let start = move || -> StartFuture {
             let socket = socket.clone();
             let executable = executable.clone();
             let specs = specs.clone();
-            let workspace_dir = workspace_dir.clone();
+            let workspace_dir = shared.clone();
             Box::pin(async move {
-                Broker::start_at(socket, executable, default_budget, specs, workspace_dir).await
+                Broker::start_at_shared(socket, executable, default_budget, specs, workspace_dir)
+                    .await
             })
         };
         Self {
             start: Box::new(start),
             once: tokio::sync::OnceCell::new(),
             root: None,
+            workspace,
         }
     }
 }
@@ -606,6 +643,14 @@ impl chatty_core::services::lazy_broker::LazyBroker for PendingBroker {
     /// same one `list_agents` filters by.
     fn root_spec(&self) -> Option<AgentSpec> {
         self.root.clone()
+    }
+
+    /// Workers spawned from now on work in `root`, started broker or not.
+    fn set_workspace_root(&self, root: Option<String>) {
+        *self
+            .workspace
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = root;
     }
 
     fn bound_sockets(&self) -> Vec<PathBuf> {
@@ -660,12 +705,19 @@ impl chatty_core::services::lazy_broker::LazyBroker for PendingBroker {
 /// on different servers do not (ADR-0011 C6/C10). Identical in shape to
 /// chatty-gpui's `broker_runner::local_runners`; the decisions it wraps
 /// are `chatty_core::services::virtual_agents`', made once for both.
+fn current_root(handle: &SharedWorkspaceRoot) -> Option<String> {
+    handle
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 fn local_runners(
     executable: PathBuf,
     registry: ParticipantRegistry,
     default_budget: usize,
     specs: Vec<VirtualAgentSpec>,
-    workspace_dir: Option<String>,
+    workspace_dir: SharedWorkspaceRoot,
 ) -> Vec<LocalRunner> {
     let mut budget = EndpointBudget::new(default_budget);
     for (endpoint, limit) in specs.iter().filter_map(|spec| spec.endpoint.clone()) {
@@ -679,7 +731,7 @@ fn local_runners(
                 .with_agent_name(spec.name)
                 .with_description(spec.description)
                 .with_args(spec.args)
-                .with_workspace_root(workspace_dir.clone())
+                .with_shared_workspace_root(workspace_dir.clone())
                 .with_verification(spec.verification)
                 .with_handoff(spec.handoff);
             // A worktree per worker only for a team that asks (AGE-822).
@@ -1204,5 +1256,91 @@ mod tests {
                 "false"
             ]
         );
+    }
+    /// One delegation to the default worker, through the leader's own handle.
+    async fn delegate_once(pending: &PendingBroker) {
+        use chatty_core::services::lazy_broker::LazyBroker;
+        use chatty_fabric::{CallEvent, CallRequest};
+        use futures::StreamExt;
+
+        let transport = pending
+            .transport()
+            .await
+            .expect("the broker starts")
+            .expect("a direct transport");
+        let mut stream = transport
+            .call(CallRequest::InvokeAgent(
+                serde_json::from_value(serde_json::json!({
+                    "agent": LOCAL_AGENT_NAME,
+                    "prompt": "hi",
+                }))
+                .expect("invoke params"),
+            ))
+            .await
+            .expect("the call starts");
+        while let Some(event) = stream.next().await {
+            if matches!(event, Ok(CallEvent::Result(_)) | Err(_)) {
+                break;
+            }
+        }
+    }
+
+    fn pending_at(dir: &std::path::Path, workspace: &std::path::Path) -> PendingBroker {
+        use chatty_core::session::SessionEvent;
+        let executable = super::super::stand_in::scripted_worker_binary(
+            dir,
+            &[SessionEvent::Text("done".to_string())],
+        );
+        let module_settings = ModuleSettingsModel::default();
+        PendingBroker::new_at(
+            dir.join("run").join("participants.sock"),
+            executable,
+            module_settings.default_endpoint_budget,
+            default_specs(&[], &[], &module_settings),
+            Some(workspace.to_string_lossy().into_owned()),
+        )
+    }
+
+    fn workspace_arg(line: &str) -> String {
+        let mut words = line.split_whitespace();
+        words
+            .by_ref()
+            .find(|word| *word == "--workspace")
+            .expect("the worker got --workspace");
+        words.next().expect("a value after --workspace").to_string()
+    }
+
+    /// AGE-3616: a workspace set before the broker starts is the one the
+    /// first worker gets, not the one the broker was built with.
+    #[tokio::test]
+    async fn workspace_set_before_start_reaches_the_worker() {
+        use chatty_core::services::lazy_broker::LazyBroker;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let a = tempfile::tempdir().expect("workspace A");
+        let b = tempfile::tempdir().expect("workspace B");
+        let pending = pending_at(dir.path(), a.path());
+        pending.set_workspace_root(Some(b.path().to_string_lossy().into_owned()));
+        delegate_once(&pending).await;
+        let argv = super::super::stand_in::recorded_argv(dir.path(), 1).await;
+        assert_eq!(workspace_arg(&argv[0]), b.path().to_string_lossy());
+        pending.shutdown();
+    }
+
+    /// AGE-3616: a workspace changed after the broker started is the one
+    /// the next worker gets.
+    #[tokio::test]
+    async fn workspace_set_after_start_reaches_the_next_worker() {
+        use chatty_core::services::lazy_broker::LazyBroker;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let a = tempfile::tempdir().expect("workspace A");
+        let b = tempfile::tempdir().expect("workspace B");
+        let pending = pending_at(dir.path(), a.path());
+        delegate_once(&pending).await;
+        pending.set_workspace_root(Some(b.path().to_string_lossy().into_owned()));
+        delegate_once(&pending).await;
+        let argv = super::super::stand_in::recorded_argv(dir.path(), 2).await;
+        assert_eq!(workspace_arg(&argv[0]), a.path().to_string_lossy());
+        assert_eq!(workspace_arg(&argv[1]), b.path().to_string_lossy());
+        pending.shutdown();
     }
 }

@@ -213,6 +213,12 @@ impl Server {
         let mut settings = config.execution_settings.clone();
         settings.workspace_dir = Some(workspace.to_string_lossy().to_string());
         settings.ask_user_enabled = false;
+        // Workers the broker starts for this session work in its cwd. The
+        // broker holds one workspace for all sessions, so with several live
+        // sessions the last one created wins.
+        if let Some(broker) = config.broker.as_ref() {
+            broker.set_workspace_root(settings.workspace_dir.clone());
+        }
 
         let mut session = AgentSession::new(AgentSessionConfig {
             execution_settings: settings.clone(),
@@ -439,3 +445,73 @@ async fn ask_permission(
 
 #[cfg(test)]
 mod tests;
+
+/// AGE-3616: a new session's cwd is the workspace the broker's workers get.
+#[cfg(test)]
+mod workspace_root_tests {
+    use super::*;
+    use chatty_core::services::StreamSurface;
+    use chatty_core::settings::models::execution_settings::ExecutionSettingsModel;
+    use chatty_core::settings::models::models_store::{ModelConfig, ModelsModel};
+    use chatty_core::settings::models::module_settings::ModuleSettingsModel;
+    use chatty_core::settings::models::providers_store::{ProviderConfig, ProviderType};
+
+    #[derive(Default)]
+    struct RecordingBroker {
+        roots: std::sync::Mutex<Vec<Option<String>>>,
+    }
+
+    impl chatty_core::services::lazy_broker::LazyBroker for RecordingBroker {
+        fn bound_sockets(&self) -> Vec<std::path::PathBuf> {
+            Vec::new()
+        }
+        fn set_workspace_root(&self, root: Option<String>) {
+            self.roots.lock().unwrap().push(root);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_session_tells_the_broker_its_cwd() {
+        let _ = chatty_core::init_repositories();
+        let broker = Arc::new(RecordingBroker::default());
+        let server = Server {
+            config: ChatEngineConfig {
+                model_config: ModelConfig::new(
+                    "m1".to_string(),
+                    "Test Model".to_string(),
+                    ProviderType::Ollama,
+                    "llama3.2".to_string(),
+                ),
+                provider_config: ProviderConfig::new("Ollama".to_string(), ProviderType::Ollama),
+                execution_settings: ExecutionSettingsModel::default(),
+                module_settings: ModuleSettingsModel::default(),
+                broker: Some(broker.clone()),
+                models: ModelsModel::default(),
+                providers: Vec::new(),
+                mcp_service: None,
+                memory_service: None,
+                search_settings: None,
+                embedding_service: None,
+                user_secrets: Vec::new(),
+                remote_agents: Vec::new(),
+                spec: chatty_core::agent_spec::AgentSpec::named("chatty"),
+                team: None,
+                runs_as_spec: false,
+                is_sub_agent: false,
+                services_loaded: true,
+                surface: StreamSurface::InteractiveTui,
+            },
+            sessions: Default::default(),
+        };
+        let cwd = tempfile::tempdir().unwrap();
+        server
+            .new_session(NewSessionRequest::new(cwd.path().to_path_buf()))
+            .await
+            .expect("the session starts");
+        let expected = std::fs::canonicalize(cwd.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(*broker.roots.lock().unwrap(), vec![Some(expected)]);
+    }
+}
