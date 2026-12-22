@@ -167,6 +167,13 @@ impl Tool for DocRetrieverTool {
     }
 }
 
+/// Folders below the start folder that could not be read during a walk.
+#[derive(Debug, Default)]
+struct SkippedDirs {
+    count: usize,
+    first: Option<PathBuf>,
+}
+
 #[derive(Debug)]
 struct DocChunk {
     path: String,
@@ -189,7 +196,7 @@ fn retrieve_docs(
         anyhow::bail!("Path not found: {}", root.display());
     }
 
-    let files = collect_doc_files(root, max_files + 1)?;
+    let (files, skipped) = walk_doc_files(root, max_files + 1)?;
     let truncated = files.len() > max_files;
     let files = files.into_iter().take(max_files).collect::<Vec<_>>();
     let mut chunks = Vec::new();
@@ -210,6 +217,21 @@ fn retrieve_docs(
         ));
     }
 
+    if skipped.count > 0
+        && let Some(first) = &skipped.first
+    {
+        notes.push(format!(
+            "{} could not be read and {} skipped (first: {}).",
+            if skipped.count == 1 {
+                "1 folder".to_string()
+            } else {
+                format!("{} folders", skipped.count)
+            },
+            if skipped.count == 1 { "was" } else { "were" },
+            relative_path(workspace_root, first)
+        ));
+    }
+
     let results = bm25_rank(&chunks, query, top_k, max_chunk_chars);
     Ok(DocRetrieverOutput {
         query: String::new(),
@@ -221,12 +243,19 @@ fn retrieve_docs(
     })
 }
 
+#[cfg(test)]
 fn collect_doc_files(root: &Path, limit: usize) -> anyhow::Result<Vec<PathBuf>> {
+    walk_doc_files(root, limit).map(|(files, _)| files)
+}
+
+fn walk_doc_files(root: &Path, limit: usize) -> anyhow::Result<(Vec<PathBuf>, SkippedDirs)> {
+    let mut skipped = SkippedDirs::default();
     if root.is_file() {
-        return Ok(is_doc_file(root)
+        let files = is_doc_file(root)
             .then(|| root.to_path_buf())
             .into_iter()
-            .collect());
+            .collect();
+        return Ok((files, skipped));
     }
     if !root.is_dir() {
         anyhow::bail!("Path is not a file or directory: {}", root.display());
@@ -235,7 +264,18 @@ fn collect_doc_files(root: &Path, limit: usize) -> anyhow::Result<Vec<PathBuf>> 
     let mut files = Vec::new();
     let mut dirs = VecDeque::from([root.to_path_buf()]);
     while let Some(dir) = dirs.pop_front() {
-        let mut children = std::fs::read_dir(&dir)?
+        let read = match std::fs::read_dir(&dir) {
+            Ok(read) => read,
+            // Only the start folder is an error; a folder below it that
+            // cannot be read (or vanished) is skipped and counted.
+            Err(e) if dir == root => return Err(e.into()),
+            Err(_) => {
+                skipped.count += 1;
+                skipped.first.get_or_insert(dir);
+                continue;
+            }
+        };
+        let mut children = read
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .collect::<Vec<_>>();
@@ -261,12 +301,12 @@ fn collect_doc_files(root: &Path, limit: usize) -> anyhow::Result<Vec<PathBuf>> 
             } else if path.is_file() && is_doc_file(&path) {
                 files.push(path);
                 if files.len() >= limit {
-                    return Ok(files);
+                    return Ok((files, skipped));
                 }
             }
         }
     }
-    Ok(files)
+    Ok((files, skipped))
 }
 
 fn is_doc_file(path: &Path) -> bool {
@@ -504,6 +544,61 @@ mod tests {
         assert_eq!(files, vec![root.path().join("own.md")]);
     }
     use rig_agent::tool::{Tool, ToolContext};
+
+    /// Make a subfolder unreadable; returns false when the process can read it
+    /// anyway (root), so the test skips.
+    #[cfg(unix)]
+    fn locked_dir(root: &Path) -> Option<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = root.join("pg");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&locked).is_ok() {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return None;
+        }
+        Some(locked)
+    }
+
+    #[cfg(unix)]
+    fn unlock(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// AGE-3523: a closed subfolder is skipped and reported, not fatal.
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_subfolder_is_skipped_and_noted() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("own.md"), "# own\nneedle text").unwrap();
+        let Some(locked) = locked_dir(dir.path()) else {
+            return;
+        };
+        let out = retrieve_docs(dir.path(), dir.path(), "needle", 3, 10, 500);
+        unlock(&locked);
+        let out = out.unwrap();
+        assert_eq!(out.files_indexed, 1);
+        assert!(
+            out.notes
+                .contains(&"1 folder could not be read and was skipped (first: pg).".to_string()),
+            "{:?}",
+            out.notes
+        );
+    }
+
+    /// AGE-3523: a start folder that cannot be read is still an error.
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_start_folder_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(locked) = locked_dir(dir.path()) else {
+            return;
+        };
+        let res = collect_doc_files(&locked, 10);
+        unlock(&locked);
+        assert!(res.is_err());
+    }
 
     #[tokio::test]
     async fn retrieves_relevant_markdown_section() {

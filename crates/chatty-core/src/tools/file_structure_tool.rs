@@ -17,6 +17,10 @@ const MAX_SAMPLE_COLUMNS: usize = 8;
 const MAX_HEADINGS: usize = 40;
 const MAX_JSON_KEYS: usize = 24;
 const MAX_CELL_CHARS: usize = 80;
+/// A `.json` file above this size gets no `json_shape`.
+const MAX_JSON_BYTES: u64 = 20 * 1024 * 1024;
+/// At most this much of the first line of a `.jsonl` / `.ndjson` file is read.
+const MAX_JSONL_LINE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct FileStructureArgs {
@@ -77,6 +81,13 @@ pub struct JsonShapeSummary {
     pub keys: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sample_object_keys: Vec<String>,
+}
+
+/// Folders below the start folder that could not be read during a walk.
+#[derive(Debug, Default)]
+struct SkippedDirs {
+    count: usize,
+    first: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -177,7 +188,7 @@ fn inspect_directory(
     max_files: usize,
     sample_rows: u32,
 ) -> anyhow::Result<FileStructureOutput> {
-    let files = collect_files(root, max_files + 1)?;
+    let (files, skipped) = walk_files(root, max_files + 1)?;
     let truncated = files.len() > max_files;
     let inspected = files.into_iter().take(max_files).collect::<Vec<_>>();
     let mut entries = Vec::with_capacity(inspected.len());
@@ -192,6 +203,21 @@ fn inspect_directory(
         ));
     }
 
+    if skipped.count > 0
+        && let Some(first) = &skipped.first
+    {
+        notes.push(format!(
+            "{} could not be read and {} skipped (first: {}).",
+            if skipped.count == 1 {
+                "1 folder".to_string()
+            } else {
+                format!("{} folders", skipped.count)
+            },
+            if skipped.count == 1 { "was" } else { "were" },
+            relative_path(workspace_root, first)
+        ));
+    }
+
     Ok(FileStructureOutput {
         root: relative_path(workspace_root, root),
         files_seen: entries.len(),
@@ -200,11 +226,28 @@ fn inspect_directory(
     })
 }
 
+#[cfg(test)]
 fn collect_files(root: &Path, limit: usize) -> anyhow::Result<Vec<PathBuf>> {
+    walk_files(root, limit).map(|(files, _)| files)
+}
+
+fn walk_files(root: &Path, limit: usize) -> anyhow::Result<(Vec<PathBuf>, SkippedDirs)> {
+    let mut skipped = SkippedDirs::default();
     let mut files = Vec::new();
     let mut dirs = VecDeque::from([root.to_path_buf()]);
     while let Some(dir) = dirs.pop_front() {
-        let mut children = std::fs::read_dir(&dir)?
+        let read = match std::fs::read_dir(&dir) {
+            Ok(read) => read,
+            // Only the start folder is an error; a folder below it that
+            // cannot be read (or vanished) is skipped and counted.
+            Err(e) if dir == root => return Err(e.into()),
+            Err(_) => {
+                skipped.count += 1;
+                skipped.first.get_or_insert(dir);
+                continue;
+            }
+        };
+        let mut children = read
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .collect::<Vec<_>>();
@@ -230,15 +273,24 @@ fn collect_files(root: &Path, limit: usize) -> anyhow::Result<Vec<PathBuf>> {
             } else if path.is_file() {
                 files.push(path);
                 if files.len() >= limit {
-                    return Ok(files);
+                    return Ok((files, skipped));
                 }
             }
         }
     }
-    Ok(files)
+    Ok((files, skipped))
 }
 
 fn inspect_file(workspace_root: &Path, path: &Path, sample_rows: u32) -> FileStructureEntry {
+    inspect_file_with_limit(workspace_root, path, sample_rows, MAX_JSON_BYTES)
+}
+
+fn inspect_file_with_limit(
+    workspace_root: &Path,
+    path: &Path,
+    sample_rows: u32,
+    max_json_bytes: u64,
+) -> FileStructureEntry {
     let size_bytes = std::fs::metadata(path)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
@@ -262,7 +314,13 @@ fn inspect_file(workspace_root: &Path, path: &Path, sample_rows: u32) -> FileStr
     match ext.as_str() {
         "csv" | "tsv" | "parquet" | "json" | "jsonl" | "ndjson" => {
             if matches!(ext.as_str(), "json" | "jsonl" | "ndjson") {
-                entry.json_shape = summarize_json_shape(path).ok();
+                match summarize_json_shape(path, &ext, max_json_bytes) {
+                    Ok(shape) => entry.json_shape = shape,
+                    Err(JsonShapeError::TooLarge) => {
+                        entry.note = Some("file too large for json_shape".to_string());
+                    }
+                    Err(JsonShapeError::Other) => {}
+                }
             }
             match inspect_data_file(path, &ext, sample_rows) {
                 Ok((row_count, columns, rows)) => {
@@ -271,7 +329,11 @@ fn inspect_file(workspace_root: &Path, path: &Path, sample_rows: u32) -> FileStr
                     entry.sample_rows = rows;
                 }
                 Err(e) => {
-                    entry.note = Some(format!("data summary unavailable: {e}"));
+                    let msg = format!("data summary unavailable: {e}");
+                    entry.note = Some(match entry.note.take() {
+                        Some(prev) => format!("{prev}; {msg}"),
+                        None => msg,
+                    });
                 }
             }
         }
@@ -310,7 +372,7 @@ fn inspect_data_file(
     let sample_columns = columns
         .iter()
         .take(MAX_SAMPLE_COLUMNS)
-        .map(|column| quote_identifier(&column.name))
+        .map(|column| format!("CAST({} AS VARCHAR)", quote_identifier(&column.name)))
         .collect::<Vec<_>>();
     let sample_select = if sample_columns.is_empty() {
         "*".to_string()
@@ -353,9 +415,11 @@ fn sample_source_rows(
         let mut values = Vec::with_capacity(column_count);
         for idx in 0..column_count {
             let value = row
-                .get::<_, duckdb::types::Value>(idx)
-                .map(|value| value_to_compact_string(&value))
-                .unwrap_or_else(|_| "NULL".to_string());
+                .get::<_, Option<String>>(idx)
+                .ok()
+                .flatten()
+                .map(|text| compact_string(&text))
+                .unwrap_or_else(|| "NULL".to_string());
             values.push(value);
         }
         out.push(values);
@@ -383,10 +447,66 @@ fn summarize_markdown(path: &Path) -> anyhow::Result<Vec<MarkdownHeading>> {
     Ok(headings)
 }
 
-fn summarize_json_shape(path: &Path) -> anyhow::Result<JsonShapeSummary> {
-    let text = std::fs::read_to_string(path)?;
-    let value: JsonValue = serde_json::from_str(&text)?;
-    Ok(match value {
+enum JsonShapeError {
+    TooLarge,
+    Other,
+}
+
+fn summarize_json_shape(
+    path: &Path,
+    ext: &str,
+    max_bytes: u64,
+) -> Result<Option<JsonShapeSummary>, JsonShapeError> {
+    if ext == "json" {
+        let size = std::fs::metadata(path)
+            .map_err(|_| JsonShapeError::Other)?
+            .len();
+        if size > max_bytes {
+            return Err(JsonShapeError::TooLarge);
+        }
+        let text = std::fs::read_to_string(path).map_err(|_| JsonShapeError::Other)?;
+        let value: JsonValue = serde_json::from_str(&text).map_err(|_| JsonShapeError::Other)?;
+        return Ok(Some(json_value_shape(value)));
+    }
+    Ok(summarize_jsonl_shape(path))
+}
+
+/// First non-empty line only, at most `MAX_JSONL_LINE_BYTES` of it.
+fn summarize_jsonl_shape(path: &Path) -> Option<JsonShapeSummary> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut reader = BufReader::new(std::fs::File::open(path).ok()?);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = reader
+            .by_ref()
+            .take(MAX_JSONL_LINE_BYTES)
+            .read_until(b'\n', &mut buf)
+            .ok()?;
+        if n == 0 {
+            return None;
+        }
+        if !buf.iter().all(u8::is_ascii_whitespace) {
+            break;
+        }
+    }
+    match serde_json::from_slice::<JsonValue>(&buf).ok()? {
+        JsonValue::Object(map) => Some(JsonShapeSummary {
+            top_level: "lines".to_string(),
+            array_len: None,
+            keys: Vec::new(),
+            sample_object_keys: map
+                .keys()
+                .take(MAX_JSON_KEYS)
+                .map(ToString::to_string)
+                .collect(),
+        }),
+        _ => None,
+    }
+}
+
+fn json_value_shape(value: JsonValue) -> JsonShapeSummary {
+    match value {
         JsonValue::Array(items) => {
             let sample_object_keys = items
                 .iter()
@@ -423,7 +543,7 @@ fn summarize_json_shape(path: &Path) -> anyhow::Result<JsonShapeSummary> {
             keys: Vec::new(),
             sample_object_keys: Vec::new(),
         },
-    })
+    }
 }
 
 fn file_kind(ext: &str) -> &'static str {
@@ -447,28 +567,6 @@ fn relative_path(root: &Path, path: &Path) -> String {
 
 fn quote_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-fn value_to_compact_string(value: &duckdb::types::Value) -> String {
-    let raw = match value {
-        duckdb::types::Value::Null => "NULL".to_string(),
-        duckdb::types::Value::Boolean(value) => value.to_string(),
-        duckdb::types::Value::TinyInt(value) => value.to_string(),
-        duckdb::types::Value::SmallInt(value) => value.to_string(),
-        duckdb::types::Value::Int(value) => value.to_string(),
-        duckdb::types::Value::BigInt(value) => value.to_string(),
-        duckdb::types::Value::HugeInt(value) => value.to_string(),
-        duckdb::types::Value::UTinyInt(value) => value.to_string(),
-        duckdb::types::Value::USmallInt(value) => value.to_string(),
-        duckdb::types::Value::UInt(value) => value.to_string(),
-        duckdb::types::Value::UBigInt(value) => value.to_string(),
-        duckdb::types::Value::Float(value) => value.to_string(),
-        duckdb::types::Value::Double(value) => value.to_string(),
-        duckdb::types::Value::Text(value) => value.clone(),
-        duckdb::types::Value::Blob(value) => format!("<blob {} bytes>", value.len()),
-        _ => format!("{value:?}"),
-    };
-    compact_string(&raw)
 }
 
 fn compact_string(value: &str) -> String {
@@ -523,6 +621,118 @@ mod tests {
 
         let files = collect_files(root.path(), 100).unwrap();
         assert_eq!(files, vec![root.path().join("own.md")]);
+    }
+
+    #[cfg(unix)]
+    fn locked_dir(root: &Path) -> Option<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = root.join("pg");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&locked).is_ok() {
+            // Running as root: the folder cannot be closed, skip the test.
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return None;
+        }
+        Some(locked)
+    }
+
+    #[cfg(unix)]
+    fn unlock(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// AGE-3523: a closed subfolder is skipped and reported, not fatal.
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_subfolder_is_skipped_and_noted() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("own.md"), "# own").unwrap();
+        let Some(locked) = locked_dir(dir.path()) else {
+            return;
+        };
+        let out = inspect_directory(dir.path(), dir.path(), 10, 2);
+        unlock(&locked);
+        let out = out.unwrap();
+        assert_eq!(out.files_seen, 1);
+        assert!(
+            out.notes
+                .contains(&"1 folder could not be read and was skipped (first: pg).".to_string()),
+            "{:?}",
+            out.notes
+        );
+    }
+
+    /// AGE-3523: a start folder that cannot be read is still an error.
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_start_folder_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(locked) = locked_dir(dir.path()) else {
+            return;
+        };
+        let res = inspect_directory(dir.path(), &locked, 10, 2);
+        unlock(&locked);
+        assert!(res.is_err());
+    }
+
+    /// AGE-3523: dates and times read as text, an empty cell as NULL.
+    #[test]
+    fn sample_rows_show_dates_and_nulls_as_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.csv");
+        std::fs::write(
+            &path,
+            "d,t,n,s\n2024-01-01,2024-01-01 12:00:00,5,abc\n,,7,x\n",
+        )
+        .unwrap();
+        let (_, _, rows) = inspect_data_file(&path, "csv", 2).unwrap();
+        assert_eq!(
+            rows[0],
+            vec!["2024-01-01", "2024-01-01 12:00:00", "5", "abc"]
+        );
+        assert_eq!(rows[1], vec!["NULL", "NULL", "7", "x"]);
+    }
+
+    /// AGE-3523: a jsonl file has one object per line.
+    #[test]
+    fn jsonl_shape_reads_first_line_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        std::fs::write(&path, "\n{\"a\":1,\"b\":2}\n{\"c\":3}\n").unwrap();
+        let shape = summarize_json_shape(&path, "jsonl", MAX_JSON_BYTES)
+            .ok()
+            .flatten()
+            .unwrap();
+        assert_eq!(shape.top_level, "lines");
+        assert_eq!(shape.sample_object_keys, vec!["a", "b"]);
+
+        std::fs::write(&path, "[1,2]\n").unwrap();
+        assert!(
+            summarize_json_shape(&path, "jsonl", MAX_JSON_BYTES)
+                .ok()
+                .flatten()
+                .is_none()
+        );
+    }
+
+    /// AGE-3523: a `.json` over the limit gets no shape and a note, but keeps
+    /// its rows and columns.
+    #[test]
+    fn oversized_json_has_note_and_no_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.json");
+        std::fs::write(&path, r#"[{"k":1},{"k":2}]"#).unwrap();
+        assert!(matches!(
+            summarize_json_shape(&path, "json", 5),
+            Err(JsonShapeError::TooLarge)
+        ));
+        let entry = inspect_file_with_limit(dir.path(), &path, 2, 5);
+        assert!(entry.json_shape.is_none());
+        assert!(entry.note.as_deref().unwrap().contains("too large"));
+        assert_eq!(entry.row_count, Some(2));
+        assert_eq!(entry.columns.len(), 1);
     }
 
     #[tokio::test]
