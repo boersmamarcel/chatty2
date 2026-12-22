@@ -517,10 +517,28 @@ pub fn install_extension(
 pub fn uninstall_extension(id: String, cx: &mut App) {
     let module_dir = configured_module_dir(cx);
     let extensions = cx.global_mut::<ExtensionsModel>();
+    // An MCP server must also leave mcp_servers.json and its live connection.
+    let mcp_name = match extensions.find(&id).map(|ext| &ext.kind) {
+        Some(ExtensionKind::McpServer(config)) => Some(config.name.clone()),
+        _ => None,
+    };
     match install::uninstall_extension(&id, &module_dir, extensions) {
         Ok(()) => {
             info!(id = %id, "Uninstalled extension");
             save_extensions_async(extensions.clone(), cx);
+            if let Some(name) = mcp_name {
+                save_servers_async(persisted_mcp_servers(cx), cx);
+                let service = cx.global::<McpService>().clone();
+                cx.spawn(async move |cx| {
+                    if let Err(e) = service.disconnect_server(&name).await {
+                        warn!(server = %name, error = ?e, "Failed to disconnect removed MCP server");
+                    }
+                    cx.update(|cx| emit_rebuild_required(cx))
+                        .map_err(|e| warn!(error = ?e, "Failed to emit rebuild after MCP removal"))
+                        .ok();
+                })
+                .detach();
+            }
             module_settings_controller::refresh_runtime(cx);
         }
         Err(e) => {
@@ -566,6 +584,7 @@ pub fn toggle_extension(id: String, cx: &mut App) {
 
     match kind {
         ExtensionKind::McpServer(config) => {
+            save_servers_async(persisted_mcp_servers(cx), cx);
             handle_mcp_toggle(config, is_enabled, cx);
         }
         ExtensionKind::A2aAgent(config) => {
@@ -875,6 +894,8 @@ pub fn persisted_mcp_servers(cx: &App) -> Vec<McpServerConfig> {
 }
 
 fn save_servers_async(servers: Vec<McpServerConfig>, cx: &mut App) {
+    #[cfg(test)]
+    tests::SAVED_MCP_LISTS.lock().unwrap().push(servers.clone());
     cx.spawn(|_cx: &mut AsyncApp| async move {
         let repo = chatty_core::mcp_repository();
         if let Err(e) = repo.save_all(servers).await {
@@ -894,6 +915,165 @@ mod tests {
     use std::sync::Mutex;
 
     pub(super) static SYNCED_TOKENS: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
+    pub(super) static SAVED_MCP_LISTS: Mutex<Vec<Vec<McpServerConfig>>> = Mutex::new(Vec::new());
+
+    fn mcp_ext(name: &str) -> InstalledExtension {
+        InstalledExtension {
+            id: format!("mcp-{name}"),
+            display_name: name.to_string(),
+            description: String::new(),
+            kind: ExtensionKind::McpServer(McpServerConfig {
+                name: name.to_string(),
+                url: "http://127.0.0.1:9/mcp".to_string(),
+                api_key: None,
+                enabled: true,
+                is_module: false,
+            }),
+            source: ExtensionSource::Custom,
+            pricing_model: None,
+            enabled: true,
+        }
+    }
+
+    fn other_ext(id: &str, kind: ExtensionKind) -> InstalledExtension {
+        InstalledExtension {
+            id: id.to_string(),
+            display_name: id.to_string(),
+            description: String::new(),
+            kind,
+            source: ExtensionSource::Custom,
+            pricing_model: None,
+            enabled: true,
+        }
+    }
+
+    fn a2a_kind(name: &str) -> ExtensionKind {
+        ExtensionKind::A2aAgent(chatty_core::settings::models::a2a_store::A2aAgentConfig {
+            name: name.to_string(),
+            url: "http://127.0.0.1:9".to_string(),
+            api_key: None,
+            enabled: true,
+            skills: Vec::new(),
+            allow_private_network: false,
+        })
+    }
+
+    fn set_globals(extensions: Vec<InstalledExtension>, cx: &mut App) {
+        let mut model = ExtensionsModel::default();
+        for ext in extensions {
+            model.add(ext);
+        }
+        cx.set_global(model);
+        cx.set_global(HiveSettingsModel::default());
+        cx.set_global(MarketplaceState::default());
+        cx.set_global(ModuleSettingsModel::default());
+        cx.set_global(crate::settings::models::DiscoveredModulesModel::default());
+        cx.set_global(McpService::new());
+    }
+
+    /// Lists saved since `from` (other tests in this module save in parallel,
+    /// so each test uses its own server names).
+    fn saved_since(from: usize) -> Vec<Vec<McpServerConfig>> {
+        SAVED_MCP_LISTS.lock().unwrap()[from..].to_vec()
+    }
+
+    fn saved_len() -> usize {
+        SAVED_MCP_LISTS.lock().unwrap().len()
+    }
+
+    #[gpui::test]
+    fn removing_an_mcp_server_drops_it_from_mcp_servers_json(cx: &mut gpui::TestAppContext) {
+        let from = saved_len();
+        cx.update(|cx| {
+            set_globals(vec![mcp_ext("demo"), mcp_ext("demo-sibling")], cx);
+            uninstall_extension("mcp-demo".to_string(), cx);
+            assert!(cx.global::<ExtensionsModel>().find("mcp-demo").is_none());
+        });
+        let lists = saved_since(from);
+        let ours: Vec<_> = lists
+            .iter()
+            .filter(|l| l.iter().any(|s| s.name == "demo-sibling"))
+            .collect();
+        assert!(!ours.is_empty(), "no mcp_servers.json save after Remove");
+        assert!(
+            ours.iter().all(|l| l.iter().all(|s| s.name != "demo")),
+            "removed server still in the saved list: {ours:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn removing_a_non_mcp_extension_does_not_write_mcp_servers_json(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let from = saved_len();
+        cx.update(|cx| {
+            set_globals(
+                vec![
+                    mcp_ext("marker-remove-other"),
+                    other_ext("a2a-remove-agent", a2a_kind("remove-agent")),
+                ],
+                cx,
+            );
+            uninstall_extension("a2a-remove-agent".to_string(), cx);
+            assert!(
+                cx.global::<ExtensionsModel>()
+                    .find("a2a-remove-agent")
+                    .is_none()
+            );
+        });
+        assert!(
+            saved_since(from)
+                .iter()
+                .all(|l| l.iter().all(|s| s.name != "marker-remove-other")),
+            "removing an A2A agent wrote mcp_servers.json"
+        );
+    }
+
+    #[gpui::test]
+    fn toggling_an_mcp_server_saves_its_enabled_flag(cx: &mut gpui::TestAppContext) {
+        let enabled_in_saves = |from: usize| -> Vec<bool> {
+            saved_since(from)
+                .iter()
+                .flat_map(|l| l.iter().filter(|s| s.name == "toggle-demo").cloned())
+                .map(|s| s.enabled)
+                .collect()
+        };
+        let from = saved_len();
+        cx.update(|cx| {
+            set_globals(vec![mcp_ext("toggle-demo")], cx);
+            toggle_extension("mcp-toggle-demo".to_string(), cx);
+        });
+        assert_eq!(enabled_in_saves(from), vec![false]);
+
+        let from = saved_len();
+        cx.update(|cx| toggle_extension("mcp-toggle-demo".to_string(), cx));
+        assert_eq!(enabled_in_saves(from), vec![true]);
+    }
+
+    #[gpui::test]
+    fn toggling_a_non_mcp_extension_does_not_write_mcp_servers_json(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let from = saved_len();
+        cx.update(|cx| {
+            set_globals(
+                vec![
+                    mcp_ext("marker-toggle-other"),
+                    other_ext("wasm-toggle-module", ExtensionKind::WasmModule),
+                    other_ext("a2a-toggle-agent", a2a_kind("toggle-agent")),
+                ],
+                cx,
+            );
+            toggle_extension("wasm-toggle-module".to_string(), cx);
+            toggle_extension("a2a-toggle-agent".to_string(), cx);
+        });
+        assert!(
+            saved_since(from)
+                .iter()
+                .all(|l| l.iter().all(|s| s.name != "marker-toggle-other")),
+            "toggling a non-MCP extension wrote mcp_servers.json"
+        );
+    }
 
     #[gpui::test]
     fn refreshed_session_token_is_synced_to_hive_mcp(cx: &mut gpui::TestAppContext) {
