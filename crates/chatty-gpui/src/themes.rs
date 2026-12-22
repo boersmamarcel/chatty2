@@ -69,6 +69,33 @@ const MONO_FONT_CANDIDATES: &[&str] = &[
     "Courier New",
 ];
 
+/// Proportional families tried, in order, when the theme's UI family is not
+/// installed and gpui's own fallback has no separate bold face. Each ships a
+/// real bold file on common Linux installs.
+const UI_FONT_CANDIDATES: &[&str] = &["Noto Sans", "DejaVu Sans", "Liberation Sans"];
+
+/// Pick the UI family when the theme's own is missing.
+///
+/// gpui 0.2.2 picks a weight by choosing between font files and ignores the
+/// weight axis of a variable font, so a fallback that is one variable file
+/// draws bold as normal. Keep `fallback` when it has a bold face; otherwise
+/// the first candidate that loads and has one; otherwise `fallback` again.
+fn pick_ui_family(
+    fallback: &str,
+    candidates: &[&str],
+    loads: impl Fn(&str) -> bool,
+    has_bold: impl Fn(&str) -> bool,
+) -> String {
+    if has_bold(fallback) {
+        return fallback.to_string();
+    }
+    candidates
+        .iter()
+        .find(|candidate| loads(candidate) && has_bold(candidate))
+        .map(|candidate| candidate.to_string())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 /// Pin the theme's font families to families the platform can actually
 /// load (AGE-378).
 ///
@@ -79,6 +106,10 @@ const MONO_FONT_CANDIDATES: &[&str] = &[
 /// that, and a code-heavy turn is thousands of runs: on the AGE-378 fixture
 /// it was a quarter of the frame while wheel-scrolling. Resolving once here
 /// means every run hits the cached `Ok` instead.
+///
+/// A missing UI family falls back to what gpui lands on, unless that has no
+/// separate bold face and a candidate in `UI_FONT_CANDIDATES` has one. A
+/// theme font that is installed is never replaced, even a variable font.
 ///
 /// Idempotent: a family that loads is left alone, so this can run from the
 /// theme observer without re-triggering it.
@@ -102,9 +133,23 @@ pub(crate) fn resolve_theme_fonts(cx: &mut App) {
 
     // The UI family: whatever gpui's own fallback walk would have landed on,
     // recorded so the walk happens once instead of per run.
+    let has_bold = |family: &str| {
+        let normal = text_system.resolve_font(&font(family.to_string()));
+        let mut bold = font(family.to_string());
+        bold.weight = gpui::FontWeight::BOLD;
+        normal != text_system.resolve_font(&bold)
+    };
     let ui_resolved = (!loads(&ui_family))
         .then(|| resolved_family(&ui_family))
         .flatten()
+        .map(|fallback| {
+            SharedString::from(pick_ui_family(
+                &fallback,
+                UI_FONT_CANDIDATES,
+                loads,
+                has_bold,
+            ))
+        })
         .filter(|resolved| *resolved != ui_family);
 
     // The mono family: gpui's fallbacks are proportional fonts, so code
@@ -265,5 +310,51 @@ mod themes_dir_tests {
             themes_near(&exe),
             Some(root.path().join("target/release/themes"))
         );
+    }
+}
+
+#[cfg(test)]
+mod ui_family_tests {
+    use super::pick_ui_family;
+
+    const CANDIDATES: &[&str] = &["Noto Sans", "DejaVu Sans", "Liberation Sans"];
+
+    fn pick(installed: &[&str], bold: &[&str]) -> String {
+        pick_ui_family(
+            "Ubuntu",
+            CANDIDATES,
+            |f| f == "Ubuntu" || installed.contains(&f),
+            |f| bold.contains(&f),
+        )
+    }
+
+    #[test]
+    fn fallback_with_bold_is_kept() {
+        assert_eq!(pick(&["Noto Sans"], &["Ubuntu", "Noto Sans"]), "Ubuntu");
+    }
+
+    #[test]
+    fn second_candidate_is_first_that_fits() {
+        assert_eq!(
+            pick(
+                &["DejaVu Sans", "Liberation Sans"],
+                &["DejaVu Sans", "Liberation Sans"]
+            ),
+            "DejaVu Sans"
+        );
+    }
+
+    #[test]
+    fn candidate_that_loads_without_bold_is_skipped() {
+        assert_eq!(
+            pick(&["Noto Sans", "DejaVu Sans"], &["DejaVu Sans"]),
+            "DejaVu Sans"
+        );
+    }
+
+    #[test]
+    fn no_candidate_fits_keeps_fallback() {
+        assert_eq!(pick(&["Noto Sans"], &[]), "Ubuntu");
+        assert_eq!(pick(&[], &["Noto Sans"]), "Ubuntu");
     }
 }
