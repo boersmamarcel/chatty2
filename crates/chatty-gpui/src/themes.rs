@@ -146,8 +146,8 @@ pub(crate) fn resolve_theme_fonts(cx: &mut App) {
             SharedString::from(pick_ui_family(
                 &fallback,
                 UI_FONT_CANDIDATES,
-                &loads,
-                &has_bold,
+                loads,
+                has_bold,
             ))
         })
         .filter(|resolved| *resolved != ui_family);
