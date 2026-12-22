@@ -47,6 +47,7 @@ For anything the catalogue does not list, expand **Enter an identifier manually*
 - Click a row's star to pin the model to the top; the **Favourites** and **Local** chips filter the roster.
 - A row's **⋯** menu offers **Set as default** (the model new conversations start with), **Edit…** and **Remove**.
 - **Edit…** has a **Basic** tab (name, identifier, temperature, system prompt) and an **Advanced** tab: max tokens, **Max Context Window** (turns on the context fill bar in the chat footer), top-p, cost per million input and output tokens, and the Azure API version.
+- **Save** checks the numbers: temperature must be 0 to 2, top-p 0 to 1, max tokens and max context window whole numbers above 0 (`4096`, not `4,096`), and costs 0 or more. A decimal comma is accepted for temperature, top-p and costs. A number that cannot be read shows a message and the dialog stays open instead of the value being dropped. Editing a model keeps its provider.
 
 Favourites and the default survive catalogue syncs and restarts.
 
