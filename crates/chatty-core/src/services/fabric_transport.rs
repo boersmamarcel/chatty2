@@ -55,6 +55,8 @@ pub enum Outbound {
     Ask { id: u64, request: AskRequest },
     /// Question `id` is withdrawn: nobody waits on its answers any more.
     CancelAsk { id: u64 },
+    /// Call `id` is abandoned: its stream was dropped before a result.
+    CancelCall { id: u64 },
 }
 
 type Pending = Arc<Mutex<HashMap<u64, mpsc::UnboundedSender<Result<CallEvent, CallError>>>>>;
@@ -128,12 +130,16 @@ impl Drop for Withdraw {
 /// the caller gave up is dropped rather than queued forever.
 struct Forget {
     pending: Pending,
+    outbound: mpsc::UnboundedSender<Outbound>,
     id: u64,
 }
 
 impl Drop for Forget {
     fn drop(&mut self) {
-        self.pending.lock().remove(&self.id);
+        // Still pending means no terminal event came: the caller abandoned
+        // the call, so tell the broker to stop the callee.
+        if self.pending.lock().remove(&self.id).is_some() {
+        }
     }
 }
 
@@ -145,6 +151,7 @@ impl Transport for SocketTransport {
         self.pending.lock().insert(id, tx);
         let forget = Forget {
             pending: self.pending.clone(),
+            outbound: self.outbound.clone(),
             id,
         };
         if self
@@ -371,5 +378,27 @@ mod tests {
         ));
         gave_up.abort();
         assert_eq!(calls.recv().await, Some(Outbound::CancelAsk { id: 3 }));
+    }
+
+    /// A call dropped before its result tells the broker; one that finished
+    /// does not.
+    #[tokio::test]
+    async fn a_dropped_call_is_cancelled_only_if_unfinished() {
+        let (transport, mut calls, replies) = SocketTransport::new();
+        let call = transport.call(CallRequest::ListAgents).await.unwrap();
+        let Some(Outbound::Call { id, .. }) = calls.recv().await else {
+            panic!("the call went out");
+        };
+        drop(call);
+        assert_eq!(calls.recv().await, Some(Outbound::CancelCall { id }));
+
+        let done = transport.call(CallRequest::ListAgents).await.unwrap();
+        let Some(Outbound::Call { id, .. }) = calls.recv().await else {
+            panic!("the second call went out");
+        };
+        replies.result(id, CallResult::Agents(Vec::new()));
+        let events: Vec<_> = done.collect().await;
+        assert_eq!(events.len(), 1);
+        assert!(calls.try_recv().is_err(), "a finished call sends nothing");
     }
 }
