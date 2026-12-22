@@ -302,7 +302,8 @@ impl ChatView {
             .and_then(|s| s.workspace_dir.clone())
             .map(PathBuf::from);
         let workspace = effective_artifact_workspace(per_chat_working_dir, global_workspace_dir);
-        let resolved = super::transcript::resolve_artifact_path(&path, workspace.as_deref());
+        let resolved =
+            crate::chatty::views::transcript::resolve_artifact_path(&path, workspace.as_deref());
         // `resolve_artifact_path` hands back the original path when it finds
         // the file nowhere, and the PDF viewer then asks pdfium to open it
         // relative to the process CWD — which is how a compile that never wrote
@@ -317,7 +318,7 @@ impl ChatView {
         }
         // Relative tool paths often yield an empty source; re-read after resolve.
         let source = {
-            let from_disk = super::transcript::read_artifact_source(&resolved);
+            let from_disk = crate::chatty::views::transcript::read_artifact_source(&resolved);
             if from_disk.is_empty() {
                 source
             } else {

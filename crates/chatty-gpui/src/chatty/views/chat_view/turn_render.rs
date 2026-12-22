@@ -228,7 +228,7 @@ impl ChatView {
             };
             let header = div()
                 .id(ElementId::NamedInteger("turn-fold".into(), turn.id))
-                .h(px(super::transcript::COLLAPSED_TURN_HEIGHT))
+                .h(px(crate::chatty::views::transcript::COLLAPSED_TURN_HEIGHT))
                 .w_full()
                 .flex()
                 .flex_row()

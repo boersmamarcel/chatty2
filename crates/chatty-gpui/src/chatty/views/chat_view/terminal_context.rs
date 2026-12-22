@@ -66,7 +66,9 @@ impl ChatView {
         }
         self.terminal_context_key = key;
 
-        let context = source.as_ref().map(super::terminal::context::read_context);
+        let context = source
+            .as_ref()
+            .map(crate::chatty::views::terminal::context::read_context);
         let context = match conversation {
             Some(conversation) => {
                 to_attach(context, conversation.entries().iter().map(|e| &e.message))
