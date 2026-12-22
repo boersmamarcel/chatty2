@@ -146,6 +146,9 @@ pub struct HeadlessRunner {
     /// Tests only: the text of every turn started, in order.
     #[cfg(test)]
     pub(super) scripted_inputs: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Tests only: the kind of every turn started, in order.
+    #[cfg(test)]
+    pub(super) scripted_kinds: Arc<std::sync::Mutex<Vec<TurnKind>>>,
     /// Tests only: retry a failed turn at once instead of after the
     /// policy's delay.
     #[cfg(test)]
@@ -221,6 +224,8 @@ impl HeadlessRunner {
             #[cfg(test)]
             scripted_inputs: Default::default(),
             #[cfg(test)]
+            scripted_kinds: Default::default(),
+            #[cfg(test)]
             skip_recovery_delay: false,
         }
     }
@@ -284,12 +289,11 @@ impl HeadlessRunner {
     /// tool-free call on the same history, so the model answers with what
     /// it has. Its tool turns count as spent, so the pass has none.
     pub(super) fn send_time_up_pass(&mut self, prompt: String) {
-        let Some(input) = self.prepare_send(prompt, false) else {
+        let Some(input) = self.prepare_send(prompt, TurnKind::ProtocolFollowUp, false) else {
             return;
         };
         let total = self.execution_settings.max_agent_turns as usize;
         self.spawn_turn(TurnInput {
-            kind: TurnKind::ProtocolFollowUp,
             turn_budget: Some(TurnBudget::run_share(0, total, self.tool_turns_spent)),
             ..input
         });
@@ -315,13 +319,10 @@ impl HeadlessRunner {
         if let Some(observer) = self.event_observer.as_ref() {
             observer(&SessionEvent::FollowUp(prompt.clone()));
         }
-        let Some(input) = self.prepare_send(prompt, false) else {
+        let Some(input) = self.prepare_send(prompt, TurnKind::ProtocolFollowUp, false) else {
             return;
         };
-        self.spawn_turn(TurnInput {
-            kind: TurnKind::ProtocolFollowUp,
-            ..input
-        });
+        self.spawn_turn(input);
     }
 
     /// Send the turn's events to `observer` as they happen (AGE-301).
@@ -657,7 +658,20 @@ impl HeadlessRunner {
     /// Send a message and start streaming the response. A no-op while a
     /// turn is streaming or before the conversation exists.
     pub fn send_message(&mut self, message: String) {
-        let Some(input) = self.prepare_send(message, true) else {
+        self.send_message_as(message, TurnKind::Human);
+    }
+
+    /// Send a message of chatty's own (a loop pivot, the late-game deadline,
+    /// the announced-step nudge): shown in the transcript like a message
+    /// from a person, but a follow-up for the session (AGE-1316).
+    pub(super) fn send_shown_follow_up(&mut self, message: String) {
+        self.send_message_as(message, TurnKind::ProtocolFollowUp);
+    }
+
+    /// Send a message shown in the transcript, with the kind its sender
+    /// gives it.
+    pub(super) fn send_message_as(&mut self, message: String, kind: TurnKind) {
+        let Some(input) = self.prepare_send(message, kind, true) else {
             return;
         };
         self.spawn_turn(input);
@@ -677,18 +691,15 @@ impl HeadlessRunner {
     /// human one: the session's recovery budget resets only on those
     /// (AGE-273).
     pub fn send_recovery_prompt(&mut self, prompt: String) {
-        let Some(input) = self.prepare_send(prompt, true) else {
+        let Some(input) = self.prepare_send(prompt, TurnKind::ProtocolFollowUp, true) else {
             return;
         };
-        self.spawn_turn(TurnInput {
-            kind: TurnKind::ProtocolFollowUp,
-            ..input
-        });
+        self.spawn_turn(input);
     }
 
     /// Inject a protocol / loop-guard follow-up without a user row.
     fn send_protocol_follow_up(&mut self, prompt: String) {
-        let Some(input) = self.prepare_send(prompt, false) else {
+        let Some(input) = self.prepare_send(prompt, TurnKind::ProtocolFollowUp, false) else {
             return;
         };
         self.spawn_turn(input);
@@ -697,16 +708,12 @@ impl HeadlessRunner {
     pub(super) fn prepare_send(
         &mut self,
         message: String,
+        kind: TurnKind,
         show_in_transcript: bool,
     ) -> Option<TurnInput> {
         if !self.is_ready || self.is_streaming || self.session.conversation().is_none() {
             return None;
         }
-        let kind = if chatty_core::services::is_protocol_follow_up_text(&message) {
-            TurnKind::ProtocolFollowUp
-        } else {
-            TurnKind::Human
-        };
         // A `--team` leader's first human turn opens with the skill to
         // follow (AGE-407). Taken only by a human turn, so a protocol
         // follow-up arriving first leaves it for the human turn after.
@@ -806,6 +813,7 @@ impl HeadlessRunner {
                 .collect::<Vec<_>>()
                 .join("\n");
             self.scripted_inputs.lock().unwrap().push(text);
+            self.scripted_kinds.lock().unwrap().push(input.kind.clone());
             self.usage.update(|t| t.turns += 1);
             let turn = self
                 .session

@@ -32,6 +32,7 @@ use chatty_core::services::{
     AgentLoopGuard, HEADLESS_STALL_RESUME_ATTEMPTS, RecoveryAction, StreamError, StreamErrorKind,
     is_agent_todo_tool,
 };
+use chatty_core::session::TurnKind;
 use chatty_fabric::deadline_grace;
 use tokio::sync::mpsc;
 
@@ -126,7 +127,7 @@ fn on_no_progress(
     progress: ProgressCheck,
     answer_file_required: bool,
     engine: &mut HeadlessRunner,
-    pending_loop_pivot_prompt: &mut Option<String>,
+    pending_loop_pivot_prompt: &mut Option<(String, TurnKind)>,
     finalization_pending_after_cancel: &mut bool,
     no_progress_final_pass_pending: &mut bool,
 ) -> bool {
@@ -136,7 +137,7 @@ fn on_no_progress(
             eprintln!(
                 "No progress in {PROGRESS_WINDOW_TOOL_CALLS} tool calls: nudging the model to change approach or finish."
             );
-            pending_loop_pivot_prompt.get_or_insert(nudge);
+            pending_loop_pivot_prompt.get_or_insert((nudge, TurnKind::Human));
             engine.stop_stream();
             true
         }
@@ -244,7 +245,7 @@ pub async fn run_headless(
     // `recovery_pending_after_error` below). These two hold the prompt until
     // `StreamCompleted` confirms the cancellation actually went through.
     let mut pending_compact_file_prompt: Option<String> = None;
-    let mut pending_loop_pivot_prompt: Option<String> = None;
+    let mut pending_loop_pivot_prompt: Option<(String, TurnKind)> = None;
     let mut finalization_pending_after_cancel = false;
     // The session decides whether a stream error is retried and after how
     // long (AGE-273); the delay and the error that earned it are held here
@@ -469,7 +470,7 @@ pub async fn run_headless(
                     );
                     // Deferred: send once StreamCompleted confirms the
                     // cancellation went through (AGE-242 / D3).
-                    pending_loop_pivot_prompt = Some(pivot);
+                    pending_loop_pivot_prompt = Some((pivot, TurnKind::ProtocolFollowUp));
                     engine.stop_stream();
                     exploration.clear_tool_results();
                     continue;
@@ -606,8 +607,8 @@ pub async fn run_headless(
                     send_compact_file_answer_prompt(&mut engine, compact_prompt);
                     continue;
                 }
-                if let Some(pivot) = pending_loop_pivot_prompt.take() {
-                    engine.send_message(pivot);
+                if let Some((pivot, kind)) = pending_loop_pivot_prompt.take() {
+                    engine.send_message_as(pivot, kind);
                     continue;
                 }
                 if no_progress_final_pass_sent {
@@ -691,7 +692,7 @@ pub async fn run_headless(
                         "Late-game deadline prompt injected ({} turns used of {}).",
                         turns_used, max_agent_turns
                     );
-                    engine.send_message(deadline);
+                    engine.send_shown_follow_up(deadline);
                     continue;
                 }
                 if finalization_pending_after_cancel {
@@ -724,7 +725,7 @@ pub async fn run_headless(
                         "Turn ended announcing a step it did not take; nudging the model to continue ({}/{}).",
                         announced_step_nudges, MAX_ANNOUNCED_STEP_NUDGES
                     );
-                    engine.send_message(ANNOUNCED_STEP_NUDGE.to_string());
+                    engine.send_shown_follow_up(ANNOUNCED_STEP_NUDGE.to_string());
                     continue;
                 }
                 if should_request_answer_file_finalization(

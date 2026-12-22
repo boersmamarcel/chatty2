@@ -580,7 +580,7 @@ mod runner {
         }));
 
         let input = runner
-            .prepare_send("what is this?".to_string(), true)
+            .prepare_send("what is this?".to_string(), TurnKind::Human, true)
             .expect("runner is ready and idle");
         let scenario = chatty_core::services::scenarios()
             .into_iter()
@@ -647,6 +647,7 @@ mod runner {
         let follow_up = runner
             .prepare_send(
                 "Agent protocol follow-up: call verify_completion.".to_string(),
+                TurnKind::ProtocolFollowUp,
                 false,
             )
             .expect("runner is ready and idle");
@@ -662,7 +663,7 @@ mod runner {
 
         runner.is_streaming = false;
         let first = runner
-            .prepare_send("Fix the overdraft bug.".to_string(), true)
+            .prepare_send("Fix the overdraft bug.".to_string(), TurnKind::Human, true)
             .expect("runner is idle again");
         assert_eq!(first.kind, chatty_core::session::TurnKind::Human);
         assert_eq!(
@@ -684,7 +685,7 @@ mod runner {
 
         runner.is_streaming = false;
         let second = runner
-            .prepare_send("And the tests?".to_string(), true)
+            .prepare_send("And the tests?".to_string(), TurnKind::Human, true)
             .expect("runner is idle again");
         assert_eq!(text(&second), "And the tests?");
     }
@@ -922,6 +923,72 @@ mod runner {
         assert!(
             runner.transcript.messages.len() > messages_after_first_send,
             "send_message must succeed once the cancellation has completed"
+        );
+    }
+
+    /// AGE-1316: the sender says what a turn is, not how its text starts.
+    #[tokio::test]
+    async fn a_persons_text_that_starts_like_a_follow_up_is_a_human_turn() {
+        let (mut runner, _event_rx) = test_runner().await;
+        let input = runner
+            .prepare_send(
+                "DEADLINE: Friday, fix the login".to_string(),
+                TurnKind::Human,
+                true,
+            )
+            .expect("runner is ready and idle");
+        assert_eq!(input.kind, TurnKind::Human);
+    }
+
+    /// AGE-1316: the loop pivot, the deadline and the announced-step nudge
+    /// are shown in the transcript but are follow-ups; the progress check's
+    /// nudge keeps the kind `Human`.
+    #[tokio::test]
+    async fn chattys_own_messages_are_follow_ups_and_the_progress_nudge_is_human() {
+        let (mut runner, _event_rx) = test_runner().await;
+        runner.scripted_turns = vec![
+            answer_turn("a"),
+            answer_turn("b"),
+            answer_turn("c"),
+            answer_turn("d"),
+        ]
+        .into();
+        let kinds = runner.scripted_kinds.clone();
+        let sent = |runner: &mut HeadlessRunner, send: &dyn Fn(&mut HeadlessRunner)| {
+            runner.is_streaming = false;
+            let before = runner.transcript.messages.len();
+            send(runner);
+            assert!(
+                runner.transcript.messages.len() > before,
+                "shown in the transcript"
+            );
+        };
+        sent(&mut runner, &|r| {
+            r.send_message_as(
+                "LOOP DETECTED: change approach".to_string(),
+                TurnKind::ProtocolFollowUp,
+            )
+        });
+        sent(&mut runner, &|r| {
+            r.send_shown_follow_up("DEADLINE: wrap up".to_string())
+        });
+        sent(&mut runner, &|r| {
+            r.send_shown_follow_up(ANNOUNCED_STEP_NUDGE.to_string())
+        });
+        sent(&mut runner, &|r| {
+            r.send_message_as(
+                "PROGRESS CHECK: change approach".to_string(),
+                TurnKind::Human,
+            )
+        });
+        assert_eq!(
+            *kinds.lock().unwrap(),
+            [
+                TurnKind::ProtocolFollowUp,
+                TurnKind::ProtocolFollowUp,
+                TurnKind::ProtocolFollowUp,
+                TurnKind::Human
+            ]
         );
     }
 
@@ -1807,6 +1874,7 @@ mod runner {
             answer_turn("never reached"),
         ])
         .await;
+        let kinds = runner.scripted_kinds.clone();
 
         run_headless(runner, event_rx, CODING_TASK.to_string())
             .await
@@ -1816,6 +1884,11 @@ mod runner {
             *started.lock().unwrap(),
             3,
             "searching, nudged searching, then the last pass"
+        );
+        assert_eq!(
+            kinds.lock().unwrap()[..2],
+            [TurnKind::Human, TurnKind::Human],
+            "the progress check's nudge stays a person's turn"
         );
     }
 
@@ -2498,6 +2571,7 @@ mod runner {
         ])
         .await;
         let inputs = runner.scripted_inputs.clone();
+        let kinds = runner.scripted_kinds.clone();
 
         run_headless(runner, event_rx, CODING_TASK.to_string())
             .await
@@ -2505,6 +2579,11 @@ mod runner {
 
         assert_eq!(*started.lock().unwrap(), 2, "the turn, then one nudge");
         assert_eq!(inputs.lock().unwrap()[1], ANNOUNCED_STEP_NUDGE);
+        assert_eq!(
+            *kinds.lock().unwrap(),
+            [TurnKind::Human, TurnKind::ProtocolFollowUp],
+            "the nudge is chatty's own follow-up"
+        );
     }
 
     #[tokio::test]
