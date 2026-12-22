@@ -449,6 +449,8 @@ pub struct ChatEngine {
     pub transcript: Transcript,
     pub is_streaming: bool,
     pub pending_approval: Option<PendingApproval>,
+    /// Approvals raised while another is on screen, in arrival order.
+    pub approval_backlog: std::collections::VecDeque<PendingApproval>,
     pub pending_clarification: Option<PendingClarification>,
     /// Set when `finalize_turn` rolled back the pending user message
     /// (`TurnOutcome::DroppedAndRolledBack`); the caller restores this into
@@ -968,6 +970,7 @@ impl ChatEngine {
             transcript: Transcript::new(),
             is_streaming: false,
             pending_approval: None,
+            approval_backlog: std::collections::VecDeque::new(),
             pending_restore_text: None,
             swarm_trace: chatty_core::services::swarm_trace::SwarmTrace::new(),
             mailbox: Mailbox::new(),
@@ -1784,19 +1787,28 @@ impl ChatEngine {
                     is_sandboxed,
                     asker.clone(),
                 );
-                self.pending_approval = Some(PendingApproval {
+                let approval = PendingApproval {
                     id,
                     command,
                     is_sandboxed,
                     asker,
                     shown_at: std::time::Instant::now(),
-                });
+                };
+                if self.pending_approval.is_none() {
+                    self.pending_approval = Some(approval);
+                } else {
+                    self.approval_backlog.push_back(approval);
+                }
                 EngineAction::Redraw
             }
             AppEvent::ApprovalResolved { id, approved } => {
                 self.session.note_approval_resolved(&id, approved);
                 self.transcript.approval_resolved(&id, approved);
-                self.pending_approval = None;
+                if self.pending_approval.as_ref().is_some_and(|a| a.id == id) {
+                    self.promote_next_approval();
+                } else {
+                    self.approval_backlog.retain(|a| a.id != id);
+                }
                 EngineAction::Redraw
             }
             AppEvent::ClarificationRequested { id, questions } => {
@@ -1881,7 +1893,11 @@ impl ChatEngine {
             }
             AppEvent::StreamCompleted => {
                 let end = self.ended_as.take().unwrap_or(TurnEnd::Completed);
+                let was_following = self.is_following_cloud();
                 self.finalize_stream();
+                if was_following {
+                    self.mark_followed_turn_ended();
+                }
                 self.drain_mailbox(end);
                 EngineAction::Redraw
             }
@@ -2061,10 +2077,19 @@ impl ChatEngine {
     /// Both answers take the same route: to this session's stores, or over the
     /// wire to the stores of the server session that raised the request. The
     /// id space is shared between execution and write approvals on both sides.
+    /// Show the next waiting approval, or none, with a fresh `shown_at`.
+    fn promote_next_approval(&mut self) {
+        self.pending_approval = self.approval_backlog.pop_front().map(|mut a| {
+            a.shown_at = std::time::Instant::now();
+            a
+        });
+    }
+
     fn resolve_pending_approval(&mut self, approved: bool) {
         let Some(approval) = self.pending_approval.take() else {
             return;
         };
+        self.promote_next_approval();
         if let Some(answer) = self.answer_cloud_approval(&approval.id, approved) {
             tokio::spawn(answer);
             return;
@@ -2311,6 +2336,7 @@ impl ChatEngine {
         self.current_turn = None;
         self.turn_started_at = None;
         self.pending_approval = None;
+        self.approval_backlog.clear();
         // Drop the popover and unblock any `ask_user` call still waiting, so a
         // cancelled stream cannot leave a tool parked until its timeout.
         self.pending_clarification = None;
@@ -2458,6 +2484,53 @@ mod tests {
         )
         .await
         .expect("conversation should build without network access")
+    }
+
+    fn approval_event(id: &str) -> AppEvent {
+        AppEvent::ApprovalRequested {
+            id: id.to_string(),
+            command: format!("cmd {id}"),
+            is_sandboxed: false,
+            asker: None,
+        }
+    }
+
+    fn approval_id(engine: &ChatEngine) -> Option<&str> {
+        engine.pending_approval.as_ref().map(|a| a.id.as_str())
+    }
+
+    #[tokio::test]
+    async fn resolving_a_waiting_approval_keeps_the_one_on_screen() {
+        let (mut engine, _rx) = test_engine().await;
+        engine.handle_event(approval_event("a"));
+        engine.handle_event(approval_event("b"));
+        engine.handle_event(AppEvent::ApprovalResolved {
+            id: "b".into(),
+            approved: true,
+        });
+        assert_eq!(approval_id(&engine), Some("a"));
+        assert!(engine.approval_backlog.is_empty());
+    }
+
+    #[tokio::test]
+    async fn resolving_the_shown_approval_promotes_the_next() {
+        let (mut engine, _rx) = test_engine().await;
+        engine.handle_event(approval_event("a"));
+        engine.handle_event(approval_event("b"));
+        engine.handle_event(AppEvent::ApprovalResolved {
+            id: "a".into(),
+            approved: true,
+        });
+        assert_eq!(approval_id(&engine), Some("b"));
+    }
+
+    #[tokio::test]
+    async fn answering_an_approval_promotes_the_next() {
+        let (mut engine, _rx) = test_engine().await;
+        engine.handle_event(approval_event("a"));
+        engine.handle_event(approval_event("b"));
+        engine.approve();
+        assert_eq!(approval_id(&engine), Some("b"));
     }
 
     #[tokio::test]
