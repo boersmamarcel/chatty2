@@ -2183,7 +2183,7 @@ fn a_worktree_sandbox_binds_its_git_after_the_workspace() {
     let args = ShellSession::bwrap_args(
         &Some(workspace.clone()),
         false,
-        std::path::Path::new("/tmp/session"),
+        Some(std::path::Path::new("/tmp/session")),
     );
     let pos = |flag: &str, path: &std::path::Path| {
         let path = path.to_string_lossy();
