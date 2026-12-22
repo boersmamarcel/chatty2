@@ -49,10 +49,9 @@ use crate::models::message_types::ExecutionEngine;
 /// Python modules that are safe to import without a Docker container.
 const SUPPORTED_STDLIB_MODULES: &[&str] = &[
     "sys",
-    "typing",
-    "asyncio",
-    "re",
     "os",
+    "typing",
+    "re",
     "csv",
     "json",
     "math",
@@ -64,8 +63,6 @@ const SUPPORTED_STDLIB_MODULES: &[&str] = &[
     "copy",
     "datetime",
     "time",
-    "pathlib",
-    "io",
     "struct",
     "hashlib",
     "base64",
@@ -87,14 +84,11 @@ const SUPPORTED_STDLIB_MODULES: &[&str] = &[
     "calendar",
     "locale",
     "types",
-    "inspect",
     "traceback",
     "warnings",
     "weakref",
-    "gc",
     "platform",
     "errno",
-    "signal",
 ];
 
 // ─── MontySandbox ─────────────────────────────────────────────────────────────
@@ -117,19 +111,29 @@ impl MontySandbox {
     /// Return `true` if this backend can execute the given Python code
     /// without needing a full Docker environment.
     ///
-    /// The heuristic rejects code that:
-    /// - imports third-party packages (anything not in [`SUPPORTED_STDLIB_MODULES`])
-    /// - uses `match`/`case` structural pattern matching (Python 3.10+; may
-    ///   not be available on older system interpreters)
-    /// - runs subprocesses (`subprocess`, `os.system`, `os.popen`)
-    /// - opens sockets or makes network calls directly
+    /// **This is a heuristic stop-gap, not a security boundary.** The code
+    /// runs on the host `python3` with only resource limits; a text check
+    /// cannot prove a snippet harmless. It only sends obviously risky code
+    /// to Docker (or, with the Docker fallback off, makes the manager
+    /// refuse it).
     ///
-    /// Class definitions (`class Foo: ...`) are **allowed** — standard Python
-    /// classes work fine with the host interpreter.  Only blocking patterns
-    /// (subprocess, socket, ctypes, etc.) are rejected.
+    /// It rejects code that:
+    /// - has an `import`/`from` line whose top-level module is not in
+    ///   [`SUPPORTED_STDLIB_MODULES`] (third-party packages, and stdlib
+    ///   modules with host access such as `os`, `pathlib`, `io`, `asyncio`,
+    ///   `signal`, `inspect` and `gc`)
+    /// - contains any of these substrings on a non-comment line:
+    ///   `subprocess`, `socket`, `ctypes`, `cffi`, `__import__`,
+    ///   `importlib.import_module`, `exec(`, `eval(`, `compile(`, `open(`,
+    ///   `getattr(`, `globals(`, `__builtins__`, `__class__`,
+    ///   `__subclasses__`, `__bases__`, `modules`, `os.system`, `os.popen`
+    /// - has a line starting with `match` (structural pattern matching needs
+    ///   Python 3.10+, which an older system interpreter may lack)
     ///
-    /// This is intentionally conservative.  The [`SandboxManager`] will
-    /// fall back to Docker whenever `can_handle` returns `false`.
+    /// Class definitions (`class Foo: ...`) are allowed.
+    ///
+    /// The [`SandboxManager`] falls back to Docker whenever `can_handle`
+    /// returns `false`, or returns an error when the fallback is off.
     pub fn can_handle(code: &str) -> bool {
         for line in code.lines() {
             let trimmed = line.trim();
@@ -147,7 +151,8 @@ impl MontySandbox {
                 return false;
             }
 
-            // Reject subprocess / socket / ctypes — they could escape the sandbox
+            // Reject patterns that reach the host (processes, network, files,
+            // dynamic code and introspection escapes).
             for blocked in &[
                 "subprocess",
                 "socket",
@@ -155,6 +160,19 @@ impl MontySandbox {
                 "cffi",
                 "__import__",
                 "importlib.import_module",
+                "exec(",
+                "eval(",
+                "compile(",
+                "open(",
+                "getattr(",
+                "globals(",
+                "__builtins__",
+                "__class__",
+                "__subclasses__",
+                "__bases__",
+                "modules",
+                "os.system",
+                "os.popen",
             ] {
                 if trimmed.contains(blocked) {
                     debug!(pattern = blocked, "MontySandbox: blocked pattern");
@@ -385,11 +403,83 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn cannot_handle_os_system() {
+        assert!(!MontySandbox::can_handle("import os\nos.system('id')"));
+    }
+
+    #[test]
+    fn cannot_handle_os_popen() {
+        assert!(!MontySandbox::can_handle("import os\nos.popen('id')"));
+    }
+
+    #[test]
+    fn cannot_handle_import_os() {
+        // Only the module list catches this one (mutation-check test).
+        assert!(!MontySandbox::can_handle("import os\nprint(os.getcwd())"));
+    }
+
+    #[test]
+    fn cannot_handle_asyncio_network() {
+        assert!(!MontySandbox::can_handle(
+            "import asyncio\nasyncio.open_connection('127.0.0.1', 1)"
+        ));
+    }
+
+    #[test]
+    fn cannot_handle_pathlib_read() {
+        assert!(!MontySandbox::can_handle(
+            "import pathlib\nprint(pathlib.Path('~/.ssh/id_rsa').read_text())"
+        ));
+    }
+
+    #[test]
+    fn cannot_handle_exec_string_concat() {
+        assert!(!MontySandbox::can_handle("exec('imp'+'ort sub'+'process')"));
+    }
+
+    #[test]
+    fn cannot_handle_sys_modules_lookup() {
+        assert!(!MontySandbox::can_handle(
+            "import sys\nsys.modules['o'+'s'].system('id')"
+        ));
+    }
+
+    #[test]
+    fn cannot_handle_open_file() {
+        assert!(!MontySandbox::can_handle("open('/etc/passwd').read()"));
+    }
+
+    #[test]
+    fn can_handle_plain_stdlib_still_allowed() {
+        assert!(MontySandbox::can_handle("import math\nprint(math.sqrt(2))"));
+        assert!(MontySandbox::can_handle(
+            "from collections import Counter\nprint(Counter('hello'))"
+        ));
+    }
+
+    #[tokio::test]
+    async fn manager_rejects_import_os_without_docker_fallback() {
+        let config = SandboxConfig {
+            allow_docker_fallback: false,
+            ..SandboxConfig::default()
+        };
+        let manager = crate::sandbox::manager::SandboxManager::new(config);
+        let result = manager
+            .execute("import os\nprint(1)", &Language::Python, None)
+            .await;
+        let err = result.expect_err("import os must not run in Monty-only mode");
+        assert!(
+            err.to_string().contains("Monty-only mode supports stdlib"),
+            "should be rejected before running, got: {err}"
+        );
+    }
+
     // ── is_supported_import ───────────────────────────────────────────────────
 
     #[test]
-    fn supported_import_os_path() {
-        assert!(MontySandbox::is_supported_import(
+    fn unsupported_import_os_path() {
+        assert!(!MontySandbox::is_supported_import(
             "from os.path import join"
         ));
     }
