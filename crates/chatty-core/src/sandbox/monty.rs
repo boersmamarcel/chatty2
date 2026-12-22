@@ -49,7 +49,6 @@ use crate::models::message_types::ExecutionEngine;
 /// Python modules that are safe to import without a Docker container.
 const SUPPORTED_STDLIB_MODULES: &[&str] = &[
     "sys",
-    "os",
     "typing",
     "re",
     "csv",
