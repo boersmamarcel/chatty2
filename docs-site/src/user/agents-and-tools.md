@@ -62,7 +62,7 @@ Reads never ask. Writes, deletes and git changes follow your approval mode; insi
 
 ### Shell and running code
 
-Shell commands run in a persistent session inside the sandbox, with streaming output, the workspace as its working directory and your [secrets](./security.md) available as environment variables. **Enable Code Execution Tool** adds a code runner: simple Python runs on the host in milliseconds; with **Enable Docker Fallback** (Docker must be running) the agent can also run JavaScript, TypeScript, Rust, Bash and Python that needs third-party packages, each in a fresh container. Chatty finds the Docker socket on its own, including rootless Docker and Docker Desktop; **Docker Host** covers unusual setups (for example `/run/user/1000/docker.sock`).
+Shell commands run in a persistent session inside the sandbox, with streaming output, the workspace as its working directory and your [secrets](./security.md) available as environment variables. **Enable Code Execution Tool** adds a code runner: simple Python runs in milliseconds inside the same sandbox as the shell (it sees the workspace, not the rest of your files, and has no network unless network access is on); where that sandbox cannot run, `execute_code` returns an error saying why unless **Enable Docker Fallback** is on, in which case the Python goes to Docker; with **Enable Docker Fallback** (Docker must be running) the agent can also run JavaScript, TypeScript, Rust, Bash and Python that needs third-party packages, each in a fresh container. Chatty finds the Docker socket on its own, including rootless Docker and Docker Desktop; **Docker Host** covers unusual setups (for example `/run/user/1000/docker.sock`).
 
 *Run the test suite, fix whatever fails, and run it again.*
 
