@@ -192,7 +192,15 @@ fn sign_in_refused(error: &anyhow::Error) -> bool {
         matches!(
             e.downcast_ref::<AuthError>(),
             Some(AuthError::AuthorizationRequired | AuthError::TokenRefreshRejected(_))
-        ) || e.to_string().contains("Auth required")
+        ) || e
+            .downcast_ref::<rmcp::transport::streamable_http_client::HttpStatusError>()
+            .is_some_and(|s| s.status == 401 || s.status == 403)
+            || {
+                let text = e.to_string();
+                text.contains("Auth required")
+                    || text.contains("HTTP 401")
+                    || text.contains("HTTP 403")
+            }
     })
 }
 
@@ -1233,6 +1241,26 @@ mod tests {
                 transport_error(HttpStatusError::new(503, None)),
                 false,
                 true,
+            ),
+            (
+                "HTTP 401",
+                transport_error(HttpStatusError::new(401, None)),
+                true,
+                false,
+            ),
+            (
+                "HTTP 401 as text",
+                anyhow::anyhow!(
+                    "unexpected server response: HTTP 401 Unauthorized: , when send initialize request"
+                ),
+                true,
+                false,
+            ),
+            (
+                "HTTP 403",
+                transport_error(HttpStatusError::new(403, None)),
+                true,
+                false,
             ),
             (
                 "HTTP 400",
