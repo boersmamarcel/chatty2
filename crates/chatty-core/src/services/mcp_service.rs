@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use rmcp::service::ServiceExt;
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
@@ -153,6 +153,81 @@ async fn oauth_manager(
     } else {
         AuthorizationManager::new(url).await
     }
+}
+
+/// Run `check` on `error` and on everything under it, including the errors
+/// rmcp keeps in a field that is not its `source()`.
+fn any_cause(
+    error: &(dyn std::error::Error + 'static),
+    check: &dyn Fn(&(dyn std::error::Error + 'static)) -> bool,
+) -> bool {
+    use rmcp::service::ClientInitializeError;
+    if check(error) {
+        return true;
+    }
+    if let Some(ServeError::Failed(inner)) = error.downcast_ref::<ServeError>()
+        && any_cause(inner.as_ref(), check)
+    {
+        return true;
+    }
+    if let Some(ClientInitializeError::TransportError { error: inner, .. }) =
+        error.downcast_ref::<ClientInitializeError>()
+        && any_cause(inner, check)
+    {
+        return true;
+    }
+    error
+        .source()
+        .is_some_and(|source| any_cause(source, check))
+}
+
+/// Whether the error of a connect with saved tokens means the server refused
+/// this sign-in: it asks to sign in again, rejected the refresh token, or the
+/// token has expired and there is no way to refresh it (rmcp reports that as
+/// `AuthorizationRequired`). `TokenRefreshFailed` is not one of them: it is a
+/// temporary failure.
+fn sign_in_refused(error: &anyhow::Error) -> bool {
+    use rmcp::transport::auth::AuthError;
+    any_cause(error.as_ref(), &|e| {
+        matches!(
+            e.downcast_ref::<AuthError>(),
+            Some(AuthError::AuthorizationRequired | AuthError::TokenRefreshRejected(_))
+        ) || e
+            .downcast_ref::<rmcp::transport::streamable_http_client::HttpStatusError>()
+            .is_some_and(|s| s.status == 401 || s.status == 403)
+            || {
+                let text = e.to_string();
+                text.contains("Auth required")
+                    || text.contains("HTTP 401")
+                    || text.contains("HTTP 403")
+            }
+    })
+}
+
+/// Whether the error of a connect with saved tokens says the server could not
+/// be reached or answered badly for now: no connection, a timeout, a 5xx (or
+/// 429) answer, or a refresh that failed without a refusal.
+fn is_temporary_failure(error: &anyhow::Error) -> bool {
+    use rmcp::service::ClientInitializeError;
+    use rmcp::transport::auth::AuthError;
+    use rmcp::transport::streamable_http_client::HttpStatusError;
+    any_cause(error.as_ref(), &|e| {
+        matches!(
+            e.downcast_ref::<ServeError>(),
+            Some(ServeError::TimedOut(_))
+        ) || matches!(
+            e.downcast_ref::<AuthError>(),
+            Some(AuthError::TokenRefreshFailed(_) | AuthError::DiscoveryRequestFailed { .. })
+        ) || matches!(
+            e.downcast_ref::<ClientInitializeError>(),
+            Some(ClientInitializeError::ConnectionClosed(_))
+        ) || e
+            .downcast_ref::<HttpStatusError>()
+            .is_some_and(|s| s.status == 429 || (500..600).contains(&s.status))
+            || e.downcast_ref::<std::io::Error>().is_some()
+            || e.downcast_ref::<reqwest::Error>()
+                .is_some_and(|r| r.is_connect() || r.is_timeout() || r.is_request())
+    })
 }
 
 /// Represents an active MCP server connection
@@ -464,14 +539,36 @@ impl McpConnection {
             .await
             {
                 Ok(conn) => return Ok(conn),
-                Err(e) => {
+                Err(e) if sign_in_refused(&e) => {
                     warn!(
                         server = %name,
                         error = ?e,
-                        "Cached OAuth tokens failed, falling back to browser flow"
+                        "The server refused the saved sign-in, clearing the tokens"
                     );
-                    // Clear stale tokens
                     credential_store.clear().await.ok();
+                }
+                Err(e) if is_temporary_failure(&e) => {
+                    // The tokens may well be fine: keep them, open no browser.
+                    warn!(
+                        server = %name,
+                        error = ?e,
+                        "Server unavailable with saved sign-in, keeping the tokens"
+                    );
+                    return Err(e.context(format!(
+                        "MCP server {name} is unavailable; its saved sign-in is kept"
+                    )));
+                }
+                Err(e) if !browser => {
+                    warn!(server = %name, error = ?e, "Saved sign-in failed, keeping the tokens");
+                    return Err(e);
+                }
+                Err(e) => {
+                    // New tokens from the browser sign-in replace the old ones.
+                    warn!(
+                        server = %name,
+                        error = ?e,
+                        "Saved sign-in failed, falling back to browser flow"
+                    );
                 }
             }
         }
@@ -595,7 +692,8 @@ impl McpConnection {
         }
 
         // Wait for the OAuth callback
-        let (code, state, issuer) = Self::wait_for_oauth_callback(listener).await?;
+        let (code, state, issuer) =
+            super::mcp_oauth_callback::wait_for_oauth_callback(listener).await?;
 
         // Exchange the authorization code for an access token
         // (FileCredentialStore automatically persists the token via CredentialStore::save)
@@ -692,123 +790,6 @@ impl McpConnection {
             service,
             cached_tools: None,
         })
-    }
-
-    /// Run a minimal HTTP server that accepts exactly one callback request,
-    /// extracts `code`, `state` and the optional RFC 9207 `iss` parameters, sends a success page, and returns.
-    ///
-    /// Supports both `GET /callback?code=X&state=Y` (standard query mode)
-    /// and `POST /callback` with URL-encoded form body (`response_mode=form_post`,
-    /// used by servers like Homey).
-    async fn wait_for_oauth_callback(
-        listener: tokio::net::TcpListener,
-    ) -> Result<(String, String, Option<String>)> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        info!("Waiting for OAuth callback…");
-
-        let (mut stream, _addr) =
-            tokio::time::timeout(std::time::Duration::from_secs(300), listener.accept())
-                .await
-                .context("Timed out waiting for OAuth callback (5 min)")?
-                .context("Failed to accept OAuth callback connection")?;
-
-        // Read the HTTP request (headers + body)
-        let mut buf = vec![0u8; 8192];
-        let n = stream.read(&mut buf).await?;
-        let request = String::from_utf8_lossy(&buf[..n]);
-
-        // Parse the request line
-        let request_line = request.lines().next().unwrap_or("");
-        let method = request_line.split_whitespace().next().unwrap_or("GET");
-        let path = request_line.split_whitespace().nth(1).unwrap_or("/");
-
-        // Extract code and state from either GET query params or POST form body
-        let params: HashMap<String, String> = if method.eq_ignore_ascii_case("POST") {
-            // POST form_post: params are in the URL-encoded body after \r\n\r\n
-            let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
-            Self::parse_query_string(body)
-        } else {
-            // GET: params are in the query string
-            let query_string = path.split('?').nth(1).unwrap_or("");
-            Self::parse_query_string(query_string)
-        };
-
-        let code = params
-            .get("code")
-            .cloned()
-            .context("OAuth callback missing 'code' parameter")?;
-
-        let state = params
-            .get("state")
-            .cloned()
-            .context("OAuth callback missing 'state' parameter")?;
-
-        // RFC 9207 `iss`: servers such as Linear advertise it as required, and
-        // the token exchange rejects the response if we drop it.
-        let issuer = params.get("iss").cloned();
-
-        // Send a success response
-        let body = "<!DOCTYPE html><html><body>\
-            <h2>✓ Authorization successful</h2>\
-            <p>You can close this tab and return to Chatty.</p>\
-            </body></html>";
-        let response = format!(
-            "HTTP/1.1 200 OK\r\n\
-             Content-Type: text/html\r\n\
-             Content-Length: {}\r\n\
-             Connection: close\r\n\
-             \r\n\
-             {}",
-            body.len(),
-            body
-        );
-        stream.write_all(response.as_bytes()).await.ok();
-        stream.shutdown().await.ok();
-
-        info!(method = %method, "OAuth callback received successfully");
-        Ok((code, state, issuer))
-    }
-
-    /// Parse a URL-encoded query string into key-value pairs.
-    fn parse_query_string(input: &str) -> HashMap<String, String> {
-        input
-            .split('&')
-            .filter(|s| !s.is_empty())
-            .filter_map(|pair| {
-                let mut parts = pair.splitn(2, '=');
-                let key = parts.next()?;
-                let value = parts.next().unwrap_or("");
-                Some((key.to_string(), Self::percent_decode(value)))
-            })
-            .collect()
-    }
-
-    /// Simple percent-decoding for OAuth callback query params.
-    fn percent_decode(input: &str) -> String {
-        let mut result = String::with_capacity(input.len());
-        let mut chars = input.bytes();
-        while let Some(b) = chars.next() {
-            if b == b'%' {
-                let hi = chars.next().unwrap_or(b'0');
-                let lo = chars.next().unwrap_or(b'0');
-                let hex = [hi, lo];
-                if let Ok(s) = std::str::from_utf8(&hex)
-                    && let Ok(val) = u8::from_str_radix(s, 16)
-                {
-                    result.push(val as char);
-                    continue;
-                }
-                result.push('%');
-                result.push(hi as char);
-                result.push(lo as char);
-            } else if b == b'+' {
-                result.push(' ');
-            } else {
-                result.push(b as char);
-            }
-        }
-        result
     }
 
     /// Open a URL in the user's default browser.
@@ -1185,6 +1166,201 @@ mod tests {
                 .err()
                 .expect("no tokens and no browser");
         assert!(format!("{error:#}").contains("Auth required"), "{error:#}");
+    }
+
+    fn transport_error(inner: impl std::error::Error + Send + Sync + 'static) -> anyhow::Error {
+        anyhow::Error::new(rmcp::service::ClientInitializeError::TransportError {
+            error: rmcp::transport::DynamicTransportError::from_parts(
+                "test",
+                std::any::TypeId::of::<()>(),
+                Box::new(inner),
+            ),
+            context: "send initialize".into(),
+        })
+    }
+
+    #[test]
+    fn a_failed_connect_with_saved_tokens_is_sorted_by_what_the_server_said() {
+        use rmcp::transport::auth::AuthError;
+        use rmcp::transport::streamable_http_client::HttpStatusError;
+        use std::io::{Error as Io, ErrorKind};
+
+        // (error, server refused the sign-in, temporary failure)
+        let cases: Vec<(&str, anyhow::Error, bool, bool)> = vec![
+            (
+                "sign-in needed text",
+                anyhow::anyhow!(SIGN_IN_NEEDED),
+                true,
+                false,
+            ),
+            (
+                "AuthorizationRequired",
+                AuthError::AuthorizationRequired.into(),
+                true,
+                false,
+            ),
+            (
+                "AuthorizationRequired in a transport",
+                transport_error(AuthError::AuthorizationRequired),
+                true,
+                false,
+            ),
+            (
+                "TokenRefreshRejected",
+                AuthError::TokenRefreshRejected("invalid_grant".into()).into(),
+                true,
+                false,
+            ),
+            (
+                "TokenRefreshRejected with context",
+                anyhow::Error::new(AuthError::TokenRefreshRejected("x".into()))
+                    .context("Failed to connect with cached OAuth tokens: s"),
+                true,
+                false,
+            ),
+            (
+                "TokenRefreshFailed",
+                AuthError::TokenRefreshFailed("503".into()).into(),
+                false,
+                true,
+            ),
+            (
+                "TokenRefreshFailed in a transport",
+                transport_error(AuthError::TokenRefreshFailed("timeout".into())),
+                false,
+                true,
+            ),
+            (
+                "connection refused",
+                transport_error(Io::new(ErrorKind::ConnectionRefused, "refused")),
+                false,
+                true,
+            ),
+            (
+                "HTTP 503",
+                transport_error(HttpStatusError::new(503, None)),
+                false,
+                true,
+            ),
+            (
+                "HTTP 401",
+                transport_error(HttpStatusError::new(401, None)),
+                true,
+                false,
+            ),
+            (
+                "HTTP 401 as text",
+                anyhow::anyhow!(
+                    "unexpected server response: HTTP 401 Unauthorized: , when send initialize request"
+                ),
+                true,
+                false,
+            ),
+            (
+                "HTTP 403",
+                transport_error(HttpStatusError::new(403, None)),
+                true,
+                false,
+            ),
+            (
+                "HTTP 400",
+                transport_error(HttpStatusError::new(400, None)),
+                false,
+                false,
+            ),
+            (
+                "timed out",
+                anyhow::Error::new(ServeError::TimedOut(std::time::Duration::from_secs(30))),
+                false,
+                true,
+            ),
+            (
+                "another auth error",
+                AuthError::PkceUnsupported.into(),
+                false,
+                false,
+            ),
+            ("plain text", anyhow::anyhow!("something odd"), false, false),
+        ];
+        for (name, error, refused, temporary) in cases {
+            assert_eq!(sign_in_refused(&error), refused, "refused: {name}");
+            assert_eq!(is_temporary_failure(&error), temporary, "temporary: {name}");
+        }
+    }
+
+    /// A loopback server that serves OAuth metadata and answers every other
+    /// request with `status`. Returns its URL.
+    async fn server_answering(status: u16) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    let n = socket.read(&mut request).await.unwrap_or(0);
+                    let first = String::from_utf8_lossy(&request[..n]).into_owned();
+                    let response = if first
+                        .starts_with("GET /.well-known/oauth-authorization-server")
+                    {
+                        let body = format!(
+                            r#"{{"issuer":"http://127.0.0.1:{port}/mcp","authorization_endpoint":"https://auth.example.com/authorize","token_endpoint":"https://auth.example.com/token"}}"#
+                        );
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        format!(
+                            "HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        )
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://127.0.0.1:{port}/mcp")
+    }
+
+    /// Saved tokens for a name no real server has; the caller removes the file.
+    fn save_tokens(name: &str) -> std::path::PathBuf {
+        let path = FileCredentialStore::for_server(name).path().to_path_buf();
+        std::fs::write(
+            &path,
+            r#"{"client_id":"c","token_response":{"access_token":"a","token_type":"bearer"}}"#,
+        )
+        .unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn a_server_that_answers_503_keeps_the_saved_sign_in() {
+        let url = server_answering(503).await;
+        let name = format!("chatty-age-3474-503-{}", std::process::id());
+        let path = save_tokens(&name);
+        let result =
+            McpConnection::connect_with_oauth(&name, &url, Some(vec![url.clone()]), false).await;
+        let kept = path.exists();
+        let _ = std::fs::remove_file(&path);
+        let error = result.err().expect("the server is down");
+        let text = format!("{error:#}");
+        assert!(!text.contains("Auth required"), "{text}");
+        assert!(text.contains(&name), "{text}");
+        assert!(kept, "the tokens were thrown away: {text}");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_answers_401_clears_the_saved_sign_in() {
+        let url = server_answering(401).await;
+        let name = format!("chatty-age-3474-401-{}", std::process::id());
+        let path = save_tokens(&name);
+        let result =
+            McpConnection::connect_with_oauth(&name, &url, Some(vec![url.clone()]), false).await;
+        let kept = path.exists();
+        let _ = std::fs::remove_file(&path);
+        let error = result.err().expect("the server refuses");
+        assert_eq!(error.to_string(), SIGN_IN_NEEDED, "{error:#}");
+        assert!(!kept, "the refused tokens are still there");
     }
 
     #[tokio::test]

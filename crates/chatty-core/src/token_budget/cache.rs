@@ -1,9 +1,71 @@
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rig_core::completion::Message;
 
 use super::counter::TokenCounter;
+
+// ── TextTokenCache ────────────────────────────────────────────────────────────
+
+/// Most entries a [`TextTokenCache`] holds before it is cleared.
+pub const TEXT_TOKEN_CACHE_CAPACITY: usize = 8192;
+
+/// Token counts by text: a text counted before is a lookup (AGE-546).
+///
+/// The key is the text's hash and byte length. It is not keyed by whole
+/// message: hashing a message would serialize its images.
+#[derive(Debug, Default)]
+pub struct TextTokenCache {
+    map: Mutex<HashMap<(u64, usize), usize>>,
+    misses: AtomicUsize,
+}
+
+impl TextTokenCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The tokens of `text`; counted with `counter` on a miss. The lock is
+    /// not held while counting.
+    pub fn count(&self, text: &str, counter: &TokenCounter) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        let key = (hash_str(text), text.len());
+        if let Some(n) = self.lock().get(&key) {
+            return *n;
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        let n = counter.count(text);
+        let mut map = self.lock();
+        if map.len() >= TEXT_TOKEN_CACHE_CAPACITY {
+            map.clear();
+        }
+        map.insert(key, n);
+        n
+    }
+
+    /// Texts that had to be counted since the cache was made.
+    pub fn misses(&self) -> usize {
+        self.misses.load(Ordering::Relaxed)
+    }
+
+    /// Entries held now.
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(u64, usize), usize>> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 
 // ── CachedTokenCounts ─────────────────────────────────────────────────────────
 

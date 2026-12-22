@@ -422,7 +422,7 @@ impl FileSystemService {
 
         let expanded = expand_braces(pattern)?;
         let mut full_patterns = Vec::with_capacity(expanded.len());
-        let root_escaped = glob::Pattern::escape(&workspace_root.to_string_lossy());
+        let root_escaped = escape_glob_root(&workspace_root.to_string_lossy());
         for alt in &expanded {
             let rest: String = if Path::new(alt).is_absolute() {
                 // Compare whole path parts, not letters.
@@ -705,6 +705,20 @@ impl FileSystemService {
 /// Appended to a read cut short by the character cap.
 const READ_FILE_TRUNCATED_NOTE: &str = "\n... [read_file output truncated; use targeted ranges, profile_data, describe_data, or query_data for large docs/data] ...\n";
 
+/// Escape a workspace root for use as a glob prefix.
+///
+/// A Windows verbatim prefix (`\\?\` or `\\?\UNC\`) is kept as it is: escaping
+/// its `?` would turn it into a network path. Works on the string, so it
+/// behaves the same on every platform.
+fn escape_glob_root(root: &str) -> String {
+    for prefix in [r"\\?\UNC\", r"\\?\"] {
+        if let Some(rest) = root.strip_prefix(prefix) {
+            return format!("{}{}", prefix, glob::Pattern::escape(rest));
+        }
+    }
+    glob::Pattern::escape(root)
+}
+
 fn truncate_text_chars(text: &str, max_chars: usize) -> (String, bool) {
     if text.chars().count() <= max_chars {
         return (text.to_string(), false);
@@ -718,6 +732,31 @@ fn truncate_text_chars(text: &str, max_chars: usize) -> (String, bool) {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn test_escape_glob_root_verbatim_drive() {
+        assert_eq!(
+            escape_glob_root(r"\\?\C:\clients [2026]"),
+            r"\\?\C:\clients [[]2026[]]"
+        );
+    }
+
+    #[test]
+    fn test_escape_glob_root_verbatim_unc() {
+        assert_eq!(
+            escape_glob_root(r"\\?\UNC\server\share [a]"),
+            r"\\?\UNC\server\share [[]a[]]"
+        );
+    }
+
+    #[test]
+    fn test_escape_glob_root_plain() {
+        assert_eq!(
+            escape_glob_root("/home/me/proj [x]*"),
+            "/home/me/proj [[]x[]][*]"
+        );
+        assert_eq!(escape_glob_root("/home/me/proj"), "/home/me/proj");
+    }
 
     #[tokio::test]
     async fn test_read_file() {

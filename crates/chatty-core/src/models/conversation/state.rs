@@ -111,6 +111,31 @@ pub(super) fn remove_last_turn_state(
     Some((text, timestamp))
 }
 
+/// Swap the entries before `tail_start` for the summary at `new_history[0]`.
+/// Entries from `tail_start` on stay as they are, so ones added after the
+/// summary's copy was taken are kept. An empty `new_history` clears them all.
+pub(super) fn replace_history_state(
+    entries: &mut Vec<MessageEntry>,
+    new_history: Vec<Message>,
+    tail_start: usize,
+) {
+    let Some(summary) = new_history.into_iter().next() else {
+        entries.clear();
+        return;
+    };
+    let tail_start = tail_start.min(entries.len());
+    let tail = entries.split_off(tail_start);
+    entries.clear();
+    entries.push(MessageEntry {
+        message: summary,
+        system_trace: None,
+        attachment_paths: vec![],
+        timestamp: None,
+        feedback: None,
+    });
+    entries.extend(tail);
+}
+
 /// Push `item` onto the persisted trace of the last assistant entry,
 /// creating the trace when the message had none.
 pub(super) fn append_trace_item_state(entries: &mut [MessageEntry], item: TraceItem) -> bool {

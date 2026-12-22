@@ -168,5 +168,5 @@ use state::is_user_text_message;
 use state::{
     append_delegation_progress_state, append_trace_item_state, finalize_delegation_progress_state,
     finalize_failed_turn_state, finalize_response_state, finalize_turn_state,
-    remove_last_turn_state, same_message, start_delegation_progress_state,
+    remove_last_turn_state, replace_history_state, same_message, start_delegation_progress_state,
 };

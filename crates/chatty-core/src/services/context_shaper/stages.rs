@@ -55,7 +55,7 @@ impl ContextShaper {
         turn: usize,
         reserve: usize,
     ) -> Option<Vec<Message>> {
-        let prompt_tokens = self.inner.counter.count_message(prompt) + reserve;
+        let prompt_tokens = self.count_message(prompt) + reserve;
         // rig hands the hook the prompt separately from the history, and
         // mid-tool-loop that prompt is the result answering the history's
         // last call — a call it answers is not a dangling one (AGE-513).
@@ -108,7 +108,7 @@ impl ContextShaper {
         turn: usize,
         extra_reserve: usize,
     ) -> Option<Vec<Message>> {
-        let prompt_tokens = self.inner.counter.count_message(prompt) + extra_reserve;
+        let prompt_tokens = self.count_message(prompt) + extra_reserve;
         let compacted = self.compacted(history, prompt_tokens, turn).await;
         let base = compacted.as_deref().unwrap_or(history);
         let sent = match self.request_history_reserving(base, prompt, turn, extra_reserve) {
@@ -135,7 +135,7 @@ impl ContextShaper {
         if total == 0 {
             return sent;
         }
-        let prompt_tokens = self.inner.counter.count_message(prompt) + extra_reserve;
+        let prompt_tokens = self.count_message(prompt) + extra_reserve;
         let max_chars = results_ledger::max_chars(self.history_budget(prompt_tokens));
         let ledger_for = |sent: &[Message]| {
             results_ledger::ledger_message(
@@ -152,14 +152,14 @@ impl ContextShaper {
         // (it is capped, so this settles at once in practice).
         let mut sent = sent;
         for _ in 0..3 {
-            let reserve = self.inner.counter.count_message(&ledger) + extra_reserve;
+            let reserve = self.count_message(&ledger) + extra_reserve;
             sent = self
                 .request_history_reserving(base, prompt, turn, reserve)
                 .unwrap_or_else(|| base.to_vec());
             let Some(next) = ledger_for(&sent) else {
                 return sent;
             };
-            let settled = self.inner.counter.count_message(&next) <= reserve;
+            let settled = self.count_message(&next) <= reserve;
             ledger = next;
             if settled {
                 break;
@@ -179,11 +179,10 @@ impl ContextShaper {
     /// `None` when it already fits: the request goes out exactly as recorded.
     pub fn shape(&self, history: &[Message], prompt_tokens: usize) -> Option<ShapedContext> {
         let settings = &self.inner.settings;
-        let counter = &self.inner.counter;
         let budget = self.history_budget(prompt_tokens);
 
         let mut messages = history.to_vec();
-        let mut counts: Vec<usize> = messages.iter().map(|m| counter.count_message(m)).collect();
+        let mut counts: Vec<usize> = messages.iter().map(|m| self.count_message(m)).collect();
         let tokens_before: usize = counts.iter().sum();
         if tokens_before <= budget {
             return None;
@@ -200,7 +199,7 @@ impl ContextShaper {
         let mut stubbed = stub_older_contexts(&mut messages);
         stubbed.extend(stub_older_file_contexts(&mut messages));
         for i in stubbed {
-            counts[i] = counter.count_message(&messages[i]);
+            counts[i] = self.count_message(&messages[i]);
         }
 
         // Stage 1: cap oversized tool results outside the tail.
@@ -208,7 +207,7 @@ impl ContextShaper {
             stage = ContextShaperStage::Cap;
             for i in 0..tail_start {
                 if cap_tool_results(&mut messages[i], settings.tool_result_cap_bytes) {
-                    counts[i] = counter.count_message(&messages[i]);
+                    counts[i] = self.count_message(&messages[i]);
                 }
             }
         }
@@ -218,7 +217,7 @@ impl ContextShaper {
             stage = ContextShaperStage::Compact;
             for i in 0..tail_start {
                 if compact_tool_results(&mut messages[i]) {
-                    counts[i] = counter.count_message(&messages[i]);
+                    counts[i] = self.count_message(&messages[i]);
                 }
             }
         }
@@ -236,7 +235,7 @@ impl ContextShaper {
                 stage = ContextShaperStage::Snip;
                 let dropped = snip_end - head - usize::from(kept_user.is_some());
                 let marker = snip_marker(dropped);
-                let marker_tokens = counter.count_message(&marker);
+                let marker_tokens = self.count_message(&marker);
                 let tail = messages.split_off(snip_end);
                 let tail_counts = counts.split_off(snip_end);
                 let kept_user = kept_user.map(|i| (messages[i].clone(), counts[i]));
@@ -267,7 +266,7 @@ impl ContextShaper {
             'tail: for transform in transforms {
                 for i in tail_start..last {
                     if transform(&mut messages[i]) {
-                        counts[i] = counter.count_message(&messages[i]);
+                        counts[i] = self.count_message(&messages[i]);
                         if fits(&counts) {
                             break 'tail;
                         }
@@ -289,7 +288,7 @@ impl ContextShaper {
                     let at =
                         round_trip_safe_head(&messages, settings.keep_head.min(messages.len()));
                     let marker = snip_marker(0);
-                    counts.insert(at, counter.count_message(&marker));
+                    counts.insert(at, self.count_message(&marker));
                     messages.insert(at, marker);
                     (at, 0)
                 }
@@ -314,7 +313,7 @@ impl ContextShaper {
             if dropped > snipped {
                 stage = ContextShaperStage::Trim;
                 messages[at] = snip_marker(dropped);
-                counts[at] = counter.count_message(&messages[at]);
+                counts[at] = self.count_message(&messages[at]);
             } else if snip.is_none() {
                 messages.remove(at);
                 counts.remove(at);
