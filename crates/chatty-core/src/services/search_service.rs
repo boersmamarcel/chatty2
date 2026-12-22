@@ -2,7 +2,19 @@ use anyhow::{Result, anyhow};
 use regex::Regex;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 use tracing::{debug, warn};
+
+/// The whole ripgrep search may take this long.
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// One line of ripgrep's JSON may be at most this long; a longer one is skipped.
+const MAX_JSON_LINE_BYTES: usize = 1024 * 1024;
+/// A matching line is cut at this many characters.
+const MAX_LINE_CHARS: usize = 500;
+/// How much of ripgrep's stderr is kept.
+const MAX_STDERR_BYTES: usize = 8 * 1024;
 
 /// A single match from a ripgrep search
 #[derive(Debug, Serialize)]
@@ -83,6 +95,64 @@ fn normalize_ripgrep_file_type(file_type: &str) -> String {
     .to_string()
 }
 
+/// Cut `line` at [`MAX_LINE_CHARS`] characters (on a character boundary) and
+/// end it with `…`.
+fn cut_line(line: &str) -> String {
+    match line.char_indices().nth(MAX_LINE_CHARS) {
+        Some((idx, _)) => format!("{}…", &line[..idx]),
+        None => line.to_string(),
+    }
+}
+
+enum BoundedLine {
+    Eof,
+    Line,
+    TooLong,
+}
+
+/// Read one `\n`-ended line into `buf` (without the newline), keeping at most
+/// `max` bytes. A longer line is skipped to its end and reported as `TooLong`.
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<BoundedLine> {
+    buf.clear();
+    let mut too_long = false;
+    let mut any = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(if too_long {
+                BoundedLine::TooLong
+            } else if any {
+                BoundedLine::Line
+            } else {
+                BoundedLine::Eof
+            });
+        }
+        any = true;
+        let newline = chunk.iter().position(|&b| b == b'\n');
+        let take = newline.unwrap_or(chunk.len());
+        if !too_long {
+            if buf.len() + take > max {
+                too_long = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+        reader.consume(take + usize::from(newline.is_some()));
+        if newline.is_some() {
+            return Ok(if too_long {
+                BoundedLine::TooLong
+            } else {
+                BoundedLine::Line
+            });
+        }
+    }
+}
+
 /// Service for code search and navigation operations.
 ///
 /// Provides full-text search via ripgrep, glob-based file finding,
@@ -113,8 +183,9 @@ impl CodeSearchService {
         file_type: Option<&str>,
         max_results: usize,
     ) -> Result<SearchResult> {
-        // Request one extra match so we can detect truncation without a separate pass.
-        let rg_limit = max_results + 1;
+        // One extra match is enough to know the list was cut. `max_results`
+        // comes from the model, so the addition saturates.
+        let rg_limit = max_results.saturating_add(1);
         // The pattern and file type come from the model. Every model-supplied
         // value is bound to its flag (`--type=`, `-e`) and the path follows
         // `--`, so no value can be read as a ripgrep option such as
@@ -150,10 +221,13 @@ impl CodeSearchService {
             "Running ripgrep search"
         );
 
-        let output = chatty_guard::process::async_command("rg")
+        let mut child = chatty_guard::process::async_command("rg")
             .args(&args)
-            .output()
-            .await
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
             .map_err(|e| {
                 anyhow!(
                     "Failed to run ripgrep: {}. Ensure 'rg' (ripgrep) is installed.",
@@ -161,20 +235,74 @@ impl CodeSearchService {
                 )
             })?;
 
-        // ripgrep exits with 0 (matches), 1 (no matches), or 2+ (error)
-        if let Some(code) = output.status.code()
-            && code >= 2
-        {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(anyhow!("ripgrep error: {}", stderr.trim()));
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("Failed to capture ripgrep output"))?;
+        let stderr = child.stderr.take();
+        // Read stderr at the same time so ripgrep never blocks on a full pipe.
+        let stderr_task = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            if let Some(mut stderr) = stderr {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = stderr.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let room = MAX_STDERR_BYTES.saturating_sub(kept.len());
+                    kept.extend_from_slice(&buf[..n.min(room)]);
+                }
+            }
+            kept
+        });
+
+        let mut matches = Vec::new();
+        let mut truncated = false;
+        let mut reader = tokio::io::BufReader::new(stdout);
+        let outcome = tokio::time::timeout(
+            SEARCH_TIMEOUT,
+            self.collect_matches(&mut reader, max_results, &mut matches, &mut truncated),
+        )
+        .await;
+
+        // Stop ripgrep when we have enough, ran out of time, or failed to read.
+        let stopped_early = !matches!(outcome, Ok(Ok(false)));
+        if stopped_early {
+            let _ = child.kill().await;
+        }
+        let status = child.wait().await;
+        let stderr_bytes = tokio::time::timeout(Duration::from_secs(2), stderr_task)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default();
+        let stderr_text = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+
+        match outcome {
+            Err(_) => {
+                if matches.is_empty() {
+                    return Err(anyhow!(
+                        "The search took too long (over {} seconds). Use a narrower pattern or a file type.",
+                        SEARCH_TIMEOUT.as_secs()
+                    ));
+                }
+                truncated = true;
+            }
+            Ok(Err(e)) => return Err(anyhow!("Failed to read ripgrep output: {}", e)),
+            Ok(Ok(_)) => {}
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut matches = self.parse_ripgrep_json(&stdout);
-
-        let truncated = matches.len() > max_results;
-        if truncated {
-            matches.truncate(max_results);
+        // ripgrep exits with 0 (matches), 1 (no matches), or 2+ (error). It also
+        // exits with 2 when it found matches but could not read one file.
+        if !stopped_early
+            && let Ok(status) = status
+            && let Some(code) = status.code()
+            && code >= 2
+        {
+            if matches.is_empty() {
+                return Err(anyhow!("ripgrep error: {}", stderr_text));
+            }
+            warn!(code, stderr = %stderr_text, "ripgrep reported errors; returning the matches it found");
         }
 
         let count = matches.len();
@@ -185,77 +313,102 @@ impl CodeSearchService {
         })
     }
 
-    /// Parse the JSON output from `rg --json` into `SearchMatch` structs.
-    fn parse_ripgrep_json(&self, json_output: &str) -> Vec<SearchMatch> {
-        let mut matches = Vec::new();
-
-        for line in json_output.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-
-            let value: serde_json::Value = match serde_json::from_str(line) {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!(error = ?e, "Failed to parse ripgrep JSON line");
-                    continue;
-                }
-            };
-
-            // ripgrep --json emits multiple message types: begin, match, end, summary
-            // We only care about "match"
-            if value.get("type").and_then(|t| t.as_str()) != Some("match") {
-                continue;
-            }
-
-            let data = match value.get("data") {
-                Some(d) => d,
-                None => continue,
-            };
-
-            // Extract file path
-            let abs_path = data
-                .get("path")
-                .and_then(|p| p.get("text"))
-                .and_then(|t| t.as_str())
-                .map(PathBuf::from);
-
-            let rel_path = match abs_path {
-                Some(p) => {
-                    if let Ok(rel) = p.strip_prefix(&self.workspace_root) {
-                        rel.to_string_lossy().to_string()
-                    } else {
-                        p.to_string_lossy().to_string()
+    /// Read ripgrep's JSON lines from `reader` into `matches`.
+    ///
+    /// Stops as soon as `max_results + 1` matches are in (then returns `true`,
+    /// and the extra one is dropped with `truncated` set). A line over
+    /// [`MAX_JSON_LINE_BYTES`] is skipped without being kept and sets
+    /// `truncated`. Returns `false` when the stream ended.
+    async fn collect_matches<R: AsyncBufRead + Unpin>(
+        &self,
+        reader: &mut R,
+        max_results: usize,
+        matches: &mut Vec<SearchMatch>,
+        truncated: &mut bool,
+    ) -> std::io::Result<bool> {
+        let limit = max_results.saturating_add(1);
+        let mut buf = Vec::new();
+        loop {
+            match read_bounded_line(reader, &mut buf, MAX_JSON_LINE_BYTES).await? {
+                BoundedLine::Eof => return Ok(false),
+                BoundedLine::TooLong => *truncated = true,
+                BoundedLine::Line => {
+                    let line = String::from_utf8_lossy(&buf);
+                    if let Some(m) = self.parse_ripgrep_json(&line) {
+                        matches.push(m);
+                        if matches.len() >= limit {
+                            if matches.len() > max_results {
+                                matches.truncate(max_results);
+                                *truncated = true;
+                            }
+                            return Ok(true);
+                        }
                     }
                 }
-                None => continue,
-            };
+            }
+        }
+    }
 
-            // Extract line number
-            let line_number = data
-                .get("line_number")
-                .and_then(|n| n.as_u64())
-                .unwrap_or(0);
-
-            // Extract matching line text, strip trailing newline
-            let line_text = data
-                .get("lines")
-                .and_then(|l| l.get("text"))
-                .and_then(|t| t.as_str())
-                .unwrap_or("")
-                .trim_end_matches('\n')
-                .trim_end_matches('\r')
-                .to_string();
-
-            matches.push(SearchMatch {
-                path: rel_path,
-                line_number,
-                line: line_text,
-            });
+    /// Parse one line of `rg --json` output into a `SearchMatch`.
+    ///
+    /// Returns `None` for every message type but `match`, and for bad lines.
+    fn parse_ripgrep_json(&self, line: &str) -> Option<SearchMatch> {
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
         }
 
-        matches
+        let value: serde_json::Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(error = ?e, "Failed to parse ripgrep JSON line");
+                return None;
+            }
+        };
+
+        // ripgrep --json emits multiple message types: begin, match, end, summary
+        // We only care about "match"
+        if value.get("type").and_then(|t| t.as_str()) != Some("match") {
+            return None;
+        }
+        let data = value.get("data")?;
+
+        let abs_path = PathBuf::from(
+            data.get("path")
+                .and_then(|p| p.get("text"))
+                .and_then(|t| t.as_str())?,
+        );
+        let rel_path = match abs_path.strip_prefix(&self.workspace_root) {
+            Ok(rel) => rel.to_string_lossy().to_string(),
+            Err(_) => abs_path.to_string_lossy().to_string(),
+        };
+
+        let line_number = data
+            .get("line_number")
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0);
+
+        // Text, or base64 `bytes` when the line is not UTF-8.
+        let lines = data.get("lines");
+        let raw: String = match lines.and_then(|l| l.get("text")).and_then(|t| t.as_str()) {
+            Some(t) => t.to_string(),
+            None => lines
+                .and_then(|l| l.get("bytes"))
+                .and_then(|b| b.as_str())
+                .and_then(|b| {
+                    use base64::Engine;
+                    base64::engine::general_purpose::STANDARD.decode(b).ok()
+                })
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default(),
+        };
+        let line_text = cut_line(raw.trim_end_matches('\n').trim_end_matches('\r'));
+
+        Some(SearchMatch {
+            path: rel_path,
+            line_number,
+            line: line_text,
+        })
     }
 
     /// Find files matching a glob pattern within the workspace.
@@ -598,28 +751,121 @@ class MyClass:
         assert!(result.definitions.is_empty());
     }
 
+    fn match_line(root: &Path, name: &str, n: u64, text: &str) -> String {
+        format!(
+            "{{\"type\":\"match\",\"data\":{{\"path\":{{\"text\":\"{}/{}\"}},\"line_number\":{},\"lines\":{{\"text\":\"{}\\n\"}},\"submatches\":[]}}}}",
+            root.display(),
+            name,
+            n,
+            text
+        )
+    }
+
     #[tokio::test]
     async fn test_parse_ripgrep_json() {
         let tmp = tempfile::tempdir().unwrap();
         let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let root = service.workspace_root.clone();
 
-        // Simulate ripgrep JSON output
-        let json = format!(
-            r#"{{"type":"begin","data":{{"path":{{"text":"{}/src/main.rs"}}}}}}
-{{"type":"match","data":{{"path":{{"text":"{}/src/main.rs"}},"line_number":5,"lines":{{"text":"fn main() {{\n"}},"submatches":[]}}}}
-{{"type":"end","data":{{"path":{{"text":"{}/src/main.rs"}},"binary_offset":null,"stats":{{}}}}}}
-{{"type":"summary","data":{{"elapsed_total":{{"secs":0,"nanos":0,"human":"0s"}},"stats":{{}}}}}}
-"#,
-            tmp.path().display(),
-            tmp.path().display(),
-            tmp.path().display()
+        let begin = format!(
+            r#"{{"type":"begin","data":{{"path":{{"text":"{}/src/main.rs"}}}}}}"#,
+            root.display()
         );
+        assert!(service.parse_ripgrep_json(&begin).is_none());
+        assert!(service.parse_ripgrep_json("").is_none());
+        assert!(service.parse_ripgrep_json("not json").is_none());
 
-        let matches = service.parse_ripgrep_json(&json);
-        assert_eq!(matches.len(), 1);
-        assert!(matches[0].path.contains("main.rs"));
-        assert_eq!(matches[0].line_number, 5);
-        assert!(matches[0].line.contains("fn main"));
+        let m = service
+            .parse_ripgrep_json(&match_line(&root, "src/main.rs", 5, "fn main() {"))
+            .unwrap();
+        assert_eq!(m.path, "src/main.rs");
+        assert_eq!(m.line_number, 5);
+        assert_eq!(m.line, "fn main() {");
+    }
+
+    #[tokio::test]
+    async fn test_parse_ripgrep_json_bytes_is_lossy_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        // "ab\xFFc\n" in base64
+        let json = format!(
+            r#"{{"type":"match","data":{{"path":{{"text":"{}/x.bin"}},"line_number":2,"lines":{{"bytes":"YWL/Ywo="}},"submatches":[]}}}}"#,
+            service.workspace_root.display()
+        );
+        let m = service.parse_ripgrep_json(&json).unwrap();
+        assert_eq!(m.line, "ab\u{FFFD}c");
+    }
+
+    #[test]
+    fn test_cut_line_is_char_safe() {
+        let long = "x".repeat(100_000);
+        assert_eq!(cut_line(&long).chars().count(), MAX_LINE_CHARS + 1);
+        // A 4-byte emoji straddling the cut must not panic.
+        let emoji = format!("{}{}", "a".repeat(MAX_LINE_CHARS - 1), "😀".repeat(10));
+        let cut = cut_line(&emoji);
+        assert_eq!(cut.chars().count(), MAX_LINE_CHARS + 1);
+        assert!(cut.ends_with('…'));
+        assert_eq!(cut_line("short"), "short");
+        assert_eq!(
+            cut_line(&"b".repeat(MAX_LINE_CHARS)).chars().count(),
+            MAX_LINE_CHARS
+        );
+    }
+
+    /// Reading from a plain stream: a 2 MB line between two normal ones is
+    /// skipped, the normal ones arrive, and the result is marked cut.
+    #[tokio::test]
+    async fn test_collect_matches_skips_oversized_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let root = service.workspace_root.clone();
+
+        let mut data = String::new();
+        data.push_str(&match_line(&root, "a.txt", 1, "first"));
+        data.push('\n');
+        data.push_str(&match_line(
+            &root,
+            "big.js",
+            1,
+            &"y".repeat(2 * 1024 * 1024),
+        ));
+        data.push('\n');
+        data.push_str(&match_line(&root, "b.txt", 2, "last"));
+        data.push('\n');
+
+        let mut reader = tokio::io::BufReader::new(data.as_bytes());
+        let (mut matches, mut truncated) = (Vec::new(), false);
+        let more = service
+            .collect_matches(&mut reader, 10, &mut matches, &mut truncated)
+            .await
+            .unwrap();
+        assert!(!more);
+        assert!(truncated);
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].line, "first");
+        assert_eq!(matches[1].line, "last");
+    }
+
+    #[tokio::test]
+    async fn test_collect_matches_stops_at_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let root = service.workspace_root.clone();
+        let mut data = String::new();
+        for i in 1..=5u64 {
+            data.push_str(&match_line(&root, "file.rs", i, "fn foo() {"));
+            data.push('\n');
+        }
+        for max in [3usize, usize::MAX] {
+            let mut reader = tokio::io::BufReader::new(data.as_bytes());
+            let (mut matches, mut truncated) = (Vec::new(), false);
+            service
+                .collect_matches(&mut reader, max, &mut matches, &mut truncated)
+                .await
+                .unwrap();
+            assert_eq!(matches.len(), 3.max(if max == 3 { 0 } else { 5 }));
+            assert_eq!(truncated, max == 3);
+        }
     }
 
     #[tokio::test]
@@ -710,35 +956,6 @@ type UserId = string;
         assert_eq!(normalize_ripgrep_file_type(" Rust "), "rust");
     }
 
-    /// parse_ripgrep_json: verifies truncation flag and exact result count.
-    /// We test this at the parse layer since we can't guarantee rg is installed in CI.
-    #[tokio::test]
-    async fn test_parse_ripgrep_json_truncation() {
-        let tmp = tempfile::tempdir().unwrap();
-        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
-
-        // Build 5 synthetic match lines for a max_results of 3
-        let mut json = String::new();
-        for i in 1..=5u64 {
-            json.push_str(&format!(
-                r#"{{"type":"match","data":{{"path":{{"text":"{}/file.rs"}},"line_number":{},"lines":{{"text":"fn foo() {{\n"}},"submatches":[]}}}}
-"#,
-                tmp.path().display(),
-                i
-            ));
-        }
-
-        let max_results = 3;
-        let mut matches = service.parse_ripgrep_json(&json);
-        let truncated = matches.len() > max_results;
-        if truncated {
-            matches.truncate(max_results);
-        }
-
-        assert!(truncated, "expected truncated=true");
-        assert_eq!(matches.len(), max_results);
-    }
-
     #[tokio::test]
     async fn test_search_code_uses_supported_ripgrep_limit_flag() {
         if std::process::Command::new("rg")
@@ -799,5 +1016,88 @@ type UserId = string;
         // A file type that looks like an option is refused, not obeyed.
         let _ = service.search_code("x", false, Some("--pre=sh"), 10).await;
         assert!(!marker.exists(), "file_type was read as an option");
+    }
+
+    fn have_rg() -> bool {
+        std::process::Command::new("rg")
+            .arg("--version")
+            .output()
+            .is_ok()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_search_code_keeps_matches_when_a_file_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        if !have_rg() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), "needle here\n").unwrap();
+        let locked = tmp.path().join("locked.txt");
+        fs::write(&locked, "needle too\n").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&locked).is_ok() {
+            // Running as root: everything is readable.
+            return;
+        }
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let result = service
+            .search_code("needle", false, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(result.count, 1);
+        assert_eq!(result.matches[0].path, "a.txt");
+    }
+
+    #[tokio::test]
+    async fn test_search_code_refused_pattern_gives_ripgrep_error() {
+        if !have_rg() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), "x\n").unwrap();
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let err = service.search_code("(", false, None, 10).await.unwrap_err();
+        assert!(err.to_string().contains("ripgrep error"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn test_search_code_total_limit_across_files() {
+        if !have_rg() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        for f in 0..50 {
+            fs::write(tmp.path().join(format!("f{f}.txt")), "hit\n".repeat(50)).unwrap();
+        }
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let result = service.search_code("hit", false, None, 10).await.unwrap();
+        assert_eq!(result.count, 10);
+        assert!(result.truncated);
+        // A limit the model sets to the maximum does not panic.
+        let all = service
+            .search_code("hit", false, None, usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(all.count, 2500);
+        assert!(!all.truncated);
+    }
+
+    #[tokio::test]
+    async fn test_search_code_cuts_a_huge_line() {
+        if !have_rg() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("min.js"),
+            format!("{}hit\n", "😀".repeat(100_000)),
+        )
+        .unwrap();
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let result = service.search_code("hit", false, None, 10).await.unwrap();
+        assert_eq!(result.count, 1);
+        assert!(result.matches[0].line.chars().count() <= MAX_LINE_CHARS + 1);
     }
 }
