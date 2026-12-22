@@ -87,6 +87,8 @@ chatty-tui --openai-compat-url http://localhost:8000
 chatty-tui --openai-compat-url http://localhost:8000 --model my-model --api-key sk-...
 ```
 
+With `--openai-compat-url`, `chatty-tui` reads each model's context window from the server's model list (`max_model_len`, `context_length` or `context_window`). A model you already configured keeps your own window. When the window is not known, a `--headless`, `--pipe` or worker run prints a warning on stderr and assumes 32,768 tokens, which on a larger model makes it summarise its history every few calls; set `max_context_window` for the model in `models.json` to fix that.
+
 Add `--think true` / `--think false` to force a reasoning model's extended-thinking mode on or off for the session — useful here since a zero-config session has no saved model settings to toggle it in otherwise. Works with Ollama and OpenAI-compatible servers that support a reasoning parser (for example vLLM's `--reasoning-parser`).
 
 ## Welcome screen and status bar
