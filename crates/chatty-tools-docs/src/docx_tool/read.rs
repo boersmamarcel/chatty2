@@ -143,6 +143,12 @@ fn parse_docx_bytes(
                     paragraph_count += 1;
                 }
             }
+            docx_rs::DocumentChild::StructuredDataTag(tag) => {
+                let mut blocks = Vec::new();
+                render_tag_blocks(tag, include_tables, 0, &mut blocks);
+                paragraph_count += blocks.len();
+                output_parts.extend(blocks);
+            }
             _ => {}
         }
     }
@@ -159,9 +165,13 @@ fn render_paragraph(para: &docx_rs::Paragraph) -> String {
         .as_ref()
         .and_then(|s| heading_level_from_style(&s.val));
 
-    let text = collect_paragraph_text(para);
+    let mut text = collect_paragraph_text(para);
     if text.trim().is_empty() {
         return String::new();
+    }
+    if heading_level.is_some() {
+        // A heading stays on one line.
+        text = text.replace(['\r', '\n'], " ");
     }
 
     match heading_level {
@@ -192,32 +202,205 @@ fn heading_level_from_style(style: &str) -> Option<u8> {
     }
 }
 
-fn collect_paragraph_text(para: &docx_rs::Paragraph) -> String {
+/// Nesting bound for content controls and nested tables, so a made-up file
+/// cannot overflow the stack.
+const MAX_NESTING: usize = 32;
+
+/// The text of one run: text as it is, a tab as a tab, any break as a newline.
+/// Deleted text is left out.
+fn run_text(run: &docx_rs::Run) -> String {
     let mut text = String::new();
-    for child in &para.children {
+    for child in &run.children {
         match child {
-            docx_rs::ParagraphChild::Run(run) => {
-                for run_child in &run.children {
-                    if let docx_rs::RunChild::Text(t) = run_child {
-                        text.push_str(&t.text);
-                    }
-                }
-            }
-            docx_rs::ParagraphChild::Hyperlink(link) => {
-                for para_child in &link.children {
-                    if let docx_rs::ParagraphChild::Run(run) = para_child {
-                        for run_child in &run.children {
-                            if let docx_rs::RunChild::Text(t) = run_child {
-                                text.push_str(&t.text);
-                            }
-                        }
-                    }
-                }
-            }
+            docx_rs::RunChild::Text(t) => text.push_str(&t.text),
+            docx_rs::RunChild::Tab(_) | docx_rs::RunChild::PTab(_) => text.push('\t'),
+            docx_rs::RunChild::Break(_) => text.push('\n'),
             _ => {}
         }
     }
     text
+}
+
+fn push_paragraph_children(children: &[docx_rs::ParagraphChild], text: &mut String, depth: usize) {
+    if depth > MAX_NESTING {
+        return;
+    }
+    for child in children {
+        match child {
+            docx_rs::ParagraphChild::Run(run) => text.push_str(&run_text(run)),
+            docx_rs::ParagraphChild::Insert(ins) => {
+                for c in &ins.children {
+                    // Deletions, also inside an insertion, stay out.
+                    if let docx_rs::InsertChild::Run(run) = c {
+                        text.push_str(&run_text(run));
+                    }
+                }
+            }
+            docx_rs::ParagraphChild::Hyperlink(link) => {
+                push_paragraph_children(&link.children, text, depth + 1);
+            }
+            docx_rs::ParagraphChild::StructuredDataTag(tag) => {
+                push_tag_inline(tag, text, depth + 1);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The text of a content control that sits inside a paragraph.
+fn push_tag_inline(tag: &docx_rs::StructuredDataTag, text: &mut String, depth: usize) {
+    if depth > MAX_NESTING {
+        return;
+    }
+    for child in &tag.children {
+        match child {
+            docx_rs::StructuredDataTagChild::Run(run) => text.push_str(&run_text(run)),
+            docx_rs::StructuredDataTagChild::Paragraph(p) => {
+                push_paragraph_children(&p.children, text, depth + 1)
+            }
+            docx_rs::StructuredDataTagChild::StructuredDataTag(t) => {
+                push_tag_inline(t, text, depth + 1)
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_paragraph_text(para: &docx_rs::Paragraph) -> String {
+    let mut text = String::new();
+    push_paragraph_children(&para.children, &mut text, 0);
+    text
+}
+
+/// Render the blocks of a content control at the top of the document, in order.
+fn render_tag_blocks(
+    tag: &docx_rs::StructuredDataTag,
+    include_tables: bool,
+    depth: usize,
+    out: &mut Vec<String>,
+) {
+    if depth > MAX_NESTING {
+        return;
+    }
+    let mut runs = String::new();
+    let flush = |runs: &mut String, out: &mut Vec<String>| {
+        if !runs.trim().is_empty() {
+            out.push(runs.trim().to_string());
+        }
+        runs.clear();
+    };
+    for child in &tag.children {
+        match child {
+            docx_rs::StructuredDataTagChild::Run(run) => runs.push_str(&run_text(run)),
+            docx_rs::StructuredDataTagChild::Paragraph(p) => {
+                flush(&mut runs, out);
+                let r = render_paragraph(p);
+                if !r.is_empty() {
+                    out.push(r);
+                }
+            }
+            docx_rs::StructuredDataTagChild::Table(t) => {
+                flush(&mut runs, out);
+                if include_tables {
+                    let r = render_table(t);
+                    if !r.is_empty() {
+                        out.push(r);
+                    }
+                }
+            }
+            docx_rs::StructuredDataTagChild::StructuredDataTag(t) => {
+                flush(&mut runs, out);
+                render_tag_blocks(t, include_tables, depth + 1, out);
+            }
+            _ => {}
+        }
+    }
+    flush(&mut runs, out);
+}
+
+/// Texts of a content control inside a table cell, in order.
+fn tag_cell_texts(tag: &docx_rs::StructuredDataTag, depth: usize, out: &mut Vec<String>) {
+    if depth > MAX_NESTING {
+        return;
+    }
+    let mut runs = String::new();
+    let flush = |runs: &mut String, out: &mut Vec<String>| {
+        if !runs.trim().is_empty() {
+            out.push(runs.trim().to_string());
+        }
+        runs.clear();
+    };
+    for child in &tag.children {
+        match child {
+            docx_rs::StructuredDataTagChild::Run(run) => runs.push_str(&run_text(run)),
+            docx_rs::StructuredDataTagChild::Paragraph(p) => {
+                flush(&mut runs, out);
+                push_nonempty(collect_paragraph_text(p), out);
+            }
+            docx_rs::StructuredDataTagChild::Table(t) => {
+                flush(&mut runs, out);
+                push_nonempty(flat_table_text(t, depth + 1), out);
+            }
+            docx_rs::StructuredDataTagChild::StructuredDataTag(t) => {
+                flush(&mut runs, out);
+                tag_cell_texts(t, depth + 1, out);
+            }
+            _ => {}
+        }
+    }
+    flush(&mut runs, out);
+}
+
+fn push_nonempty(text: String, out: &mut Vec<String>) {
+    let t = text.trim();
+    if !t.is_empty() {
+        out.push(t.to_string());
+    }
+}
+
+/// The texts of a table's cells, joined with spaces (used for a table nested in a cell).
+fn flat_table_text(table: &docx_rs::Table, depth: usize) -> String {
+    if depth > MAX_NESTING {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    for row_child in &table.rows {
+        let docx_rs::TableChild::TableRow(row) = row_child;
+        for cell_child in &row.cells {
+            let docx_rs::TableRowChild::TableCell(cell) = cell_child;
+            push_nonempty(cell_text(cell, depth), &mut parts);
+        }
+    }
+    parts.join(" ")
+}
+
+/// The text of one cell, safe inside a markdown table row.
+fn cell_text(cell: &docx_rs::TableCell, depth: usize) -> String {
+    let mut parts = Vec::new();
+    for c in &cell.children {
+        match c {
+            docx_rs::TableCellContent::Paragraph(p) => {
+                push_nonempty(collect_paragraph_text(p), &mut parts)
+            }
+            docx_rs::TableCellContent::Table(t) => {
+                push_nonempty(flat_table_text(t, depth + 1), &mut parts)
+            }
+            docx_rs::TableCellContent::StructuredDataTag(tag) => {
+                tag_cell_texts(tag, depth + 1, &mut parts)
+            }
+            _ => {}
+        }
+    }
+    let joined = parts.join(" ");
+    let mut out = String::with_capacity(joined.len());
+    for ch in joined.chars() {
+        match ch {
+            '\n' | '\r' | '\t' => out.push(' '),
+            '|' => out.push_str("\\|"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Render a DOCX table as a markdown table string.
@@ -229,23 +412,7 @@ fn render_table(table: &docx_rs::Table) -> String {
         let mut cells: Vec<String> = Vec::new();
         for cell_child in &row.cells {
             let docx_rs::TableRowChild::TableCell(cell) = cell_child;
-            let cell_text = cell
-                .children
-                .iter()
-                .filter_map(|c| {
-                    if let docx_rs::TableCellContent::Paragraph(p) = c {
-                        let t = collect_paragraph_text(p);
-                        if t.trim().is_empty() {
-                            None
-                        } else {
-                            Some(t.trim().to_string())
-                        }
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
+            let cell_text = cell_text(cell, 0);
             cells.push(cell_text);
         }
         if !cells.is_empty() {
@@ -277,4 +444,138 @@ fn render_table(table: &docx_rs::Table) -> String {
     }
 
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use docx_rs::{
+        Delete, Docx, Insert, Paragraph, Run, StructuredDataTag, Table, TableCell, TableRow,
+    };
+
+    use super::parse_docx_bytes;
+
+    fn bytes(docx: Docx) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        docx.build().pack(&mut buf).unwrap();
+        buf.into_inner()
+    }
+
+    fn read(docx: Docx, include_tables: bool) -> (String, usize) {
+        parse_docx_bytes(bytes(docx), include_tables, "t.docx").unwrap()
+    }
+
+    fn para(text: &str) -> Paragraph {
+        Paragraph::new().add_run(Run::new().add_text(text))
+    }
+
+    fn table(cells: Vec<TableCell>) -> Table {
+        Table::new(vec![TableRow::new(cells)])
+    }
+
+    #[test]
+    fn insertion_is_read_and_deletion_is_not() {
+        let p = Paragraph::new()
+            .add_run(Run::new().add_text("plain "))
+            .add_insert(Insert::new(Run::new().add_text("added ")))
+            .add_delete(Delete::new().add_run(Run::new().add_delete_text("removed ")))
+            .add_run(Run::new().add_text("end"));
+        let (text, _) = read(Docx::new().add_paragraph(p), true);
+        assert_eq!(text, "plain added end");
+    }
+
+    #[test]
+    fn content_control_gives_paragraph_and_table_in_place() {
+        let tag = StructuredDataTag::new()
+            .add_paragraph(para("inside"))
+            .add_table(table(vec![TableCell::new().add_paragraph(para("cell"))]));
+        let docx = Docx::new()
+            .add_paragraph(para("before"))
+            .add_structured_data_tag(tag)
+            .add_paragraph(para("after"));
+        let (text, count) = read(docx.clone(), true);
+        assert_eq!(text, "before\n\ninside\n\n| cell |\n| --- |\n\nafter");
+        assert_eq!(count, 4);
+        let (text, count) = read(docx, false);
+        assert_eq!(text, "before\n\ninside\n\nafter");
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn nested_content_controls_and_cell_content_controls() {
+        let inner = StructuredDataTag::new().add_paragraph(para("deep"));
+        let outer = StructuredDataTag::new().add_paragraph(para("top"));
+        let docx = Docx::new()
+            .add_structured_data_tag(outer)
+            .add_table(table(vec![TableCell::new().add_structured_data_tag(inner)]));
+        let (text, _) = read(docx, true);
+        assert!(text.contains("top"));
+        assert!(text.contains("| deep |"));
+    }
+
+    #[test]
+    fn tab_and_break_are_kept() {
+        let p = Paragraph::new().add_run(Run::new().add_text("Total").add_tab().add_text("1,250"));
+        let (text, _) = read(Docx::new().add_paragraph(p), true);
+        assert_eq!(text, "Total\t1,250");
+        let p = Paragraph::new().add_run(
+            Run::new()
+                .add_text("line one")
+                .add_break(docx_rs::BreakType::TextWrapping)
+                .add_text("line two"),
+        );
+        let (text, _) = read(Docx::new().add_paragraph(p), true);
+        assert_eq!(text, "line one\nline two");
+    }
+
+    #[test]
+    fn heading_break_becomes_space() {
+        let p = Paragraph::new().style("Heading1").add_run(
+            Run::new()
+                .add_text("One")
+                .add_break(docx_rs::BreakType::TextWrapping)
+                .add_text("Title"),
+        );
+        let (text, _) = read(Docx::new().add_paragraph(p), true);
+        assert_eq!(text, "# One Title");
+    }
+
+    #[test]
+    fn pipe_tab_and_newline_in_cell_keep_the_table_valid() {
+        let cell_a = TableCell::new().add_paragraph(para("a|b"));
+        let cell_b = TableCell::new().add_paragraph(
+            Paragraph::new().add_run(
+                Run::new()
+                    .add_text("x")
+                    .add_tab()
+                    .add_text("y")
+                    .add_break(docx_rs::BreakType::TextWrapping)
+                    .add_text("z"),
+            ),
+        );
+        let t = Table::new(vec![
+            TableRow::new(vec![
+                TableCell::new().add_paragraph(para("h1")),
+                TableCell::new().add_paragraph(para("h2")),
+            ]),
+            TableRow::new(vec![cell_a, cell_b]),
+        ]);
+        let (text, _) = read(Docx::new().add_table(t), true);
+        assert_eq!(text, "| h1 | h2 |\n| --- | --- |\n| a\\|b | x y z |");
+    }
+
+    #[test]
+    fn nested_table_text_is_in_its_cell() {
+        let nested = table(vec![
+            TableCell::new().add_paragraph(para("n1")),
+            TableCell::new().add_paragraph(para("n2")),
+        ]);
+        let outer = table(vec![
+            TableCell::new()
+                .add_paragraph(para("outer"))
+                .add_table(nested),
+            TableCell::new().add_paragraph(para("next")),
+        ]);
+        let (text, _) = read(Docx::new().add_table(outer), true);
+        assert_eq!(text, "| outer n1 n2 | next |\n| --- | --- |");
+    }
 }
