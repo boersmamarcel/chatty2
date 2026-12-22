@@ -761,12 +761,6 @@ async fn add_stages_a_deleted_file_in_a_deleted_folder() {
 #[tokio::test]
 async fn add_still_rejects_unknown_and_outside_paths() {
     let (tmp, git) = create_test_repo().await;
-    let outer = tempfile::tempdir().unwrap();
-    let work = outer.path().join("work");
-    fs::create_dir(&work).unwrap();
-    let inner = GitService::new(work.to_str().unwrap()).await;
-    drop(inner);
-
     assert!(git.add(&["never.txt".to_string()]).await.is_err());
     assert!(git.add(&["../outside.txt".to_string()]).await.is_err());
 
@@ -775,6 +769,21 @@ async fn add_still_rejects_unknown_and_outside_paths() {
     fs::remove_file(tmp.path().join("sub/f.txt")).unwrap();
     assert!(git.add(&["sub/../sub/f.txt".to_string()]).await.is_err());
     assert!(git.add(&["../outside.txt".to_string()]).await.is_err());
+}
+
+#[tokio::test]
+async fn add_stages_a_deleted_file_by_absolute_path() {
+    let (tmp, git) = create_test_repo().await;
+    commit_file(&tmp, &git, "gone.txt").await;
+    commit_file(&tmp, &git, "keep.txt").await;
+    fs::remove_file(tmp.path().join("gone.txt")).unwrap();
+    let abs = git.workspace_root.join("gone.txt");
+    git.add(&[abs.to_string_lossy().into_owned()])
+        .await
+        .unwrap();
+    git.commit("remove gone").await.unwrap();
+    let files = git.run_git(&["ls-files"]).await.unwrap();
+    assert_eq!(files.trim(), "keep.txt");
 }
 
 #[tokio::test]
