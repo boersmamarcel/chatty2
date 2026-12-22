@@ -6,7 +6,9 @@
 //!
 //! The sandbox does: the code sees the workspace (writable) and the system's
 //! read-only binaries and libraries, not the user's files, and no network
-//! unless [`SandboxConfig::network`] is on. Where the sandbox cannot run,
+//! unless [`SandboxConfig::network`] is on. In a hosted guest VM, which is
+//! itself the sandbox, [`SandboxConfig::machine_is_sandbox`] runs Python
+//! directly. Anywhere else where the sandbox cannot run,
 //! [`MontySandbox::execute`] returns an error naming why and Python does not
 //! run at all; [`super::SandboxManager`] then uses Docker when allowed.
 //! The import list and blocked words in [`MontySandbox::can_handle`] are no
@@ -258,19 +260,24 @@ impl SandboxBackend for MontySandbox {
             "MontySandbox: executing Python snippet"
         );
 
-        // `python3 -c <code>` inside the shell's sandbox, never without it:
-        // when the sandbox cannot run this is an error with the reason. The
-        // bubblewrap probe can block for a moment, so off the async thread.
+        // `python3 -c <code>` inside the shell's sandbox, never without it
+        // unless the machine is itself the sandbox: when the sandbox cannot
+        // run this is an error with the reason. The bubblewrap probe can
+        // block for a moment, so off the async thread.
         let workspace = self.config.workspace_path.clone();
         let network_isolation = !self.config.network;
         let bwrap = self.bwrap.clone();
         let python = vec!["python3".to_string(), "-c".to_string(), wrapped];
-        let (program, args) = tokio::task::spawn_blocking(move || {
-            ShellSession::sandboxed_command(&workspace, network_isolation, &bwrap, &python)
-        })
-        .await
-        .context("MontySandbox: the sandbox check did not finish")?
-        .map_err(|e| anyhow::anyhow!("MontySandbox: Python not run: {e}"))?;
+        let (program, args) = if self.config.machine_is_sandbox {
+            ("python3".to_string(), python[1..].to_vec())
+        } else {
+            tokio::task::spawn_blocking(move || {
+                ShellSession::sandboxed_command(&workspace, network_isolation, &bwrap, &python)
+            })
+            .await
+            .context("MontySandbox: the sandbox check did not finish")?
+            .map_err(|e| anyhow::anyhow!("MontySandbox: Python not run: {e}"))?
+        };
 
         let mut command = chatty_guard::process::async_command(&program);
         command
@@ -604,6 +611,24 @@ print(",".join(sorted(n for n in names if n)))
         // Give a stray process a moment, then check nothing ran.
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!made.exists(), "the code ran without the sandbox");
+    }
+
+    /// AGE-524: in a hosted guest the VM is the sandbox, so Python runs there
+    /// without bubblewrap; it is off by default.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn execute_runs_directly_when_the_machine_is_the_sandbox() {
+        assert!(!SandboxConfig::default().machine_is_sandbox);
+        let config = SandboxConfig {
+            machine_is_sandbox: true,
+            ..SandboxConfig::default()
+        };
+        let r = MontySandbox::new(config)
+            .with_bwrap("/nonexistent/age-524-bwrap")
+            .execute("print(6 * 7)", &Language::Python)
+            .await
+            .unwrap();
+        assert_eq!(r.stdout.trim(), "42", "{r:?}");
     }
 
     #[tokio::test]

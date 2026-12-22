@@ -1109,6 +1109,7 @@ impl AgentClient {
                     .as_ref()
                     .map(|s| s.docker_code_execution_enabled)
                     .unwrap_or(false),
+                machine_is_sandbox: exec_settings.as_ref().is_some_and(|s| s.code_no_sandbox),
                 max_output_bytes: exec_settings
                     .as_ref()
                     .map(|s| s.max_output_bytes.min(4096))
