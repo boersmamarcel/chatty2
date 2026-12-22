@@ -141,7 +141,19 @@ fn text_is_value(prev: &str, prev2: &str, top: &Frame) -> bool {
         return true;
     }
     let after_to = prev == "TO" && prev2 != "SIMILAR";
-    if matches!(prev, "FROM" | "JOIN" | "ATTACH" | "COPY") || after_to {
+    if matches!(
+        prev,
+        "FROM"
+            | "JOIN"
+            | "ATTACH"
+            | "COPY"
+            | "PIVOT"
+            | "UNPIVOT"
+            | "DESCRIBE"
+            | "SUMMARIZE"
+            | "TABLE"
+    ) || after_to
+    {
         return false;
     }
     if prev == "," && top.in_from {
@@ -156,7 +168,7 @@ fn text_is_value(prev: &str, prev2: &str, top: &Frame) -> bool {
     {
         return true;
     }
-    top.kind == FrameKind::InList || top.func.is_some()
+    true
 }
 
 pub(super) fn rewrite_query_file_literals(
@@ -513,6 +525,14 @@ mod tests {
             "SELECT * FROM t WHERE a SIMILAR TO 'a/.*'",
             "SELECT CASE WHEN a THEN 'N/A' ELSE 'x/y' END FROM t",
             "SELECT 'N/A' FROM t",
+            "SELECT title, 'N/A' AS s FROM t",
+            "SELECT a, '?' FROM t",
+            "SELECT a, 'x.csv' AS src FROM t",
+            "SELECT j->'$.items[*].p' FROM t",
+            "SELECT * FROM (VALUES ('a/b'))",
+            "SELECT * FROM t WHERE 'N/A' <> s",
+            "SELECT * FROM t WHERE s IS DISTINCT FROM 'N/A'",
+            "SELECT * FROM t WHERE s = ('N/A')",
         ] {
             assert_eq!(rewrite(sql, &root), sql);
         }
