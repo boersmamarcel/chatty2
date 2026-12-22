@@ -2201,6 +2201,129 @@ fn a_worktree_sandbox_binds_its_git_after_the_workspace() {
     assert!(git_dir < commondir && ws < dot_git);
 }
 
+/// A plain repository with one commit and a local identity, so `git
+/// commit` works in a sandbox that sees neither `HOME` nor `/etc`.
+fn plain_repo() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+    (dir, repo)
+}
+
+/// AGE-3585: a plain repository's `.git` is bound onto itself right after
+/// the workspace, before the read-only config binds; a `.git` file is not.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_repository_sandbox_makes_dot_git_a_mount_point() {
+    let (_dir, repo) = plain_repo();
+    let args = ShellSession::bwrap_args(
+        &Some(repo.to_string_lossy().into_owned()),
+        false,
+        std::path::Path::new("/tmp/session"),
+    );
+    let pos = |flag: &str, path: &std::path::Path| {
+        let path = path.to_string_lossy();
+        args.windows(3)
+            .position(|w| w[0] == flag && w[1] == path && w[2] == path)
+    };
+    let ws = pos("--bind", &repo).unwrap();
+    let dot_git = pos("--bind", &repo.join(".git")).expect(".git is bound");
+    let config = pos("--ro-bind", &repo.join(".git/config")).unwrap();
+    assert!(ws < dot_git && dot_git < config, "{args:?}");
+
+    let (_repo, tree) = worktree_git::tests::repo_with_worktree();
+    let args = ShellSession::bwrap_args(
+        &Some(tree.to_string_lossy().into_owned()),
+        false,
+        std::path::Path::new("/tmp/session"),
+    );
+    let dot_git = tree.join(".git").to_string_lossy().into_owned();
+    assert!(
+        !args.windows(2).any(|w| w[0] == "--bind" && w[1] == dot_git),
+        "a worktree's .git file stays pinned read-only: {args:?}"
+    );
+}
+
+/// AGE-3585 acceptance: in a real bubblewrap sandbox `.git` cannot be
+/// renamed away (it is a mount point), and git still works.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_sandboxed_command_cannot_rename_dot_git() {
+    if !ShellSession::can_sandbox() {
+        eprintln!("skipped: no working sandbox here (ShellSession::can_sandbox() is false)");
+        return;
+    }
+    let (_dir, repo) = plain_repo();
+    let session = ShellSession::with_secrets(
+        Some(repo.to_string_lossy().into_owned()),
+        30,
+        51200,
+        false,
+        vec![],
+    );
+    let out = session
+        .execute("mv .git .git2 && echo moved")
+        .await
+        .unwrap();
+    assert!(session.is_sandboxed().await);
+    assert!(!out.stdout.contains("moved"), "{out:?}");
+    assert!(
+        std::fs::symlink_metadata(repo.join(".git"))
+            .unwrap()
+            .is_dir()
+    );
+    assert!(std::fs::symlink_metadata(repo.join(".git2")).is_err());
+
+    let out = session.execute("git status").await.unwrap();
+    assert_eq!(out.exit_code, 0, "{out:?}");
+    let out = session
+        .execute("git commit -q --allow-empty -m x && echo committed")
+        .await
+        .unwrap();
+    assert!(out.stdout.contains("committed"), "{out:?}");
+    session.shutdown().await;
+}
+
+/// AGE-3585 acceptance: a `commondir` planted in a plain repository's
+/// `.git` is gone once `execute` returns.
+#[tokio::test]
+async fn a_planted_commondir_is_removed_after_the_command() {
+    let (_dir, repo) = plain_repo();
+    let mut session = ShellSession::with_secrets(
+        Some(repo.to_string_lossy().into_owned()),
+        30,
+        51200,
+        false,
+        vec![],
+    );
+    let cwd = repo.clone();
+    session.test_shell = Some(Box::new(move |_| TerminalConfig {
+        shell: Some("/bin/bash".into()),
+        args: bash_args(),
+        cwd: Some(cwd.clone()),
+        ..TerminalConfig::default()
+    }));
+    let command = format!(
+        "echo /tmp/x > {}/.git/commondir && echo planted",
+        shell_escape(&repo.to_string_lossy())
+    );
+    let out = session.execute(&command).await.unwrap();
+    assert!(out.stdout.contains("planted"), "{out:?}");
+    assert!(std::fs::symlink_metadata(repo.join(".git/commondir")).is_err());
+    session.shutdown().await;
+}
+
 // ── Background tasks (AGE-2363) ─────────────────────────────────────────────
 
 /// A session whose shells are plain bash on the host, so a test can see
