@@ -19,6 +19,7 @@ use super::formula_eval::{
 use super::parsing::{
     build_format, calamine_to_json, parse_cell_ref, parse_range, write_cell_value,
 };
+use super::row_refs::shift_formula_rows;
 use super::write::{CellFormatSpec, formula_warning};
 
 // Re-use the write approval helper from filesystem_write_tool
@@ -356,6 +357,81 @@ fn refresh_cached_results(workbook: &mut umya_spreadsheet::Workbook) -> Evaluati
     evaluation
 }
 
+/// The most rows a sheet has.
+const MAX_SHEET_ROWS: usize = 1_048_576;
+
+/// The rows `delete_rows` removes, as (first row, count), both clamped to the
+/// sheet: `None` when there is nothing to remove. Rows count from 1.
+fn delete_span(start_row: usize, count: usize) -> Result<Option<(u32, u32)>, ExcelToolError> {
+    if start_row == 0 {
+        return Err(ExcelToolError::OperationError(anyhow::anyhow!(
+            "delete_rows: start_row must be 1 or more, rows count from 1"
+        )));
+    }
+    if count == 0 || start_row > MAX_SHEET_ROWS {
+        return Ok(None);
+    }
+    let count = count.min(MAX_SHEET_ROWS - start_row + 1);
+    // Both are at most 1_048_576, so the casts do not cut anything.
+    Ok(Some((start_row as u32, count as u32)))
+}
+
+/// Delete rows of one sheet of an .xlsx workbook, and adjust the formulas of
+/// every sheet that point at it (AGE-3515). umya's workbook-level `remove_row`
+/// deletes the rows of every sheet, and its formula code panics on `A:A`, so:
+/// new formulas are worked out here, the sheet's formulas are taken out while
+/// its own `remove_row` runs, and put back on the cells' new rows. The cached
+/// results stay with the cells.
+fn delete_rows_xlsx(
+    workbook: &mut umya_spreadsheet::Workbook,
+    sheet: &str,
+    first: u32,
+    count: u32,
+) {
+    let end = first + count;
+    let sheets = workbook.sheet_collection_mut();
+    let Some(edited) = sheets.iter().position(|ws| ws.name() == sheet) else {
+        return;
+    };
+    let edited_name = sheets[edited].name().to_string();
+
+    for (si, ws) in sheets.iter_mut().enumerate() {
+        let own = ws.name().to_string();
+        let mut saved = Vec::new();
+        for cell in ws.collection_to_hashmap_mut().values_mut() {
+            if !cell.is_formula() {
+                continue;
+            }
+            let (col, row) = (cell.coordinate().col_num(), cell.coordinate().row_num());
+            let Some(mut obj) = cell.formula_obj().cloned() else {
+                continue;
+            };
+            let new = shift_formula_rows(obj.text(), &own, &edited_name, first, count);
+            if let Some(text) = &new {
+                obj.set_text(text.as_str());
+            }
+            if si == edited {
+                // Taken out, so umya's own code cannot rewrite or panic on it.
+                cell.cell_value_mut().remove_formula();
+                if row < first || row >= end {
+                    saved.push((col, row, obj));
+                }
+            } else if new.is_some() {
+                cell.cell_value_mut().set_formula_obj(obj);
+            }
+        }
+        if si == edited {
+            ws.remove_row(first, count);
+            for (col, row, obj) in saved {
+                let row = if row >= end { row - count } else { row };
+                ws.cell_mut((col, row))
+                    .cell_value_mut()
+                    .set_formula_obj(obj);
+            }
+        }
+    }
+}
+
 /// Returns the final sheet names and the formula evaluation.
 fn apply_preserving_template_edits(
     canonical: &Path,
@@ -376,7 +452,8 @@ fn apply_preserving_template_edits(
                 let ws = workbook.sheet_by_name_mut(sheet).map_err(|_| {
                     ExcelToolError::OperationError(anyhow::anyhow!("Sheet '{}' not found", sheet))
                 })?;
-                write_umya_cell_value(ws.cell_mut(cell.as_str()), value);
+                let (r, c) = parse_cell_ref(cell)?;
+                write_umya_cell_value(ws.cell_mut((u32::from(c) + 1, r + 1)), value);
             }
             EditOperation::SetRange {
                 sheet,
@@ -430,7 +507,10 @@ fn apply_preserving_template_edits(
                         sheet
                     )));
                 }
-                workbook.remove_row(sheet, *start_row as u32, *count as u32);
+                let Some((first, n)) = delete_span(*start_row, *count)? else {
+                    continue;
+                };
+                delete_rows_xlsx(&mut workbook, sheet, first, n);
             }
             EditOperation::SetFormula {
                 sheet,
@@ -442,7 +522,8 @@ fn apply_preserving_template_edits(
                 })?;
                 // A new formula starts at 0, not at the cell's old value;
                 // `refresh_cached_results` replaces it when it can (AGE-1790).
-                ws.cell_mut(cell.as_str())
+                let (r, c) = parse_cell_ref(cell)?;
+                ws.cell_mut((u32::from(c) + 1, r + 1))
                     .set_formula(formula.strip_prefix('=').unwrap_or(formula))
                     .set_formula_result_number(0);
             }
@@ -748,16 +829,19 @@ impl Tool for EditExcelTool {
                             ))
                         })?;
                     // start_row is 1-based
-                    let idx = start_row.saturating_sub(1);
-                    let end = (idx + count).min(sd.rows.len());
+                    let Some((first, n)) = delete_span(*start_row, *count)? else {
+                        continue;
+                    };
+                    let (idx, n) = (first as usize - 1, n as usize);
+                    let end = (idx + n).min(sd.rows.len());
                     if idx < sd.rows.len() {
                         sd.rows.drain(idx..end);
                     }
                     // Formulas and formats below move up with their rows;
                     // those inside the deleted rows go. Formula text is not
                     // rewritten (Excel would adjust references; we do not).
-                    let (d0, d1) = (idx as i64, (idx + count) as i64);
-                    let shift = |r: i64| if r >= d1 { r - *count as i64 } else { r };
+                    let (d0, d1) = (idx as i64, (idx + n) as i64);
+                    let shift = |r: i64| if r >= d1 { r - n as i64 } else { r };
                     sd.formulas.retain_mut(|(fr, _, _)| {
                         let r = i64::from(*fr);
                         if r >= d0 && r < d1 {
@@ -1087,5 +1171,140 @@ mod tests {
             approval_preview(&"a".repeat(151)),
             format!("{}...", "a".repeat(150))
         );
+    }
+
+    // --- AGE-3515: delete_rows, bad cell names ---
+
+    use super::{EditOperation, apply_preserving_template_edits};
+    use umya_spreadsheet::{reader, writer};
+
+    /// Sales and Other, ten rows each: column A holds the row number (Other:
+    /// 100 + row), with formulas in column B and C.
+    fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+        let mut book = umya_spreadsheet::new_file();
+        book.sheet_mut(0).unwrap().set_name("Sales");
+        book.new_sheet("Other").unwrap();
+        for (name, base) in [("Sales", 0u32), ("Other", 100)] {
+            let ws = book.sheet_by_name_mut(name).unwrap();
+            for r in 1..=10u32 {
+                ws.cell_mut((1, r)).set_value_number(f64::from(base + r));
+            }
+        }
+        let ws = book.sheet_by_name_mut("Sales").unwrap();
+        ws.cell_mut((2, 1)).set_formula("SUM(A:A)");
+        ws.cell_mut((2, 2))
+            .set_formula("A9")
+            .set_formula_result_number(9);
+        ws.cell_mut((3, 1))
+            .set_formula("FOOBAR(A9)")
+            .set_formula_result_number(42);
+        let ws = book.sheet_by_name_mut("Other").unwrap();
+        ws.cell_mut((2, 1)).set_formula("Sales!A9");
+        ws.cell_mut((2, 2)).set_formula("A9");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        writer::xlsx::write(&book, &path).unwrap();
+        (dir, path)
+    }
+
+    fn delete(sheet: &str, start_row: usize, count: usize) -> EditOperation {
+        EditOperation::DeleteRows {
+            sheet: sheet.into(),
+            start_row,
+            count,
+        }
+    }
+
+    fn run(path: &std::path::Path, ops: &[EditOperation]) -> Result<(), super::ExcelToolError> {
+        apply_preserving_template_edits(path, path, ops).map(|_| ())
+    }
+
+    fn column_a(book: &umya_spreadsheet::Workbook, sheet: &str) -> Vec<String> {
+        let ws = book.sheet_by_name(sheet).unwrap();
+        (1..=ws.highest_row()).map(|r| ws.value((1, r))).collect()
+    }
+
+    #[test]
+    fn delete_rows_touches_only_the_named_sheet() {
+        let (_dir, path) = fixture();
+        run(&path, &[delete("Sales", 3, 2)]).unwrap();
+        let book = reader::xlsx::read(&path).unwrap();
+        assert_eq!(
+            column_a(&book, "Sales"),
+            ["1", "2", "5", "6", "7", "8", "9", "10"]
+        );
+        assert_eq!(column_a(&book, "Other").len(), 10);
+        assert_eq!(column_a(&book, "Other")[2], "103");
+    }
+
+    #[test]
+    fn delete_rows_adjusts_formulas_on_other_sheets_only_for_their_target() {
+        let (_dir, path) = fixture();
+        run(&path, &[delete("Sales", 3, 2)]).unwrap();
+        let book = reader::xlsx::read(&path).unwrap();
+        let other = book.sheet_by_name("Other").unwrap();
+        assert_eq!(other.cell((2, 1)).unwrap().formula(), "Sales!A7");
+        assert_eq!(other.cell((2, 2)).unwrap().formula(), "A9");
+    }
+
+    #[test]
+    fn delete_rows_keeps_whole_column_formulas_and_cached_results() {
+        let (_dir, path) = fixture();
+        run(&path, &[delete("Sales", 3, 2)]).unwrap();
+        let book = reader::xlsx::read(&path).unwrap();
+        let sales = book.sheet_by_name("Sales").unwrap();
+        assert_eq!(sales.cell((2, 1)).unwrap().formula(), "SUM(A:A)");
+        assert_eq!(sales.cell((2, 2)).unwrap().formula(), "A7");
+        let c1 = sales.cell((3, 1)).unwrap();
+        assert_eq!(c1.formula(), "FOOBAR(A7)");
+        assert_eq!(c1.value(), "42");
+    }
+
+    #[test]
+    fn delete_rows_start_zero_is_an_error_and_leaves_the_file_alone() {
+        let (_dir, path) = fixture();
+        let before = std::fs::read(&path).unwrap();
+        let err = run(&path, &[delete("Sales", 0, 2)]).unwrap_err();
+        assert!(err.to_string().contains("count from 1"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn delete_rows_count_zero_changes_nothing_and_a_huge_count_deletes_to_the_end() {
+        let (_dir, path) = fixture();
+        run(&path, &[delete("Sales", 3, 0)]).unwrap();
+        let book = reader::xlsx::read(&path).unwrap();
+        assert_eq!(column_a(&book, "Sales").len(), 10);
+        run(&path, &[delete("Sales", 4, 5_000_000_000)]).unwrap();
+        let book = reader::xlsx::read(&path).unwrap();
+        assert_eq!(column_a(&book, "Sales"), ["1", "2", "3"]);
+        assert_eq!(column_a(&book, "Other").len(), 10);
+    }
+
+    #[test]
+    fn bad_cell_names_are_errors_and_leave_the_file_alone() {
+        let (_dir, path) = fixture();
+        let before = std::fs::read(&path).unwrap();
+        let set_cell = EditOperation::SetCell {
+            sheet: "Sales".into(),
+            cell: "B".into(),
+            value: serde_json::json!(1),
+        };
+        let err = run(&path, &[set_cell]).unwrap_err();
+        assert!(
+            matches!(err, super::ExcelToolError::InvalidCellRef(_)),
+            "{err}"
+        );
+        let set_formula = EditOperation::SetFormula {
+            sheet: "Sales".into(),
+            cell: "Total".into(),
+            formula: "=1+1".into(),
+        };
+        let err = run(&path, &[set_formula]).unwrap_err();
+        assert!(
+            matches!(err, super::ExcelToolError::InvalidCellRef(_)),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }
