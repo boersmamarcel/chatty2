@@ -18,12 +18,25 @@ pub struct AgentSpec {
     pub budget: BudgetSection,
 }
 
+/// What an agent spec says it is: a team (a lead that delegates) or a single
+/// agent. Written `"team"` or `"agent"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    Team,
+    Agent,
+}
+
 /// `[agent]`: who it is and what it runs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSection {
     /// The A2A address, unique within a roster: `/a2a/{name}`.
     pub name: String,
+    /// Whether this spec is a team or a single agent. Absent means the
+    /// reader decides, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AgentKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Resolved like `--model` (id, name, or a substring of the model

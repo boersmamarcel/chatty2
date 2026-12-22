@@ -1826,3 +1826,31 @@ fn max_spawns_loads_round_trips_and_zero_is_refused() {
         .to_string();
     assert!(err.contains("max_spawn"), "{err}");
 }
+
+/// AGE-2018: `agent.kind` reads `team` and `agent`, survives TOML -> JSON, is
+/// absent from the text of a spec without it, and refuses other words.
+#[test]
+fn agent_kind_reads_round_trips_and_stays_out_of_old_specs() {
+    for (word, kind) in [("team", AgentKind::Team), ("agent", AgentKind::Agent)] {
+        let spec: AgentSpec =
+            toml::from_str(&format!("[agent]\nname = \"l\"\nkind = \"{word}\"\n")).unwrap();
+        assert_eq!(spec.agent.kind, Some(kind));
+        let json = serde_json::to_string(&spec).unwrap();
+        assert!(json.contains(&format!("\"kind\":\"{word}\"")));
+        let back: AgentSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, spec);
+    }
+}
+
+#[test]
+fn a_spec_without_kind_has_none_and_no_kind_text() {
+    let spec: AgentSpec = toml::from_str("[agent]\nname = \"l\"\n").unwrap();
+    assert_eq!(spec.agent.kind, None);
+    assert!(!serde_json::to_string(&spec).unwrap().contains("kind"));
+    assert!(!toml::to_string(&spec).unwrap().contains("kind"));
+}
+
+#[test]
+fn an_unknown_agent_kind_is_refused() {
+    assert!(toml::from_str::<AgentSpec>("[agent]\nname = \"l\"\nkind = \"swarm\"\n").is_err());
+}
