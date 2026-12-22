@@ -41,6 +41,13 @@ fn cell_to_json(cell: &calamine::Data) -> Value {
     match cell {
         calamine::Data::DateTime(dt) if dt.is_datetime() => {
             let (y, mo, d, h, mi, s, _) = dt.to_ymd_hms_milli();
+            let serial = dt.as_f64();
+            if !serial.is_finite() || serial < 0.0 {
+                return calamine_to_json(cell);
+            }
+            if serial < 1.0 {
+                return Value::String(format!("{h:02}:{mi:02}:{s:02}"));
+            }
             if (h, mi, s) == (0, 0, 0) {
                 Value::String(format!("{y:04}-{mo:02}-{d:02}"))
             } else {
@@ -309,6 +316,20 @@ mod tests {
         let out = read(tmp.path(), None, None).await;
         assert_eq!(out.data[0][0], Value::from("2024-01-01"));
         assert_eq!(out.data[0][1], Value::from("2024-01-01 12:00:00"));
+    }
+
+    #[tokio::test]
+    async fn times_read_as_time_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        let fmt = Format::new().set_num_format("hh:mm");
+        ws.write_number_with_format(0, 0, 0.375, &fmt).unwrap();
+        ws.write_number_with_format(0, 1, 0.0, &fmt).unwrap();
+        wb.save(tmp.path().join("t.xlsx")).unwrap();
+        let out = read(tmp.path(), None, None).await;
+        assert_eq!(out.data[0][0], Value::from("09:00:00"));
+        assert_eq!(out.data[0][1], Value::from("00:00:00"));
     }
 
     #[tokio::test]
