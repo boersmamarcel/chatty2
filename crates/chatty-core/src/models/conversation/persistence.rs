@@ -151,40 +151,11 @@ impl Conversation {
     ///
     /// `new_history` is the output of `summarize_oldest_half()`: a single summary
     /// message followed by the tail of the original history starting at
-    /// `original_tail_offset`. Metadata from the preserved tail is carried over;
-    /// the summary message at index 0 gets default/empty metadata.
+    /// `original_tail_offset`. The summary at index 0 gets empty metadata.
+    /// Entries at or after the offset are kept as they are, with their own
+    /// message and metadata, including any added while the summary was made.
     pub fn replace_history(&mut self, new_history: Vec<Message>, original_tail_offset: usize) {
-        let tail_start = original_tail_offset.min(self.entries.len());
-
-        let mut new_entries = Vec::with_capacity(new_history.len());
-
-        // Summary message at index 0 with default metadata
-        if let Some(summary_msg) = new_history.first() {
-            new_entries.push(MessageEntry {
-                message: summary_msg.clone(),
-                system_trace: None,
-                attachment_paths: vec![],
-                timestamp: None,
-                feedback: None,
-            });
-        }
-
-        // Preserve metadata from the kept tail of the original history
-        for (msg, old_entry) in new_history
-            .into_iter()
-            .skip(1)
-            .zip(self.entries[tail_start..].iter())
-        {
-            new_entries.push(MessageEntry {
-                message: msg,
-                system_trace: old_entry.system_trace.clone(),
-                attachment_paths: old_entry.attachment_paths.clone(),
-                timestamp: old_entry.timestamp,
-                feedback: old_entry.feedback.clone(),
-            });
-        }
-
-        self.entries = new_entries;
+        replace_history_state(&mut self.entries, new_history, original_tail_offset);
         self.updated_at = SystemTime::now();
     }
 

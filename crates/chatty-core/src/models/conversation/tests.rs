@@ -909,3 +909,66 @@ fn triggered_of_reads_the_mark_of_a_conversation_entry() {
     assert!(trace.get("total_duration").is_some());
     assert!(trace.get("active_tool_index").is_some());
 }
+
+fn history_entries() -> Vec<MessageEntry> {
+    let mut entries: Vec<MessageEntry> = (0..6)
+        .map(|i| MessageEntry {
+            message: if i % 2 == 0 {
+                Message::user(format!("u{i}"))
+            } else {
+                Message::assistant(format!("a{i}"))
+            },
+            system_trace: Some(serde_json::json!({ "n": i })),
+            attachment_paths: vec![],
+            timestamp: Some(100 + i as i64),
+            feedback: None,
+        })
+        .collect();
+    entries.push(MessageEntry {
+        message: Message::user("late"),
+        system_trace: None,
+        attachment_paths: vec![PathBuf::from("late.png")],
+        timestamp: Some(42),
+        feedback: None,
+    });
+    entries
+}
+
+#[test]
+fn replace_history_state_keeps_entries_added_after_the_copy() {
+    let mut entries = history_entries();
+    let mut new_history = vec![Message::user("summary")];
+    new_history.extend(entries[3..6].iter().map(|e| e.message.clone()));
+    replace_history_state(&mut entries, new_history, 3);
+
+    assert_eq!(entries.len(), 5);
+    assert!(same_message(&entries[0].message, &Message::user("summary")));
+    assert_eq!(entries[0].timestamp, None);
+    assert!(entries[0].system_trace.is_none());
+    assert!(entries[0].attachment_paths.is_empty());
+    for (k, i) in (3..6).enumerate() {
+        assert_eq!(entries[k + 1].timestamp, Some(100 + i as i64));
+        assert_eq!(
+            entries[k + 1].system_trace,
+            Some(serde_json::json!({ "n": i }))
+        );
+    }
+    let last = entries.last().unwrap();
+    assert_eq!(last.timestamp, Some(42));
+    assert_eq!(last.attachment_paths, vec![PathBuf::from("late.png")]);
+}
+
+#[test]
+fn replace_history_state_with_empty_history_clears_entries() {
+    let mut entries = history_entries();
+    replace_history_state(&mut entries, Vec::new(), 0);
+    assert!(entries.is_empty());
+}
+
+#[test]
+fn replace_history_state_clamps_a_tail_start_past_the_end() {
+    let mut entries = history_entries();
+    replace_history_state(&mut entries, vec![Message::user("summary")], 99);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].timestamp, None);
+}
