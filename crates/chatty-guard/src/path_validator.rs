@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use tokio::fs;
 
 /// Maximum file size allowed for read operations (10MB)
@@ -178,6 +178,12 @@ impl PathValidator {
 
     /// Validate a path for creating directories (ancestors may not exist).
     /// Ensures the resolved path would be within the workspace root.
+    ///
+    /// The first ancestor that exists is canonicalized and must be inside the
+    /// workspace. The parts below it do not exist yet, so a `..` there cannot
+    /// be resolved before the folders are made: such a path is refused. A `.`
+    /// part is dropped. The result is the canonical ancestor joined with those
+    /// parts, so what was checked is what gets created.
     pub async fn validate_mkdir_path(&self, path: &str) -> Result<PathBuf> {
         if path.is_empty() {
             return Err(anyhow!("Path cannot be empty"));
@@ -191,7 +197,7 @@ impl PathValidator {
 
         // Walk up to find an existing ancestor and canonicalize it
         let mut check = requested.as_path();
-        loop {
+        let base = loop {
             if fs::try_exists(check).await.unwrap_or(false) {
                 let canonical = fs::canonicalize(check)
                     .await
@@ -202,7 +208,7 @@ impl PathValidator {
                         path
                     ));
                 }
-                break;
+                break canonical;
             }
             check = match check.parent() {
                 Some(p) => p,
@@ -213,9 +219,27 @@ impl PathValidator {
                     ));
                 }
             };
+        };
+
+        let rest = requested
+            .strip_prefix(check)
+            .map_err(|_| anyhow!("Invalid path: '{}'", path))?;
+        let mut resolved = base;
+        for part in rest.components() {
+            match part {
+                Component::CurDir => {}
+                Component::Normal(name) => resolved.push(name),
+                _ => {
+                    return Err(anyhow!(
+                        "Access denied: path '{}' may leave the workspace root; \
+                         use a path without `..`",
+                        path
+                    ));
+                }
+            }
         }
 
-        Ok(requested)
+        Ok(resolved)
     }
 
     /// Validate a path that may not exist yet (for glob patterns).
@@ -432,5 +456,65 @@ mod tests {
             .unwrap();
         let result = validator.validate("subdir/test.txt").await;
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_mkdir_path_refuses_dotdot_below_missing_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        fs::create_dir(&ws).unwrap();
+        let validator = PathValidator::new(ws.to_str().unwrap()).await.unwrap();
+
+        let err = validator
+            .validate_mkdir_path("new/../../outside")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("without `..`"), "{err}");
+        let abs = format!("{}/new/../../outside", ws.display());
+        assert!(validator.validate_mkdir_path(&abs).await.is_err());
+        assert!(!tmp.path().join("outside").exists());
+        assert!(!ws.join("new").exists());
+    }
+
+    #[tokio::test]
+    async fn test_mkdir_path_keeps_working_cases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        fs::create_dir_all(ws.join("existing")).unwrap();
+        let validator = PathValidator::new(ws.to_str().unwrap()).await.unwrap();
+        let root = fs::canonicalize(&ws).unwrap();
+
+        assert_eq!(
+            validator.validate_mkdir_path("a/b/c").await.unwrap(),
+            root.join("a/b/c")
+        );
+        assert_eq!(
+            validator.validate_mkdir_path("./a/b").await.unwrap(),
+            root.join("a/b")
+        );
+        assert_eq!(
+            validator
+                .validate_mkdir_path("existing/../a")
+                .await
+                .unwrap(),
+            root.join("a")
+        );
+        assert_eq!(
+            validator.validate_mkdir_path("existing").await.unwrap(),
+            root.join("existing")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_mkdir_path_below_outside_symlink_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let out = tmp.path().join("out");
+        fs::create_dir(&ws).unwrap();
+        fs::create_dir(&out).unwrap();
+        std::os::unix::fs::symlink(&out, ws.join("link")).unwrap();
+        let validator = PathValidator::new(ws.to_str().unwrap()).await.unwrap();
+        assert!(validator.validate_mkdir_path("link/x/y").await.is_err());
     }
 }
