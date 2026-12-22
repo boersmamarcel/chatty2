@@ -14,7 +14,7 @@ use futures::StreamExt;
 use ratatui::DefaultTerminal;
 use tokio::sync::mpsc;
 
-use crate::engine::{ChatEngine, Command, EngineAction, NavigableList};
+use crate::engine::{ChatEngine, Command, EngineAction, MessageRole, NavigableList};
 use crate::events::AppEvent;
 use crate::ui::{self, InputState};
 
@@ -712,11 +712,16 @@ fn handle_key_event(
                 // Commands see the paste expanded, so a pasted argument still
                 // reaches the command that was asked for it.
                 let text = engine.expand_pastes(&input_state.peek_input());
-                // /quit and /exit work even while streaming, and so do the
-                // two commands that address the running turn (AGE-482).
+                // While a turn runs, only the commands `allowed_during_turn`
+                // names run; the others stay in the input with a notice.
+                // /quit and /exit always work.
                 match engine.try_handle_command(&text) {
                     Some(Command::Quit) => return KeyAction::Quit,
-                    Some(cmd @ (Command::Now(_) | Command::Unqueue | Command::Bg(_))) => {
+                    Some(cmd) if engine.is_streaming => {
+                        if !allowed_during_turn(&cmd) {
+                            notify_wait_for_turn(engine, &text);
+                            return KeyAction::None;
+                        }
                         input_state.take_input();
                         return map_command_to_action(cmd, engine).unwrap_or(KeyAction::None);
                     }
@@ -735,8 +740,9 @@ fn handle_key_event(
                 } else if engine.try_handle_command(&text).is_none() {
                     // A message typed mid-turn waits in the mailbox (AGE-482)
                     // and reaches the agent at its next step (AGE-2329), or
-                    // after the turn when sent with Ctrl+X Enter. Other slash
-                    // commands stay in the input until then, as before.
+                    // after the turn when sent with Ctrl+X Enter. A slash
+                    // command that may not run mid-turn never gets here: it
+                    // stays in the input, with a notice.
                     let text = input_state.take_input();
                     if after_turn_only {
                         engine.send_after_turn(text);
@@ -760,6 +766,60 @@ fn handle_key_event(
     }
 }
 
+/// Whether a slash command may run while a turn is streaming. No catch-all:
+/// a new command makes the compiler ask which side it belongs on.
+fn allowed_during_turn(cmd: &Command) -> bool {
+    match cmd {
+        // Address the running turn or its agents.
+        Command::Quit
+        | Command::Now(_)
+        | Command::Unqueue
+        | Command::Bg(_)
+        | Command::Stop(_)
+        | Command::Msg(_) => true,
+        // Only show something.
+        Command::Agents
+        | Command::AgentsRunning
+        | Command::Swarm
+        | Command::Context
+        | Command::Copy
+        | Command::Paste(_)
+        | Command::Verbose => true,
+        Command::Cwd(arg) => arg.is_none(),
+        // Change the conversation, the model, the tools or the session.
+        Command::Model(_)
+        | Command::Tools(_)
+        | Command::Modules(_)
+        | Command::AddDir(_)
+        | Command::Agent(_)
+        | Command::Clear
+        | Command::Compact
+        | Command::Update
+        | Command::SendToCloud(_)
+        | Command::ContinueHere
+        | Command::Export(_)
+        | Command::Conversations
+        | Command::Open(_)
+        | Command::Login
+        | Command::Logout => false,
+    }
+}
+
+/// Tell the person a command waits for the end of the turn. The same line is
+/// not added twice in a row, so Enter on the same text stays quiet.
+fn notify_wait_for_turn(engine: &mut ChatEngine, input: &str) {
+    let name = input.split_whitespace().next().unwrap_or("/");
+    let line = format!("{name} works when this turn is over. Ctrl+C stops the turn.");
+    let already_shown = engine
+        .transcript
+        .messages
+        .last()
+        .is_some_and(|m| matches!(m.role, MessageRole::System) && m.text() == line);
+    if !already_shown {
+        engine.add_system_message(line);
+    }
+}
+
 fn apply_selected_slash_command(
     input_state: &mut InputState,
     engine: &mut ChatEngine,
@@ -773,6 +833,12 @@ fn apply_selected_slash_command(
     if item.execute_immediately()
         && let Some(cmd) = engine.try_handle_command(&input_state.peek_input())
     {
+        if engine.is_streaming && !allowed_during_turn(&cmd) {
+            // The command stays in the input until the turn is over.
+            let text = input_state.peek_input();
+            notify_wait_for_turn(engine, &text);
+            return KeyAction::None;
+        }
         input_state.take_input();
         if let Some(action) = map_command_to_action(cmd, engine) {
             return action;
@@ -1188,5 +1254,112 @@ mod tests {
             !dirty,
             "an event with no visible effect must not force a redraw"
         );
+    }
+
+    fn press_enter(engine: &mut ChatEngine, input: &mut InputState) -> KeyAction {
+        handle_key_event(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            engine,
+            input,
+        )
+    }
+
+    /// AGE-3521: a command that changes the conversation waits for the end
+    /// of the turn, from the menu; the notice shows once.
+    #[test]
+    fn menu_commands_that_change_the_session_wait_during_a_turn() {
+        for cmd in ["/clear", "/compact", "/model", "/tools"] {
+            let mut engine = test_engine(ExecutionSettingsModel::default());
+            engine.handle_event(AppEvent::StreamStarted);
+            let mut input = InputState::new();
+            input.set_input_text(cmd);
+            assert!(input.is_slash_menu_open(), "{cmd}: menu open");
+            let before = engine.transcript.messages.len();
+
+            let action = press_enter(&mut engine, &mut input);
+            assert!(matches!(action, KeyAction::None), "{cmd}");
+            assert_eq!(input.peek_input(), cmd);
+            assert_eq!(engine.transcript.messages.len(), before + 1, "{cmd}");
+            assert!(last_system_message(&engine).contains("works when this turn is over"));
+
+            let action = press_enter(&mut engine, &mut input);
+            assert!(matches!(action, KeyAction::None), "{cmd}");
+            assert_eq!(input.peek_input(), cmd);
+            assert_eq!(
+                engine.transcript.messages.len(),
+                before + 1,
+                "{cmd}: the notice shows once"
+            );
+        }
+    }
+
+    #[test]
+    fn typed_clear_waits_during_a_turn() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        engine.handle_event(AppEvent::StreamStarted);
+        let mut input = InputState::new();
+        input.set_input_text("/clear now");
+        let before = engine.transcript.messages.len();
+        assert!(matches!(
+            press_enter(&mut engine, &mut input),
+            KeyAction::None
+        ));
+        assert_eq!(input.peek_input(), "/clear now");
+        assert_eq!(engine.transcript.messages.len(), before + 1);
+    }
+
+    #[test]
+    fn stop_and_msg_run_during_a_turn() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        engine.handle_event(AppEvent::StreamStarted);
+        let mut input = InputState::new();
+        input.set_input_text("/stop coder");
+        let before = engine.transcript.messages.len();
+        assert!(matches!(
+            press_enter(&mut engine, &mut input),
+            KeyAction::None
+        ));
+        assert!(input.peek_input().is_empty());
+        assert_eq!(engine.transcript.messages.len(), before + 1);
+
+        input.set_input_text("/msg coder hello");
+        assert!(matches!(
+            press_enter(&mut engine, &mut input),
+            KeyAction::MessageAgent(_)
+        ));
+        assert!(input.peek_input().is_empty());
+    }
+
+    #[test]
+    fn swarm_from_the_menu_runs_during_a_turn() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        engine.handle_event(AppEvent::StreamStarted);
+        let mut input = InputState::new();
+        input.set_input_text("/swarm");
+        let before = engine.transcript.messages.len();
+        press_enter(&mut engine, &mut input);
+        assert!(input.peek_input().is_empty());
+        assert!(engine.transcript.messages.len() > before);
+    }
+
+    #[test]
+    fn clear_from_the_menu_without_a_turn_clears() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        let mut input = InputState::new();
+        input.set_input_text("/clear");
+        assert!(matches!(
+            press_enter(&mut engine, &mut input),
+            KeyAction::ClearConversation
+        ));
+    }
+
+    #[test]
+    fn plain_message_during_a_turn_is_still_taken_from_the_input() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        engine.handle_event(AppEvent::StreamStarted);
+        let mut input = InputState::new();
+        input.set_input_text("hello there");
+        press_enter(&mut engine, &mut input);
+        assert!(input.peek_input().is_empty());
     }
 }
