@@ -95,3 +95,20 @@ pub(crate) async fn recorded_argv(dir: &Path, at_least: usize) -> Vec<String> {
         log.display()
     );
 }
+
+/// A broker double that only records the workspace roots it is told about.
+#[derive(Default)]
+pub(crate) struct RecordingBroker {
+    pub(crate) roots: std::sync::Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl chatty_core::services::lazy_broker::LazyBroker for RecordingBroker {
+    fn bound_sockets(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn set_workspace_root(&self, root: Option<String>) {
+        self.roots.lock().unwrap().push(root);
+    }
+}

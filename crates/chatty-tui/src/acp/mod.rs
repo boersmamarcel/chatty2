@@ -213,6 +213,12 @@ impl Server {
         let mut settings = config.execution_settings.clone();
         settings.workspace_dir = Some(workspace.to_string_lossy().to_string());
         settings.ask_user_enabled = false;
+        // Workers the broker starts for this session work in its cwd. The
+        // broker holds one workspace for all sessions, so with several live
+        // sessions the last one created wins.
+        if let Some(broker) = config.broker.as_ref() {
+            broker.set_workspace_root(settings.workspace_dir.clone());
+        }
 
         let mut session = AgentSession::new(AgentSessionConfig {
             execution_settings: settings.clone(),
