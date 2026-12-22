@@ -1270,5 +1270,4 @@ mod tests {
         assert_eq!(roots.len(), 2);
         assert_eq!(roots[1], Some(added));
     }
-
 }
