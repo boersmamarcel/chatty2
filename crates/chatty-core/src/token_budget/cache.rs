@@ -44,7 +44,7 @@ impl TextTokenCache {
         if map.len() >= TEXT_TOKEN_CACHE_CAPACITY {
             map.clear();
         }
-        map.insert(key, n);
+        //MUT map.insert(key, n);
         n
     }
 
