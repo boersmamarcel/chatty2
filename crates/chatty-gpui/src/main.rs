@@ -67,9 +67,6 @@ fn with_chatty_app(cx: &mut App, f: impl FnOnce(&mut ChattyApp, &mut Context<Cha
 pub struct MemoryInitSignal(pub tokio::sync::watch::Receiver<bool>);
 impl Global for MemoryInitSignal {}
 
-// Use global singletons from chatty-core
-use chatty_core::MCP_UPDATE_SENDER;
-
 /// Flag to prevent theme observer from saving during initialization.
 /// This avoids a race condition where the default theme could overwrite
 /// the user's saved theme preference before settings are loaded.
@@ -98,7 +95,7 @@ mod themes;
 use actions::register_actions;
 #[cfg(target_os = "macos")]
 use actions::set_app_menus;
-use themes::{apply_theme_from_settings, init_themes};
+use themes::init_themes;
 
 fn main() {
     // `--self-check` never opens a window: it checks the binary and exits.

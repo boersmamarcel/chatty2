@@ -3,15 +3,16 @@
 use gpui::*;
 use tracing::{error, info, warn};
 
+use crate::chatty;
 use crate::settings;
 use chatty_core::MCP_UPDATE_SENDER;
 
 pub(crate) fn listen_for_mcp_updates(cx: &mut App) {
     // Create MCP update channel and spawn listener that updates global + emits event
-    let (mcp_tx, mut mcp_rx) = tokio::sync::mpsc::channel::<
-        Vec<settings::models::mcp_store::McpServerConfig>,
-    >(64);
-    MCP_UPDATE_SENDER.set(mcp_tx)
+    let (mcp_tx, mut mcp_rx) =
+        tokio::sync::mpsc::channel::<Vec<settings::models::mcp_store::McpServerConfig>>(64);
+    MCP_UPDATE_SENDER
+        .set(mcp_tx)
         .map_err(|_| warn!("MCP_UPDATE_SENDER already initialized"))
         .ok();
 
@@ -85,8 +86,7 @@ pub(crate) fn load_mcp_servers(cx: &mut App) {
                         .global::<chatty_core::settings::models::hive_settings::HiveSettingsModel>()
                         .token
                         .clone()
-                        && let Some(hive_cfg) =
-                            servers_clone.iter_mut().find(|s| s.name == "hive")
+                        && let Some(hive_cfg) = servers_clone.iter_mut().find(|s| s.name == "hive")
                         && hive_cfg.api_key.as_ref().is_none_or(|k| k.is_empty())
                     {
                         hive_cfg.api_key = Some(token);
@@ -96,8 +96,7 @@ pub(crate) fn load_mcp_servers(cx: &mut App) {
                     // Connect to all enabled MCP servers and track auth status
                     let mcp_service = cx.global::<chatty::services::McpService>().clone();
                     cx.spawn(async move |cx: &mut AsyncApp| {
-                        let results =
-                            mcp_service.connect_all_with_status(servers_clone).await;
+                        let results = mcp_service.connect_all_with_status(servers_clone).await;
 
                         cx.update(|cx| {
                             use settings::models::mcp_store::McpAuthStatus;
@@ -136,9 +135,7 @@ pub(crate) fn load_mcp_servers(cx: &mut App) {
                     })
                     .detach();
                 })
-                .map_err(
-                    |e| warn!(error = ?e, "Failed to update global MCP servers after load"),
-                )
+                .map_err(|e| warn!(error = ?e, "Failed to update global MCP servers after load"))
                 .ok();
             }
             Err(e) => {
@@ -155,7 +152,11 @@ pub(crate) fn load_a2a_agents(cx: &mut App) {
         let repo = chatty_core::a2a_repository();
         match repo.load_all().await {
             Ok(agents) => {
-                let names: Vec<String> = agents.iter().filter(|a| a.enabled).map(|a| a.name.clone()).collect();
+                let names: Vec<String> = agents
+                    .iter()
+                    .filter(|a| a.enabled)
+                    .map(|a| a.name.clone())
+                    .collect();
                 cx.update(|cx| {
                     info!(count = names.len(), "A2A agent configurations loaded");
 

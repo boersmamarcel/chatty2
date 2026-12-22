@@ -63,10 +63,14 @@ pub(crate) fn watch_token_budget(cx: &mut App) {
     // call, and the snapshot arrives after the initial render. The watch channel update needs
     // to signal GPUI to re-render the context bar view.
     cx.spawn(async move |cx: &mut AsyncApp| {
-        if let Some(global) = cx.update(|cx| {
-            cx.try_global::<chatty::token_budget::GlobalTokenBudget>()
-                .map(|g| g.receiver.clone())
-        }).ok().flatten() {
+        if let Some(global) = cx
+            .update(|cx| {
+                cx.try_global::<chatty::token_budget::GlobalTokenBudget>()
+                    .map(|g| g.receiver.clone())
+            })
+            .ok()
+            .flatten()
+        {
             let mut receiver = global;
             loop {
                 // Wait for any change in the watch channel
@@ -86,8 +90,10 @@ pub(crate) fn watch_token_budget(cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn process_errors(cx: &mut App,
-    error_receiver: std::sync::mpsc::Receiver<chatty_core::models::error_store::ErrorEntry>) {
+pub(crate) fn process_errors(
+    cx: &mut App,
+    error_receiver: std::sync::mpsc::Receiver<chatty_core::models::error_store::ErrorEntry>,
+) {
     // Spawn background thread to consume errors from tracing layer
     // Bridge sync channel to tokio channel
     let (error_tx, mut error_rx) = tokio::sync::mpsc::unbounded_channel();
