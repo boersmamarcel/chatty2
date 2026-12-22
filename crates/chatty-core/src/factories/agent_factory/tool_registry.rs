@@ -53,6 +53,33 @@ pub struct ToolAvailability {
     pub plan: bool,
 }
 
+/// Native tool names an MCP tool may never take, whatever this agent's
+/// availability: a later registration of the same name would replace the
+/// native tool (AGE-3620). Some of these are registered only under
+/// conditions decided after the MCP filter runs; reserving them always
+/// keeps an MCP server from answering in their place.
+pub(super) fn always_reserved_native_names() -> HashSet<String> {
+    use crate::tools::{
+        AskUserTool, CreateChartTool, PublishModuleTool, VerifyCompletionTool, WriteTodosTool,
+        best_of_tool::BestOfTool,
+    };
+    use rig_agent::tool::Tool;
+
+    [
+        AskUserTool::NAME,
+        WriteTodosTool::NAME,
+        VerifyCompletionTool::NAME,
+        CreateChartTool::NAME,
+        // `LoadToolsTool`'s name constant is private to `tool_loading`.
+        "load_tools",
+        BestOfTool::NAME,
+        PublishModuleTool::NAME,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
 pub(super) fn active_native_tool_names(tools: &ToolAvailability) -> HashSet<String> {
     let mut names = HashSet::from([
         String::from("list_tools"),

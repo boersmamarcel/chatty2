@@ -66,7 +66,7 @@ use context_calibration::calibrate_context_shaper;
 use mcp_helpers::{McpTools, filter_mcp_tool_info};
 use preamble_builder::build_preamble;
 use tool_collector::*;
-use tool_registry::active_native_tool_names;
+use tool_registry::{active_native_tool_names, always_reserved_native_names};
 #[cfg(test)]
 use workspace_services::WORKSPACE_GIT_SERVICE_BUILDS;
 use workspace_services::{
@@ -1285,6 +1285,10 @@ impl AgentClient {
         };
 
         let mut native_tool_names = active_native_tool_names(&tool_availability);
+        // Some native tools are decided only below (ask_user, plan, publish)
+        // or are never in the availability (create_chart, load_tools,
+        // best_of): reserve them all so no MCP tool replaces one (AGE-3620).
+        native_tool_names.extend(always_reserved_native_names());
         // A plugin tool's name holds `__`, which no native tool's does; the
         // check is what keeps it that way. Reserving the names keeps an MCP
         // tool from shadowing one.
