@@ -14,7 +14,7 @@ Two more switches on the same page: **Network Isolation** stops sandboxed comman
 
 ## Code execution isolation
 
-The code runner has two paths. Simple Python runs on the host in a restricted interpreter with a memory cap and a stripped environment. Everything else — other languages, or Python that needs third-party packages — goes to a fresh Docker container that is isolated from the host filesystem and network, and only when **Enable Docker Fallback** is on. The cloud sandbox on Settings → Internet runs code on a remote service instead of your machine.
+The code runner has two paths. Simple Python runs in the same sandbox as shell commands (see above), with a memory cap, a time limit and a stripped environment: it can read and write the workspace, cannot read the rest of your files, and has no network unless network access is on. Where that sandbox cannot run (no `bubblewrap`, or Ubuntu's AppArmor setting) the Python does not run on the host; the tool returns an error with the reason, or sends the code to Docker when **Enable Docker Fallback** is on. Everything else — other languages, or Python that needs third-party packages — goes to a fresh Docker container that is isolated from the host filesystem and network, and only when **Enable Docker Fallback** is on. The cloud sandbox on Settings → Internet runs code on a remote service instead of your machine.
 
 ## Approval modes
 
