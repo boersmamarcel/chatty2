@@ -533,7 +533,7 @@ pub fn uninstall_extension(id: String, cx: &mut App) {
                     if let Err(e) = service.disconnect_server(&name).await {
                         warn!(server = %name, error = ?e, "Failed to disconnect removed MCP server");
                     }
-                    cx.update(|cx| emit_rebuild_required(cx))
+                    cx.update(emit_rebuild_required)
                         .map_err(|e| warn!(error = ?e, "Failed to emit rebuild after MCP removal"))
                         .ok();
                 })
