@@ -208,7 +208,9 @@ pub const STALL_TICK: std::time::Duration = std::time::Duration::from_secs(5);
 pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// How long a stream may yield nothing while a tool call it announced has not
-/// returned yet.
+/// returned yet, per started call: calls in one step can run one after
+/// another and their results arrive together, so the watchdog waits this
+/// long times the calls started since the last result.
 ///
 /// A tool runs between its `ToolCallStarted` chunk and its result, and the
 /// stream is silent the whole time. `shell_execute` lets the model ask for up
@@ -350,7 +352,9 @@ impl StallPolicy {
 /// the model has handed off a tool call (the tool is running now), and
 /// `Some(false)` once a tool result or new model output shows the tool is
 /// done. Bookkeeping chunks (usage, input echoes) leave it as it was: rig
-/// reports a call's usage after its tool calls but before they run.
+/// reports a call's usage after its tool calls but before they run. The
+/// limit is per started call ([`ToolWatch`] counts them), because calls in
+/// one step can run one after another and their results arrive together.
 fn tool_running_after(chunk: &StreamChunk) -> Option<bool> {
     match chunk {
         StreamChunk::ToolCallStarted { .. } => Some(true),
@@ -360,6 +364,44 @@ fn tool_running_after(chunk: &StreamChunk) -> Option<bool> {
         | StreamChunk::Reasoning(_)
         | StreamChunk::ToolCallDelta => Some(false),
         _ => None,
+    }
+}
+
+/// What the watchdog knows about running tools, without a clock: whether a
+/// tool is running, and how many calls started since the last result.
+///
+/// Calls in one step can run one after another while their results arrive
+/// together, so the silence may last the sum of the calls.
+#[derive(Debug, Default, Clone, Copy)]
+struct ToolWatch {
+    running: bool,
+    started: u32,
+}
+
+impl ToolWatch {
+    fn observe(&mut self, chunk: &StreamChunk) {
+        if let Some(running) = tool_running_after(chunk) {
+            self.running = running;
+        }
+        match chunk {
+            StreamChunk::ToolCallStarted { .. } => self.started = self.started.saturating_add(1),
+            // The results of a group arrive together. A `ToolCallDelta`
+            // (the next call's arguments) leaves the count alone.
+            StreamChunk::ToolCallResult { .. } | StreamChunk::ToolCallError { .. } => {
+                self.started = 0
+            }
+            _ => {}
+        }
+    }
+
+    /// The silence allowed now: `tool_timeout` per started call while a tool
+    /// runs, `timeout` otherwise.
+    fn limit(&self, stall: &StallPolicy) -> std::time::Duration {
+        if self.running {
+            stall.tool_timeout * self.started.max(1)
+        } else {
+            stall.timeout
+        }
     }
 }
 
@@ -434,7 +476,7 @@ async fn run_stream_loop_with(
     handler.on_stream_started();
 
     let mut last_activity = std::time::Instant::now();
-    let mut tool_running = false;
+    let mut tools = ToolWatch::default();
     let mut loop_result: Result<()> = Ok(());
 
     loop {
@@ -465,7 +507,7 @@ async fn run_stream_loop_with(
                     handler.on_cancelled();
                     break;
                 }
-                let timeout = if tool_running { stall.tool_timeout } else { stall.timeout };
+                let timeout = tools.limit(&stall);
                 if last_activity.elapsed() >= timeout {
                     tracing::warn!(
                         idle_secs = last_activity.elapsed().as_secs(),
@@ -490,10 +532,8 @@ async fn run_stream_loop_with(
                 last_activity = std::time::Instant::now();
                 match chunk_result {
                     Some(result) => {
-                        if let Ok(chunk) = &result
-                            && let Some(running) = tool_running_after(chunk)
-                        {
-                            tool_running = running;
+                        if let Ok(chunk) = &result {
+                            tools.observe(chunk);
                         }
                         // Capture rather than `?`, so a handler error still
                         // reaches `on_stream_ended` (AGE-213).
@@ -862,6 +902,140 @@ mod tests {
                 assert_eq!(e.kind, StreamErrorKind::Stalled);
                 assert_eq!(e.message, stalled_stream_message(stall.tool_timeout));
                 assert!(e.message.contains("1 second"), "{}", e.message);
+            }
+            other => panic!("expected a stall error, got {other:?}"),
+        }
+    }
+
+    fn started(id: &str) -> StreamChunk {
+        StreamChunk::ToolCallStarted {
+            id: id.into(),
+            name: "shell_execute".into(),
+        }
+    }
+
+    fn result(id: &str) -> StreamChunk {
+        StreamChunk::ToolCallResult {
+            id: id.into(),
+            result: "ok".into(),
+        }
+    }
+
+    #[test]
+    fn tool_watch_scales_the_limit_with_started_calls() {
+        let stall = StallPolicy {
+            tick: std::time::Duration::from_millis(1),
+            timeout: std::time::Duration::from_secs(1),
+            tool_timeout: std::time::Duration::from_secs(10),
+        };
+        let mut w = ToolWatch::default();
+        assert_eq!(w.limit(&stall), stall.timeout);
+
+        w.observe(&started("a"));
+        assert_eq!(w.limit(&stall), stall.tool_timeout);
+
+        // started, delta, started: two calls.
+        let mut w = ToolWatch::default();
+        w.observe(&started("a"));
+        w.observe(&StreamChunk::ToolCallDelta);
+        w.observe(&started("b"));
+        assert_eq!(w.limit(&stall), stall.tool_timeout * 2);
+
+        // started, then a delta: the model is writing again.
+        let mut w = ToolWatch::default();
+        w.observe(&started("a"));
+        w.observe(&StreamChunk::ToolCallDelta);
+        assert_eq!(w.limit(&stall), stall.timeout);
+
+        // After a result: normal timeout; the next call counts as one.
+        let mut w = ToolWatch::default();
+        w.observe(&started("a"));
+        w.observe(&started("b"));
+        w.observe(&result("a"));
+        assert_eq!(w.limit(&stall), stall.timeout);
+        w.observe(&started("c"));
+        assert_eq!(w.limit(&stall), stall.tool_timeout);
+    }
+
+    /// Two calls that run one after another are silent for the sum of
+    /// both; the results arrive together.
+    #[tokio::test]
+    async fn two_started_calls_get_two_tool_timeouts() {
+        let stall = StallPolicy {
+            tick: std::time::Duration::from_millis(10),
+            timeout: std::time::Duration::from_millis(60),
+            tool_timeout: std::time::Duration::from_millis(100),
+        };
+        let chunks = futures::stream::iter(vec![Ok(started("a")), Ok(started("b"))])
+            .chain(futures::stream::once(async {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                Ok(result("a"))
+            }))
+            .chain(futures::stream::iter(vec![
+                Ok(result("b")),
+                Ok(StreamChunk::Text("done".into())),
+                Ok(StreamChunk::Done),
+            ]));
+        let mut stream: ResponseStream = Box::pin(chunks);
+        let (_, mut progress_rx) = mpsc::unbounded_channel();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+
+        let mut handler = TestHandler::new();
+        run_stream_loop_with(
+            &mut stream,
+            &mut progress_rx,
+            &cancel_flag,
+            &mut handler,
+            stall,
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            !handler
+                .chunks
+                .iter()
+                .any(|c| matches!(c, StreamChunk::Error(e) if e.kind == StreamErrorKind::Stalled)),
+            "two calls in one step were ended as stalled: {:?}",
+            handler.chunks
+        );
+        assert!(matches!(handler.chunks.last(), Some(StreamChunk::Done)));
+    }
+
+    /// Silence for ever after two started calls still stalls, and names
+    /// twice the tool limit.
+    #[tokio::test]
+    async fn silence_after_two_started_calls_stalls_on_twice_the_limit() {
+        let stall = StallPolicy {
+            tick: std::time::Duration::from_millis(10),
+            timeout: std::time::Duration::from_millis(60),
+            tool_timeout: std::time::Duration::from_secs(1),
+        };
+        let chunks = futures::stream::iter(vec![Ok(started("a")), Ok(started("b"))])
+            .chain(futures::stream::pending());
+        let mut stream: ResponseStream = Box::pin(chunks);
+        let (_, mut progress_rx) = mpsc::unbounded_channel();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+
+        let mut handler = TestHandler::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_stream_loop_with(
+                &mut stream,
+                &mut progress_rx,
+                &cancel_flag,
+                &mut handler,
+                stall,
+            ),
+        )
+        .await
+        .expect("the watchdog fires on twice the tool timeout")
+        .unwrap();
+
+        match handler.chunks.last() {
+            Some(StreamChunk::Error(e)) => {
+                assert_eq!(e.kind, StreamErrorKind::Stalled);
+                assert_eq!(e.message, stalled_stream_message(stall.tool_timeout * 2));
             }
             other => panic!("expected a stall error, got {other:?}"),
         }
