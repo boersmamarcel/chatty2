@@ -2604,7 +2604,7 @@ mod runner {
     /// follow-up, though its text is shown like a person's message.
     #[tokio::test]
     async fn the_late_game_deadline_is_a_follow_up() {
-        let (mut runner, event_rx, _started, _workspace) = scripted_runner(vec![
+        let (mut runner, event_rx, _started, workspace) = scripted_runner(vec![
             answer_turn("Still looking into it."),
             answer_turn("The answer is 42."),
             answer_turn("never reached"),
@@ -2612,6 +2612,19 @@ mod runner {
         ])
         .await;
         runner.execution_settings.max_agent_turns = 3;
+        // The turn the deadline starts writes the answer, so the run ends
+        // there instead of asking for one past the scripted turns.
+        let answer = workspace.path().join("answer.txt");
+        let turns: Arc<Mutex<usize>> = Arc::default();
+        runner.set_event_observer(Arc::new(move |event| {
+            if matches!(event, chatty_core::session::SessionEvent::TurnStarted) {
+                let mut turns = turns.lock().unwrap();
+                *turns += 1;
+                if *turns == 2 {
+                    std::fs::write(&answer, "42").unwrap();
+                }
+            }
+        }));
         let inputs = runner.scripted_inputs.clone();
         let kinds = runner.scripted_kinds.clone();
 
