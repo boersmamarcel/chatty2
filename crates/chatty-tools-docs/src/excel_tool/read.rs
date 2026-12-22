@@ -255,15 +255,15 @@ mod tests {
         assert_eq!(
             out.data,
             vec![
-                vec![Value::from(1), Value::from(2)],
-                vec![Value::from(4), Value::from(5)]
+                vec![Value::from(1.0), Value::from(2.0)],
+                vec![Value::from(4.0), Value::from(5.0)]
             ]
         );
         let out = read(tmp.path(), Some("A1:B3"), None).await;
         assert_eq!(out.first_cell, "A1");
         assert_eq!(out.data.len(), 3);
         assert_eq!(out.data[0], vec![Value::Null, Value::Null]);
-        assert_eq!(out.data[2], vec![Value::Null, Value::from(1)]);
+        assert_eq!(out.data[2], vec![Value::Null, Value::from(1.0)]);
     }
 
     #[tokio::test]
@@ -273,7 +273,7 @@ mod tests {
         let out = read(tmp.path(), None, None).await;
         assert_eq!(out.first_cell, "B3");
         assert_eq!(out.total_rows, 3);
-        assert_eq!(out.data[0][0], Value::from(1));
+        assert_eq!(out.data[0][0], Value::from(1.0));
     }
 
     #[tokio::test]
