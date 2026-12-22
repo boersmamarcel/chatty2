@@ -713,6 +713,7 @@ impl ModelsListView {
 
 mod add_model_sheet;
 mod dialogs;
+mod model_form;
 mod provider_keys_sheet;
 
 #[cfg(test)]
