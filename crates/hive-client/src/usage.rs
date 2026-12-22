@@ -236,16 +236,31 @@ impl UsageCollector {
     }
 
     async fn flush_inner(&self) -> FlushOutcome {
+        // Serialize against another concurrent flush (background task vs. a
+        // manual call) for the whole read-queue/send/write-queue sequence,
+        // so the two can't clobber each other's offline queue write.
+        let _io = self.queue_io.lock().await;
+
+        // `queue_io` covers this process only: the root chatty-tui and every
+        // worker share one queue file, so the same sequence also runs under
+        // an exclusive OS lock on a sibling file (AGE-3614). It is released
+        // when `_file_lock` drops, after the save or clear below.
+        let queue_dir = self.inner.lock().await.config.queue_dir.clone();
+        let _file_lock = match lock_queue_dir(queue_dir).await {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not lock the offline usage queue — not flushing");
+                let outcome = FlushOutcome::Backoff(format!("queue lock failed: {e}"));
+                self.note_backoff(&outcome);
+                return outcome;
+            }
+        };
+
         let (new_events, base_url, session) = {
             let mut inner = self.inner.lock().await;
             let events = std::mem::take(&mut inner.buffer);
             (events, inner.base_url.clone(), inner.session.clone())
         };
-
-        // Serialize against another concurrent flush (background task vs. a
-        // manual call) for the whole read-queue/send/write-queue sequence,
-        // so the two can't clobber each other's offline queue write.
-        let _io = self.queue_io.lock().await;
 
         let mut remaining = self.load_offline_queue_locked().await;
         remaining.extend(new_events);
@@ -433,9 +448,32 @@ impl UsageCollector {
 
     async fn load_offline_queue_locked(&self) -> Vec<UsageEvent> {
         let path = self.queue_dir_path().await;
-        match tokio::fs::read_to_string(&path).await {
-            Ok(data) => serde_json::from_str(&data).unwrap_or_default(),
-            Err(_) => Vec::new(),
+        let data = match tokio::fs::read_to_string(&path).await {
+            Ok(data) => data,
+            Err(_) => return Vec::new(),
+        };
+        match serde_json::from_str(&data) {
+            Ok(events) => events,
+            Err(e) => {
+                // Never treat a file that does not parse as an empty queue:
+                // the next successful flush would delete it. Keep it aside
+                // for a person to look at, and start a fresh queue.
+                let corrupt = path.with_extension("json.corrupt");
+                let _ = tokio::fs::remove_file(&corrupt).await;
+                match tokio::fs::rename(&path, &corrupt).await {
+                    Ok(()) => tracing::warn!(
+                        error = %e,
+                        moved_to = %corrupt.display(),
+                        "offline usage queue did not parse — moved aside"
+                    ),
+                    Err(re) => tracing::warn!(
+                        error = %e,
+                        rename_error = %re,
+                        "offline usage queue did not parse and could not be moved aside"
+                    ),
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -453,13 +491,21 @@ impl UsageCollector {
             tracing::warn!(error = %e, "failed to create offline usage queue dir");
             return;
         }
-        let tmp_path = path.with_extension("json.tmp");
+        // A unique temp name per write: two processes sharing the queue
+        // must never write the same temp file.
+        let tmp_path = path.with_extension(format!(
+            "json.{}.{}.tmp",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
         if let Err(e) = tokio::fs::write(&tmp_path, &data).await {
             tracing::warn!(error = %e, "failed to write offline usage queue temp file");
+            let _ = tokio::fs::remove_file(&tmp_path).await;
             return;
         }
         if let Err(e) = tokio::fs::rename(&tmp_path, &path).await {
             tracing::warn!(error = %e, "failed to persist offline usage queue");
+            let _ = tokio::fs::remove_file(&tmp_path).await;
         }
     }
 
@@ -467,6 +513,25 @@ impl UsageCollector {
         let path = self.queue_dir_path().await;
         let _ = tokio::fs::remove_file(&path).await;
     }
+}
+
+/// Create `dir` and take an exclusive OS lock on its
+/// `hive-usage-queue.json.lock`, waiting for another process (or another
+/// collector) that holds it. The lock lasts as long as the returned file.
+async fn lock_queue_dir(dir: PathBuf) -> std::io::Result<std::fs::File> {
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("hive-usage-queue.json.lock"))?;
+        file.lock()?;
+        Ok(file)
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 impl Drop for UsageCollector {

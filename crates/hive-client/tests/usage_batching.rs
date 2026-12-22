@@ -194,3 +194,135 @@ async fn a_150_event_flush_sends_100_then_50() {
         "the queue must be fully drained after the batches went out"
     );
 }
+
+// ── One queue file, several processes (AGE-3614) ──────────────────────────
+
+fn report_ok() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(serde_json::json!({ "accepted": 1, "duplicates": 0 }))
+}
+
+/// How many report requests carried exactly `ids`.
+async fn requests_with(server: &MockServer, ids: &[&str]) -> usize {
+    let batch = keys(ids.iter().copied());
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| batch.matches(r))
+        .count()
+}
+
+/// Two collectors on one queue dir stand for two processes sharing the
+/// queue file. The second loads the (empty) queue and is slow to get its
+/// 200; meanwhile the first gets a 503 and saves its event. Without the
+/// file lock the second's success then deletes the file and the first's
+/// event is lost; with it the first waits, saves after the clear, and its
+/// next flush delivers the event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_collectors_on_one_queue_never_lose_an_event() {
+    let server = MockServer::start().await;
+    let queue = tempfile::tempdir().expect("a queue dir");
+    let first = collector(&server, queue.path());
+    let second = collector(&server, queue.path());
+
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/api/usage/report"))
+        .and(keys(["a1"]))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/api/usage/report"))
+        .and(keys(["a1"]))
+        .respond_with(report_ok())
+        .mount(&server)
+        .await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/api/usage/report"))
+        .and(keys(["b1"]))
+        .respond_with(report_ok().set_delay(std::time::Duration::from_millis(600)))
+        .mount(&server)
+        .await;
+
+    first.record(event("a1")).await;
+    second.record(event("b1")).await;
+
+    let second_flush = second.flush();
+    let first_flush = async {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        first.flush().await
+    };
+    let (s, f) = tokio::join!(second_flush, first_flush);
+    assert!(s.is_ok(), "the second's 200: {s:?}");
+    assert!(f.is_err(), "the first's 503: {f:?}");
+
+    let again = first.flush().await;
+    assert!(again.is_ok(), "{again:?}");
+    assert_eq!(
+        requests_with(&server, &["a1"]).await,
+        2,
+        "the first's event must be sent again after its 503, not lost"
+    );
+    assert_eq!(queued(queue.path()), 0);
+}
+
+/// A queue file that does not parse is moved aside, not treated as empty
+/// and later deleted; the new event still goes out.
+#[tokio::test]
+async fn a_corrupt_queue_file_is_moved_aside() {
+    let server = MockServer::start().await;
+    let queue = tempfile::tempdir().expect("a queue dir");
+    std::fs::write(queue.path().join("hive-usage-queue.json"), "{ not json").unwrap();
+    let collector = collector(&server, queue.path());
+
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/api/usage/report"))
+        .and(keys(["new"]))
+        .respond_with(report_ok())
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    collector.record(event("new")).await;
+    let flushed = collector.flush().await;
+    assert!(flushed.is_ok(), "{flushed:?}");
+    let corrupt = queue.path().join("hive-usage-queue.json.corrupt");
+    assert_eq!(
+        std::fs::read_to_string(&corrupt).expect("the corrupt file kept"),
+        "{ not json"
+    );
+}
+
+/// Two saves in a row leave no temp file behind and a valid queue file.
+#[tokio::test]
+async fn saves_leave_no_temp_files() {
+    let server = MockServer::start().await;
+    let queue = tempfile::tempdir().expect("a queue dir");
+    let collector = collector(&server, queue.path());
+
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/api/usage/report"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+
+    collector.record(event("s1")).await;
+    assert!(collector.flush().await.is_err());
+    collector.record(event("s2")).await;
+    assert!(collector.flush().await.is_err());
+
+    let names: Vec<String> = std::fs::read_dir(queue.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.ends_with(".tmp")),
+        "temp files left: {names:?}"
+    );
+    let text = std::fs::read_to_string(queue.path().join("hive-usage-queue.json")).unwrap();
+    let events: Vec<serde_json::Value> = serde_json::from_str(&text).expect("valid JSON");
+    assert_eq!(events.len(), 2);
+}
