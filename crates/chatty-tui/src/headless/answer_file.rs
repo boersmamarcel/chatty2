@@ -73,35 +73,6 @@ pub(super) fn answer_file_tool_budget(max_agent_turns: usize) -> usize {
         .max(MIN_ANSWER_FILE_TOOL_RESULTS_BEFORE_FINALIZATION)
 }
 
-pub(super) fn should_stop_for_answer_file_tool_budget(
-    answer_file_required: bool,
-    tool_results_since_finalization: usize,
-    tool_budget: usize,
-    finalization_attempts: usize,
-    tool_budget_stop_requested: bool,
-    engine: &HeadlessRunner,
-) -> bool {
-    answer_file_required
-        && !tool_budget_stop_requested
-        && finalization_attempts < MAX_FINALIZATION_ATTEMPTS
-        && tool_results_since_finalization >= tool_budget
-        && !answer_file_exists(engine)
-}
-
-pub(super) fn should_stop_for_failed_tool_budget(
-    answer_file_required: bool,
-    failed_tool_results_since_finalization: usize,
-    finalization_attempts: usize,
-    failure_budget_stop_requested: bool,
-    engine: &HeadlessRunner,
-) -> bool {
-    answer_file_required
-        && !failure_budget_stop_requested
-        && finalization_attempts < MAX_FINALIZATION_ATTEMPTS
-        && failed_tool_results_since_finalization >= MAX_FAILED_TOOL_RESULTS_BEFORE_FINALIZATION
-        && !answer_file_exists(engine)
-}
-
 pub(super) fn compact_file_extraction_tool_result(
     answer_file_required: bool,
     tool_call: &ToolCallInfo,
