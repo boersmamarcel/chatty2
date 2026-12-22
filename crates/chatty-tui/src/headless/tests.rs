@@ -945,7 +945,7 @@ mod runner {
     /// nudge keeps the kind `Human`.
     #[tokio::test]
     async fn chattys_own_messages_are_follow_ups_and_the_progress_nudge_is_human() {
-        let (mut runner, _event_rx) = test_runner().await;
+        let (mut runner, mut event_rx) = test_runner().await;
         runner.scripted_turns = vec![
             answer_turn("a"),
             answer_turn("b"),
@@ -955,7 +955,6 @@ mod runner {
         .into();
         let kinds = runner.scripted_kinds.clone();
         let sent = |runner: &mut HeadlessRunner, send: &dyn Fn(&mut HeadlessRunner)| {
-            runner.is_streaming = false;
             let before = runner.transcript.messages.len();
             send(runner);
             assert!(
@@ -969,18 +968,22 @@ mod runner {
                 TurnKind::ProtocolFollowUp,
             )
         });
+        finish_turn(&mut runner, &mut event_rx).await;
         sent(&mut runner, &|r| {
             r.send_shown_follow_up("DEADLINE: wrap up".to_string())
         });
+        finish_turn(&mut runner, &mut event_rx).await;
         sent(&mut runner, &|r| {
             r.send_shown_follow_up(ANNOUNCED_STEP_NUDGE.to_string())
         });
+        finish_turn(&mut runner, &mut event_rx).await;
         sent(&mut runner, &|r| {
             r.send_message_as(
                 "PROGRESS CHECK: change approach".to_string(),
                 TurnKind::Human,
             )
         });
+        finish_turn(&mut runner, &mut event_rx).await;
         assert_eq!(
             *kinds.lock().unwrap(),
             [
@@ -990,6 +993,20 @@ mod runner {
                 TurnKind::Human
             ]
         );
+    }
+
+    /// Let the running turn end: feed its events to the runner until
+    /// `StreamCompleted` clears `is_streaming`, then wait for its task, so
+    /// the session no longer holds the turn when the next one is sent.
+    async fn finish_turn(
+        runner: &mut HeadlessRunner,
+        event_rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+    ) {
+        while runner.is_streaming {
+            let event = event_rx.recv().await.expect("turn events");
+            runner.handle_event(event);
+        }
+        runner.settle_turn(std::time::Duration::from_secs(10)).await;
     }
 
     /// `n` model calls that each made one tool call, as the runner sees them.
