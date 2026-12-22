@@ -631,7 +631,7 @@ async fn test_shell_status_masks_secrets() {
     let key_names = session.secret_key_names();
     assert!(key_names.contains(&"MY_SECRET".to_string()));
 
-    // Raw status contains the real value
+    // status() already masks the value itself (AGE-3622)
     let status = session.status().await.unwrap();
     let secret_entry = status.env_vars.iter().find(|(k, _)| k == "MY_SECRET");
     assert!(
@@ -639,7 +639,7 @@ async fn test_shell_status_masks_secrets() {
         "Secret key should appear in env_vars"
     );
     let (_, raw_value) = secret_entry.unwrap();
-    assert_eq!(raw_value, "top_secret_value");
+    assert_eq!(raw_value, "****");
 
     // Apply the same masking logic used by ShellStatusTool
     let masked: Vec<(String, String)> = status
