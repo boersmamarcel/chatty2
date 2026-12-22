@@ -155,6 +155,11 @@ fn parse_mark(params: &[&[u8]]) -> Option<Mark> {
 /// move the cursor up within the screen, and no screen is this tall.
 const LIVE_LINES: usize = 512;
 
+/// Columns kept per line. A program that moves the cursor further right, or
+/// prints a longer line, loses what lies past it: unbounded moves would let
+/// a few escape sequences allocate gigabytes.
+const MAX_COLS: usize = 4096;
+
 /// Plain text rebuilt from a stream of terminal output, one line per `\n`,
 /// with no width limit.
 ///
@@ -234,7 +239,7 @@ impl CleanText {
     /// from partway along a line (a command line after its prompt), so that
     /// later cursor movement by column lands where the terminal's does.
     pub fn move_to_column(&mut self, col: usize) {
-        self.col = col;
+        self.col = col.min(MAX_COLS);
     }
 
     fn line(&mut self) -> &mut Vec<char> {
@@ -249,6 +254,9 @@ impl CleanText {
 
     fn print(&mut self, c: char) {
         if !self.enabled || self.detached {
+            return;
+        }
+        if self.col >= MAX_COLS {
             return;
         }
         let col = self.col;
@@ -297,12 +305,15 @@ impl CleanText {
         let n = first.max(1);
         match action {
             'A' => self.row = self.row.saturating_sub(n),
-            'B' => self.row += n,
-            'C' => self.col += n,
+            'B' => self.row = self.row.saturating_add(n).min(self.live.len() + LIVE_LINES),
+            'C' => self.col = self.col.saturating_add(n).min(MAX_COLS - 1),
             'D' => self.col = self.col.saturating_sub(n),
-            'E' => (self.row, self.col) = (self.row + n, 0),
+            'E' => {
+                self.row = self.row.saturating_add(n).min(self.live.len() + LIVE_LINES);
+                self.col = 0;
+            }
             'F' => (self.row, self.col) = (self.row.saturating_sub(n), 0),
-            'G' | '`' => self.col = n - 1,
+            'G' | '`' => self.col = (n - 1).min(MAX_COLS - 1),
             'H' | 'f' => {
                 if self.saved.is_some() {
                     self.detached = true;
@@ -310,7 +321,7 @@ impl CleanText {
                     if !self.line().is_empty() {
                         self.row = self.live.len();
                     }
-                    self.col = params.next().unwrap_or(1).max(1) - 1;
+                    self.col = (params.next().unwrap_or(1).max(1) - 1).min(MAX_COLS - 1);
                 }
             }
             'K' if !self.detached => {
@@ -381,6 +392,45 @@ mod tests {
         let rest = scanner.text_mut().take();
         assert!(rest.starts_with("3\n"), "{rest}");
         assert_eq!(format!("{settled}{rest}"), lines.replace("\r\n", "\n"));
+    }
+
+    #[test]
+    fn long_cursor_moves_are_clamped() {
+        let start = std::time::Instant::now();
+        let cols = clean(
+            &(b"\x1b[65535C"
+                .repeat(2000)
+                .into_iter()
+                .chain(*b"x\n")
+                .collect::<Vec<u8>>()),
+        );
+        assert!(cols.chars().count() < 10_000, "{}", cols.len());
+        assert!(cols.contains('x'));
+        let rows = clean(
+            &(b"\x1b[65535B"
+                .repeat(2000)
+                .into_iter()
+                .chain(*b"x\n")
+                .collect::<Vec<u8>>()),
+        );
+        assert!(rows.matches('\n').count() <= 2_000);
+        assert!(clean(b"\x1b[999999Gx\n").chars().count() < 10_000);
+        assert!(start.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn a_line_without_newline_is_capped() {
+        let mut scanner = MarkScanner::new();
+        scanner.text_mut().set_enabled(true);
+        for _ in 0..1000 {
+            scanner.feed(&[b'a'; 1000], |_, _| {});
+        }
+        assert!(scanner.text_mut().take().chars().count() <= MAX_COLS);
+    }
+
+    #[test]
+    fn normal_cursor_moves_are_unchanged() {
+        assert_eq!(clean(b"\x1b[3Cx"), "   x");
     }
 
     #[test]
