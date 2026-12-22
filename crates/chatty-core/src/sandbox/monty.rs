@@ -346,9 +346,9 @@ impl SandboxBackend for MontySandbox {
     }
 
     fn has_port_exposed(&self, _port: u16) -> bool {
-        // MontySandbox does not bind or publish any ports itself.  A future Phase 5 REPL mode could
-        // expose ports via an embedded HTTP server, but that is out of
-        // scope for Phase 1.
+        // MontySandbox does not bind or publish any ports itself.  A future
+        // Phase 5 REPL mode could expose ports via an embedded HTTP server,
+        // but that is out of scope for Phase 1.
         false
     }
 
