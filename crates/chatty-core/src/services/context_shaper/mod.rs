@@ -192,7 +192,8 @@ use crate::services::context_compaction::Summarizer;
 use crate::settings::models::models_store::ModelConfig;
 use crate::token_budget::counter::TokenCounter;
 
-use self::budget::{ASSUMED_CONTEXT_WINDOW, HEADROOM_FRACTION, PromptRatio, RESPONSE_RESERVE};
+pub use self::budget::ASSUMED_CONTEXT_WINDOW;
+use self::budget::{HEADROOM_FRACTION, PromptRatio, RESPONSE_RESERVE};
 // Names the test modules reach through `use super::*`.
 #[cfg(test)]
 use {

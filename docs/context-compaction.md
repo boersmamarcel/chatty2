@@ -41,7 +41,10 @@ context_window − headroom − response_reserve − base − prompt
 ```
 
 - `context_window`: the model's `max_context_window`; an assumed **32 768** when the model
-  has none configured (CLI-discovered and headless models).
+  has none configured. For `--openai-compat-url` it is what the server's `/v1/models`
+  reports (`max_model_len`, `context_length` or `context_window`). When it is not known, a
+  `--headless` or `--pipe` run says so on stderr: on a model with more room the assumed
+  window makes it compact every few calls.
 - `headroom`: a tenth of the window, for what the count cannot see — the chat template's
   per-message wrapping and the gap between the tiktoken estimate and the model's own
   tokenizer (about 2k tokens on a 32k Qwen request with the full tool set).
