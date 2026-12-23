@@ -198,3 +198,102 @@ fn prepare_download_dir_refuses_a_file() {
     let err = prepare_download_dir(&dir).unwrap_err();
     assert!(err.to_string().contains("not a directory"));
 }
+
+// --- Explicit output paths: size cap, extension filter, workspace first ---
+
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const SANDBOX: &str = "sb1";
+const DOWNLOAD_PATH: &str = "/toolbox/sb1/toolbox/files/download";
+
+async fn daytona_server(file: &str, body: Vec<u8>) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(DOWNLOAD_PATH))
+        .and(query_param("path", file))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn tool_for(server: &MockServer, workspace: Option<&std::path::Path>) -> DaytonaTool {
+    DaytonaTool::new_with_base(
+        "key".into(),
+        server.uri(),
+        workspace.map(|p| p.to_string_lossy().to_string()),
+    )
+}
+
+async fn download_requests(server: &MockServer, file: &str) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r.url.path() == DOWNLOAD_PATH
+                && r.url.query_pairs().any(|(k, v)| k == "path" && v == file)
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn oversized_explicit_output_is_not_saved() {
+    let ws = tempfile::tempdir().unwrap();
+    let server = daytona_server("/tmp/out.csv", vec![b'a'; 6 * 1024 * 1024]).await;
+    let tool = tool_for(&server, Some(ws.path()));
+    let saved = tool
+        .download_generated_files(SANDBOX, "df.to_csv('/tmp/out.csv')")
+        .await;
+    assert!(saved.is_empty(), "{saved:?}");
+    assert!(!ws.path().join("daytona_outputs").join("out.csv").exists());
+}
+
+#[tokio::test]
+async fn small_explicit_output_is_saved() {
+    let ws = tempfile::tempdir().unwrap();
+    let server = daytona_server("/tmp/out.csv", vec![b'a'; 1024]).await;
+    let tool = tool_for(&server, Some(ws.path()));
+    let saved = tool
+        .download_generated_files(SANDBOX, "df.to_csv('/tmp/out.csv')")
+        .await;
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert!(saved[0].ends_with("out.csv"));
+    assert_eq!(std::fs::read(&saved[0]).unwrap().len(), 1024);
+}
+
+#[tokio::test]
+async fn explicit_output_with_other_extension_is_never_requested() {
+    let ws = tempfile::tempdir().unwrap();
+    let server = daytona_server("/tmp/model.bin", vec![b'a'; 1024]).await;
+    let tool = tool_for(&server, Some(ws.path()));
+    let saved = tool
+        .download_generated_files(SANDBOX, "model.save('/tmp/model.bin')")
+        .await;
+    assert!(saved.is_empty(), "{saved:?}");
+    assert_eq!(download_requests(&server, "/tmp/model.bin").await, 0);
+}
+
+#[tokio::test]
+async fn no_workspace_means_no_download_request() {
+    let server = daytona_server("/tmp/out.csv", vec![b'a'; 1024]).await;
+    let tool = tool_for(&server, None);
+    let saved = tool
+        .download_generated_files(SANDBOX, "df.to_csv('/tmp/out.csv')")
+        .await;
+    assert!(saved.is_empty());
+    assert_eq!(download_requests(&server, "/tmp/out.csv").await, 0);
+}
+
+#[tokio::test]
+async fn content_length_over_the_cap_returns_none() {
+    let server = daytona_server("/tmp/big.bin", vec![b'a'; MAX_DOWNLOAD_SIZE + 1]).await;
+    let tool = tool_for(&server, None);
+    assert!(
+        tool.download_file_bytes(SANDBOX, "/tmp/big.bin")
+            .await
+            .is_none()
+    );
+}

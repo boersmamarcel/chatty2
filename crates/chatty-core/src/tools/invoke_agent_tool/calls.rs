@@ -84,6 +84,17 @@ impl InvokeAgentTool {
                         // returns one.
                         trace = trace_from_status_metadata(metadata.as_ref());
                     }
+                    // A remote agent may answer in the completed status
+                    // message and send no artifact; keep it unless an
+                    // artifact already filled the response.
+                    if state == "completed"
+                        && response.is_empty()
+                        && let Some(ref msg) = message
+                        && !msg.is_empty()
+                    {
+                        self.send_progress(InvokeAgentProgress::Text(msg.clone()));
+                        response.push_str(msg);
+                    }
                     // The worker's captured conversation rides its terminal
                     // status (RC-0, AGE-649), failed or not: capture is a
                     // broker-side decision this call has no argument for.
