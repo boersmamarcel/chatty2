@@ -817,7 +817,12 @@ pub(super) fn is_save_keystroke(keystroke: &Keystroke) -> bool {
 /// Anything the Source editor can hold and Save can write back: not a
 /// binary the panel renders from disk.
 pub(super) fn is_text_artifact_path(path: &Path) -> bool {
-    !is_pdf_path(path) && !is_pptx_path(path) && !is_image_path(path)
+    !is_pdf_path(path)
+        && !is_pptx_path(path)
+        && !is_image_path(path)
+        && !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("parquet"))
 }
 
 pub(super) fn artifact_source_input(editor: &Entity<InputState>) -> AnyElement {
@@ -901,6 +906,11 @@ mod pdf_raster_width_tests {
 
     #[test]
     fn narrow_panels_keep_the_preview_raster() {
+        // Parquet is binary: never an editable text artifact.
+        assert!(!super::is_text_artifact_path(std::path::Path::new(
+            "x.parquet"
+        )));
+        assert!(super::is_text_artifact_path(std::path::Path::new("x.txt")));
         // The docked default (~350 px at 1x) never needs more than the
         // 720 px preview, so a page turn there is a cache hit.
         assert_eq!(pdf_raster_width_for(348.0, 1.0), PREVIEW_WIDTH);

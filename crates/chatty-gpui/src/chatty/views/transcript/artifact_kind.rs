@@ -232,12 +232,37 @@ pub fn resolve_artifact_path(path: &Path, workspace: Option<&Path>) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Largest file the Source editor reads or saves as text.
+const MAX_EDITABLE_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Whether the file may be edited and saved back as text. False for binaries
+/// the panel renders from disk, `.parquet`, and an existing file over 5 MiB or
+/// not valid UTF-8 (saving would destroy its bytes). True for a path that does
+/// not exist yet.
+pub fn is_editable_text_file(path: &Path) -> bool {
+    if is_pdf_path(path) || is_pptx_path(path) || is_image_path(path) {
+        return false;
+    }
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("parquet"))
+    {
+        return false;
+    }
+    match std::fs::metadata(path) {
+        Err(_) => true,
+        Ok(m) => m.len() <= MAX_EDITABLE_BYTES && std::fs::read_to_string(path).is_ok(),
+    }
+}
+
 /// Source text for the artifact panel. PDFs and `.pptx` decks are binary —
 /// return empty and let the view render pages / slides and extract the text
 /// (pdfium for PDFs, the PPTX parser for decks). Decoding a ZIP as UTF-8 puts
 /// OOXML noise, or nothing at all, in the Source tab.
 pub fn read_artifact_source(path: &Path) -> String {
     if is_pdf_path(path) || is_pptx_path(path) || is_image_path(path) {
+        String::new()
+    } else if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_EDITABLE_BYTES) {
         String::new()
     } else {
         std::fs::read_to_string(path).unwrap_or_default()
@@ -638,6 +663,27 @@ pub fn is_pdf_artifact_tool(tool_name: &str, input: &str, output: Option<&str>) 
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn editable_helper_rejects_non_utf8_and_parquet() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = d.path().join("x.txt");
+        std::fs::write(&bad, [0xff, 0xfe, 0x00, 0x41]).unwrap();
+        assert!(!is_editable_text_file(&bad));
+        let ok = d.path().join("ok.txt");
+        std::fs::write(&ok, "hi").unwrap();
+        assert!(is_editable_text_file(&ok));
+        assert!(is_editable_text_file(&d.path().join("new.txt")));
+        let pq = d.path().join("x.parquet");
+        std::fs::write(&pq, "hi").unwrap();
+        assert!(!is_editable_text_file(&pq));
+        let big = d.path().join("big.txt");
+        std::fs::write(&big, vec![b'a'; 6 * 1024 * 1024]).unwrap();
+        assert_eq!(read_artifact_source(&big), "");
+        let small = d.path().join("s.txt");
+        std::fs::write(&small, "hi").unwrap();
+        assert_eq!(read_artifact_source(&small), "hi");
+    }
 
     #[test]
     fn pdf_extension_is_case_insensitive() {

@@ -144,6 +144,10 @@ impl ArtifactView {
         if !self.dirty || !is_text_artifact_path(&path) {
             return;
         }
+        if !super::super::artifact_kind::is_editable_text_file(&path) {
+            warn!(path = %path.display(), "Not saving: the file is not editable as UTF-8 text");
+            return;
+        }
         let text = self.editor.read(cx).value().to_string();
         if let Err(e) = std::fs::write(&path, &text) {
             warn!(path = %path.display(), error = %e, "Saving the artifact failed");
