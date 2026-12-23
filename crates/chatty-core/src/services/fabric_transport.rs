@@ -139,7 +139,7 @@ impl Drop for Forget {
         // Still pending means no terminal event came: the caller abandoned
         // the call, so tell the broker to stop the callee.
         if self.pending.lock().remove(&self.id).is_some() {
-            let _ = &self.outbound;
+            let _ = self.outbound.send(Outbound::CancelCall { id: self.id });
         }
     }
 }
@@ -391,7 +391,10 @@ mod tests {
             panic!("the call went out");
         };
         drop(call);
-        assert_eq!(calls.recv().await, Some(Outbound::CancelCall { id }));
+        let next = tokio::time::timeout(std::time::Duration::from_secs(1), calls.recv())
+            .await
+            .expect("a CancelCall goes out");
+        assert_eq!(next, Some(Outbound::CancelCall { id }));
 
         let done = transport.call(CallRequest::ListAgents).await.unwrap();
         let Some(Outbound::Call { id, .. }) = calls.recv().await else {
