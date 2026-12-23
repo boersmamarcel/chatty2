@@ -488,6 +488,7 @@ impl ChattyApp {
 
         // Get active conversation and send message
         debug!("Spawning async task for LLM call");
+        let resolved_id_for_failure = resolved_id.clone();
         let manager_for_failure = stream_manager.clone();
         let chat_view_for_failure = chat_view.clone();
         let task = cx.spawn(async move |weak_ctrl, cx| -> anyhow::Result<()> {
@@ -767,7 +768,7 @@ impl ChattyApp {
                 .await
             }
             .await;
-            let failed_conv = resolved_id.lock().ok().and_then(|id| id.clone());
+            let failed_conv = resolved_id_for_failure.lock().ok().and_then(|id| id.clone());
             cx.update(|app| {
                 end_failed_task(
                     result,
@@ -2052,6 +2053,7 @@ mod follow_up_tests {
 mod failed_turn_tests {
     use super::{end_failed_task, is_regenerable_index, should_restore_composer};
     use crate::chatty::models::stream_manager::StreamManager;
+    use gpui::AppContext as _;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
