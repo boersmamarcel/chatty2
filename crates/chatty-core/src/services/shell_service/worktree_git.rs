@@ -53,28 +53,76 @@ pub(super) struct WorktreeGit {
     pub pinned: Vec<PathBuf>,
 }
 
+/// `<workspace>/.git` when it is a real directory (a plain repository): not
+/// a symlink, not a `.git` file. The Linux sandbox binds it onto itself so
+/// it is a mount point, which a sandboxed command cannot rename, move or
+/// replace with a `.git` file naming a git directory it controls (AGE-3585).
+pub(super) fn plain_repo_dot_git(workspace: &Path) -> Option<PathBuf> {
+    let dot_git = workspace.join(".git");
+    std::fs::symlink_metadata(&dot_git)
+        .is_ok_and(|meta| meta.file_type().is_dir())
+        .then_some(dot_git)
+}
+
 /// In a plain repository (`<workspace>/.git` is a directory), the git
 /// files that are code the host's git runs: `config` (fsmonitor, pager,
 /// filter and diff drivers, include paths), `config.worktree` and `hooks`.
 /// The sandbox binds these read-only over the read-write workspace, so a
-/// sandboxed command cannot plant a command that host git, or the user's
-/// own git later, would run outside the sandbox (AGE-1288).
+/// sandboxed command cannot edit them in place (AGE-1288).
+///
+/// These binds alone do not keep host git on this config: the rest of
+/// `.git` stays writable, so a command could also plant `.git/commondir`
+/// (git then reads config from the directory it names) or swap `.git`
+/// itself. The Linux sandbox therefore also makes `.git` a mount point
+/// ([`plain_repo_dot_git`]), and [`remove_planted_commondir`] removes a
+/// planted `commondir` after each command (AGE-3585). Neither covers a
+/// background process that writes `commondir` between commands, nor the
+/// macOS or Docker sandboxes.
 ///
 /// Only existing paths are returned: bubblewrap refuses to bind a missing
 /// one. Empty for a linked worktree (see [`worktree_git`]) or no repository.
 pub(crate) fn plain_repo_host_code(workspace: &Path) -> Vec<PathBuf> {
-    let dot_git = workspace.join(".git");
-    let is_dir = std::fs::symlink_metadata(&dot_git)
-        .map(|meta| meta.file_type().is_dir())
-        .unwrap_or(false);
-    if !is_dir {
+    let Some(dot_git) = plain_repo_dot_git(workspace) else {
         return Vec::new();
-    }
+    };
     ["config", "config.worktree", "hooks"]
         .into_iter()
         .map(|name| dot_git.join(name))
         .filter(|path| std::fs::symlink_metadata(path).is_ok())
         .collect()
+}
+
+/// Remove `<workspace>/.git/commondir` when `.git` is a real directory and
+/// that entry is a file or symlink. A plain repository never has one (only
+/// a linked worktree's git directory does, and host git already refuses
+/// one, see `services::host_git`), so one there was planted to point the
+/// user's own git at a config the sandbox did not protect (AGE-3585).
+///
+/// Runs after every shell command. A background process can still plant
+/// it between commands; this only narrows that window. Removal errors are
+/// logged and otherwise ignored.
+pub(super) fn remove_planted_commondir(workspace: &Path) {
+    let Some(dot_git) = plain_repo_dot_git(workspace) else {
+        return;
+    };
+    let commondir = dot_git.join("commondir");
+    let Ok(meta) = std::fs::symlink_metadata(&commondir) else {
+        return;
+    };
+    if !(meta.file_type().is_file() || meta.file_type().is_symlink()) {
+        return;
+    }
+    match std::fs::remove_file(&commondir) {
+        Ok(()) => tracing::warn!(
+            path = %commondir.display(),
+            "removed a commondir planted in a plain repository's .git"
+        ),
+        Err(error) => tracing::warn!(
+            path = %commondir.display(),
+            %error,
+            "could not remove a commondir planted in a plain repository's .git"
+        ),
+    }
 }
 
 /// The binds `workspace`'s git needs when it is a linked worktree whose
@@ -214,6 +262,31 @@ pub(super) mod tests {
                 dir.path().join(".git/hooks")
             ]
         );
+    }
+
+    #[test]
+    fn a_planted_commondir_is_removed_only_from_a_plain_git_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let commondir = dir.path().join(".git/commondir");
+        std::fs::write(&commondir, "/tmp/x\n").unwrap();
+        super::remove_planted_commondir(dir.path());
+        assert!(std::fs::symlink_metadata(&commondir).is_err());
+
+        // A `.git` file (a linked worktree) is left alone.
+        let file = tempfile::tempdir().unwrap();
+        std::fs::write(file.path().join(".git"), "gitdir: /tmp/x\n").unwrap();
+        super::remove_planted_commondir(file.path());
+        assert_eq!(
+            std::fs::read_to_string(file.path().join(".git")).unwrap(),
+            "gitdir: /tmp/x\n"
+        );
+
+        // No `.git` at all: nothing to do.
+        let none = tempfile::tempdir().unwrap();
+        std::fs::write(none.path().join("commondir"), "/tmp/x\n").unwrap();
+        super::remove_planted_commondir(none.path());
+        assert!(none.path().join("commondir").is_file());
     }
 
     use super::*;

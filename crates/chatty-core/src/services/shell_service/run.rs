@@ -36,7 +36,26 @@ impl ShellSession {
     /// [`Self::execute_with_timeout`], with the output cap optional: `status`
     /// reads the whole environment, which the cap for model-facing output
     /// would cut the middle out of.
+    ///
+    /// After every command, on every return path, a `commondir` planted in
+    /// a plain repository's `.git` is removed, so the user's own git does
+    /// not follow it to a config the command wrote (AGE-3585). A background
+    /// process can still plant one between commands; this only narrows
+    /// that window.
     pub(super) async fn run(
+        &self,
+        command: &str,
+        timeout_override: Option<u32>,
+        bound: bool,
+    ) -> Result<ShellOutput> {
+        let result = self.run_inner(command, timeout_override, bound).await;
+        if let Some(workspace) = &self.workspace_dir {
+            worktree_git::remove_planted_commondir(std::path::Path::new(workspace));
+        }
+        result
+    }
+
+    async fn run_inner(
         &self,
         command: &str,
         timeout_override: Option<u32>,

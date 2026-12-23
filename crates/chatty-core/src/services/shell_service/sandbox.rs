@@ -191,6 +191,17 @@ impl ShellSession {
         // Bind workspace at its original path so existing path references work
         if let Some(workspace) = workspace_dir {
             args.extend(["--bind", workspace, workspace].map(String::from));
+            // A plain repository's `.git`, bound onto itself: a mount point
+            // cannot be renamed, moved or replaced, so a sandboxed command
+            // cannot swap in a `.git` file naming a git directory (and
+            // config) it controls. Read-write, so git still works inside
+            // (AGE-3585). A planted `commondir` is removed after each
+            // command instead (`worktree_git::remove_planted_commondir`).
+            if let Some(dot_git) = worktree_git::plain_repo_dot_git(std::path::Path::new(workspace))
+            {
+                let dot_git = dot_git.to_string_lossy().into_owned();
+                args.extend(["--bind".to_string(), dot_git.clone(), dot_git]);
+            }
             // A plain repository's git config and hooks are host code:
             // read-only inside the sandbox (AGE-1288).
             for path in worktree_git::plain_repo_host_code(std::path::Path::new(workspace)) {
