@@ -1064,15 +1064,16 @@ mod tests {
             .await;
     }
 
-    /// The conversation's files as the server lists them: two inputs and an
-    /// output.
+    /// The conversation's files as the server lists them: both versions of
+    /// r.xlsx, an output, and another attachment's input.
     async fn mount_listing(server: &MockServer) {
         Mock::given(method("GET"))
             .and(path("/api/conversations/r-1/files"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
                 {"file": "f-1", "version": "v-1", "name": "r.xlsx", "role": "input"},
                 {"file": "f-2", "version": "v-2", "name": "r.xlsx", "role": "input"},
-                {"file": "f-3", "version": "v-3", "name": "o.txt", "role": "output"}
+                {"file": "f-3", "version": "v-3", "name": "o.txt", "role": "output"},
+                {"file": "f-4", "version": "v-4", "name": "s.csv", "role": "input"}
             ])))
             .mount(server)
             .await;
@@ -1090,7 +1091,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_changed_file_is_sent_again_and_the_old_version_is_detached() {
+    async fn a_changed_file_is_sent_again_and_both_versions_stay_ours() {
         let server = MockServer::start().await;
         mount_upload_as(&server, "f-1", "v-1", 1).await;
         mount_upload_as(&server, "f-2", "v-2", 1).await;
@@ -1128,7 +1129,7 @@ mod tests {
         assert_eq!(second[0].file.file, "f-2");
         assert_eq!(
             puts(&server).await,
-            vec![serde_json::json!({"versions": ["v-2"]})]
+            vec![serde_json::json!({"versions": ["v-2", "v-4"]})]
         );
         assert_eq!(FileMap::load(&cache).replaced, vec!["v-1".to_string()]);
 
@@ -1200,7 +1201,7 @@ mod tests {
         assert_eq!(FileMap::load(&cache).replaced, vec!["v-1".to_string()]);
         assert_eq!(
             puts(&server).await,
-            vec![serde_json::json!({"versions": ["v-2"]})]
+            vec![serde_json::json!({"versions": ["v-2", "v-4"]})]
         );
     }
 

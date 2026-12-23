@@ -1,3 +1,4 @@
+use super::http::artifacts_text;
 use super::*;
 
 impl A2aClient {
