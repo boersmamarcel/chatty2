@@ -260,9 +260,11 @@ pub fn is_editable_text_file(path: &Path) -> bool {
 /// (pdfium for PDFs, the PPTX parser for decks). Decoding a ZIP as UTF-8 puts
 /// OOXML noise, or nothing at all, in the Source tab.
 pub fn read_artifact_source(path: &Path) -> String {
-    if is_pdf_path(path) || is_pptx_path(path) || is_image_path(path) {
-        String::new()
-    } else if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_EDITABLE_BYTES) {
+    if is_pdf_path(path)
+        || is_pptx_path(path)
+        || is_image_path(path)
+        || std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_EDITABLE_BYTES)
+    {
         String::new()
     } else {
         std::fs::read_to_string(path).unwrap_or_default()
