@@ -415,6 +415,15 @@ impl HiveRegistryClient {
             .await
     }
 
+    /// One page (from 1) of `/api/modules/{name}/versions`.
+    async fn list_versions_page(&self, name: &str, page: i64) -> Result<VersionList, ClientError> {
+        self.get_json::<VersionList>(
+            &format!("/api/modules/{}/versions", urlencoded(name)),
+            &[("page", page)],
+        )
+        .await
+    }
+
     // ── List categories ────────────────────────────────────────────────────
 
     /// List all module categories.
@@ -518,15 +527,26 @@ impl HiveRegistryClient {
         let verified = verify::verify_download_any(&self.root_keys, chain, &wasm, name, version)
             .map_err(|e| ClientError::SignatureInvalid(e.to_string()))?;
 
-        let manifest = match self.list_versions(name).await {
-            Ok(vl) => vl
-                .items
-                .into_iter()
-                .find(|v| v.version == version)
-                .map(|v| v.manifest)
-                .unwrap_or(serde_json::Value::Null),
-            Err(_) => serde_json::Value::Null,
+        // A failed lookup or a version on no page is an error: an install
+        // without its manifest would lose its limits, MCP flag and config
+        // keys (AGE-3614).
+        let mut page: i64 = 1;
+        let manifest = loop {
+            let vl = self.list_versions_page(name, page).await?;
+            if vl.items.is_empty() {
+                break None;
+            }
+            if let Some(v) = vl.items.into_iter().find(|v| v.version == version) {
+                break Some(v.manifest);
+            }
+            if vl.per_page <= 0 || page.saturating_mul(vl.per_page) >= vl.total {
+                break None;
+            }
+            page += 1;
         };
+        let manifest = manifest.ok_or_else(|| {
+            ClientError::NotFound(format!("{name}@{version}: no manifest in the version list"))
+        })?;
 
         Ok(DownloadResult {
             wasm,
