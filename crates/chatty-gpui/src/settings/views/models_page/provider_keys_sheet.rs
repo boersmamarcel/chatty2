@@ -55,6 +55,8 @@ fn azure_field(
 
 /// What the Azure "Connect" button does, decided from what is typed.
 enum AzureConnectPlan {
+    /// A stored connection is being blanked: clear it. Holds the message to show.
+    Disconnect(String),
     /// Something is missing; nothing is saved. Holds the message to show.
     Missing(String),
     /// Save the connection only. Holds the message to show.
@@ -72,8 +74,13 @@ fn plan_azure_connect(
     endpoint: &str,
     deployment: &str,
     uses_entra_id: bool,
+    already_stored: bool,
     models: &[ModelConfig],
 ) -> AzureConnectPlan {
+    let key_missing = key.trim().is_empty() && !uses_entra_id;
+    if already_stored && (endpoint.trim().is_empty() || key_missing) {
+        return AzureConnectPlan::Disconnect("Azure disconnected".to_string());
+    }
     if endpoint.trim().is_empty() {
         return AzureConnectPlan::Missing("Endpoint URL is missing".to_string());
     }
@@ -309,6 +316,45 @@ struct AzureRowView {
     note: Option<(Hsla, String)>,
 }
 
+/// Decide and carry out what the Azure "Connect" button does.
+fn run_azure_connect(
+    cx: &mut App,
+    key: String,
+    endpoint: String,
+    deployment: String,
+    uses_entra_id: bool,
+) -> TestState {
+    let already_stored = cx
+        .global::<ProviderModel>()
+        .providers()
+        .iter()
+        .any(|p| p.provider_type == ProviderType::AzureOpenAI);
+    let plan = plan_azure_connect(
+        &key,
+        &endpoint,
+        &deployment,
+        uses_entra_id,
+        already_stored,
+        cx.global::<ModelsModel>().models(),
+    );
+    match plan {
+        AzureConnectPlan::Missing(msg) => TestState::Failed(msg),
+        AzureConnectPlan::Disconnect(note) => {
+            providers_controller::update_or_create_azure(cx, key, endpoint);
+            TestState::Ok(note)
+        }
+        AzureConnectPlan::ConnectOnly(note) => {
+            providers_controller::update_or_create_azure(cx, key, endpoint);
+            TestState::Ok(note)
+        }
+        AzureConnectPlan::ConnectAndAdd { model, note } => {
+            providers_controller::update_or_create_azure(cx, key, endpoint);
+            models_controller::create_model(*model, cx);
+            TestState::Ok(note)
+        }
+    }
+}
+
 /// The Azure "Connect" button: saves the connection and adds the deployment.
 fn azure_connect_button(
     inputs: &AzureInputs,
@@ -327,25 +373,7 @@ fn azure_connect_button(
             let key = azure_key.read(cx).value().to_string();
             let endpoint = azure_endpoint.read(cx).value().to_string();
             let deployment = azure_deployment.read(cx).value().to_string();
-            let plan = plan_azure_connect(
-                &key,
-                &endpoint,
-                &deployment,
-                uses_entra_id,
-                cx.global::<ModelsModel>().models(),
-            );
-            let state = match plan {
-                AzureConnectPlan::Missing(msg) => TestState::Failed(msg),
-                AzureConnectPlan::ConnectOnly(note) => {
-                    providers_controller::update_or_create_azure(cx, key, endpoint);
-                    TestState::Ok(note)
-                }
-                AzureConnectPlan::ConnectAndAdd { model, note } => {
-                    providers_controller::update_or_create_azure(cx, key, endpoint);
-                    models_controller::create_model(*model, cx);
-                    TestState::Ok(note)
-                }
-            };
+            let state = run_azure_connect(cx, key, endpoint, deployment, uses_entra_id);
             set_test_state(&test_state, ProviderType::AzureOpenAI, state);
             cx.refresh_windows();
         })
@@ -690,6 +718,42 @@ mod tests {
         )
     }
 
+    #[test]
+    fn blanking_a_stored_azure_connection_plans_a_disconnect() {
+        assert!(matches!(
+            plan_azure_connect("", "", "", false, true, &[]),
+            AzureConnectPlan::Disconnect(_)
+        ));
+        assert_eq!(
+            missing(plan_azure_connect("", "", "", false, false, &[])),
+            "Endpoint URL is missing"
+        );
+    }
+
+    #[gpui::test]
+    fn disconnect_clears_the_stored_azure_key_and_endpoint(cx: &mut gpui::TestAppContext) {
+        use crate::settings::models::providers_store::ProviderConfig;
+        cx.update(|cx| {
+            let mut azure = ProviderConfig::new("Azure".to_string(), ProviderType::AzureOpenAI);
+            azure.api_key = Some("k".to_string());
+            azure.base_url = Some("https://x".to_string());
+            let mut providers = ProviderModel::new();
+            providers.add_provider(azure);
+            cx.set_global(providers);
+            cx.set_global(ModelsModel::new());
+            let state = run_azure_connect(cx, String::new(), String::new(), String::new(), false);
+            assert!(matches!(state, TestState::Ok(_)));
+            let azure = cx
+                .global::<ProviderModel>()
+                .providers()
+                .iter()
+                .find(|p| p.provider_type == ProviderType::AzureOpenAI)
+                .unwrap();
+            assert_eq!(azure.api_key, None);
+            assert_eq!(azure.base_url, None);
+        });
+    }
+
     fn missing(plan: AzureConnectPlan) -> String {
         match plan {
             AzureConnectPlan::Missing(m) => m,
@@ -699,27 +763,34 @@ mod tests {
 
     #[test]
     fn endpoint_missing() {
-        let m = missing(plan_azure_connect("k", "  ", "gpt", false, &[]));
+        let m = missing(plan_azure_connect("k", "  ", "gpt", false, false, &[]));
         assert!(m.contains("Endpoint"));
     }
 
     #[test]
     fn key_missing() {
-        let m = missing(plan_azure_connect("", "https://x", "gpt", false, &[]));
+        let m = missing(plan_azure_connect(
+            "",
+            "https://x",
+            "gpt",
+            false,
+            false,
+            &[],
+        ));
         assert!(m.contains("API key"));
     }
 
     #[test]
     fn key_missing_with_entra_id_is_fine() {
         assert!(matches!(
-            plan_azure_connect("", "https://x", "gpt", true, &[]),
+            plan_azure_connect("", "https://x", "gpt", true, false, &[]),
             AzureConnectPlan::ConnectAndAdd { .. }
         ));
     }
 
     #[test]
     fn no_deployment_name_connects_only() {
-        match plan_azure_connect("k", "https://x", "  ", false, &[]) {
+        match plan_azure_connect("k", "https://x", "  ", false, false, &[]) {
             AzureConnectPlan::ConnectOnly(n) => assert!(n.contains("add a deployment name")),
             _ => panic!("expected ConnectOnly"),
         }
@@ -727,7 +798,7 @@ mod tests {
 
     #[test]
     fn new_deployment_is_added() {
-        match plan_azure_connect("k", "https://x", " gpt-5 ", false, &[]) {
+        match plan_azure_connect("k", "https://x", " gpt-5 ", false, false, &[]) {
             AzureConnectPlan::ConnectAndAdd { model, note } => {
                 assert_eq!(model.name, "gpt-5");
                 assert_eq!(model.model_identifier, "gpt-5");
@@ -741,7 +812,7 @@ mod tests {
     #[test]
     fn existing_deployment_with_other_capitals_is_not_added() {
         let models = [model(ProviderType::AzureOpenAI, "GPT-5")];
-        match plan_azure_connect("k", "https://x", "gpt-5", false, &models) {
+        match plan_azure_connect("k", "https://x", "gpt-5", false, false, &models) {
             AzureConnectPlan::ConnectOnly(n) => assert!(n.contains("already in your list")),
             _ => panic!("expected ConnectOnly"),
         }
@@ -751,7 +822,7 @@ mod tests {
     fn same_identifier_under_another_provider_does_not_count() {
         let models = [model(ProviderType::OpenRouter, "gpt-5")];
         assert!(matches!(
-            plan_azure_connect("k", "https://x", "gpt-5", false, &models),
+            plan_azure_connect("k", "https://x", "gpt-5", false, false, &models),
             AzureConnectPlan::ConnectAndAdd { .. }
         ));
     }

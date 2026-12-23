@@ -57,17 +57,9 @@ pub async fn sync_ollama_models(ollama_base_url: &str, cx: &mut AsyncApp) -> Res
                         model.delete_model(&id);
                     }
 
-                    // Upsert, preserving the user's favourite/default flags.
+                    // Upsert: user edits to existing entries are kept.
                     for config in &new_model_configs {
-                        match model.get_model(&config.id) {
-                            Some(existing) => {
-                                let mut config = config.clone();
-                                config.is_favorite = existing.is_favorite;
-                                config.is_default = existing.is_default;
-                                model.update_model(config);
-                            }
-                            None => model.add_model(config.clone()),
-                        }
+                        model.upsert_synced(config.clone());
                     }
 
                     debug!(count = new_model_configs.len(), "Models synced");

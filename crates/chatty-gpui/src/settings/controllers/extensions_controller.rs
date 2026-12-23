@@ -584,7 +584,9 @@ pub fn toggle_extension(id: String, cx: &mut App) {
 
     match kind {
         ExtensionKind::McpServer(config) => {
-            save_servers_async(persisted_mcp_servers(cx), cx);
+            let servers = persisted_mcp_servers(cx);
+            let config = connect_config(&servers, config);
+            save_servers_async(servers, cx);
             handle_mcp_toggle(config, is_enabled, cx);
         }
         ExtensionKind::A2aAgent(config) => {
@@ -613,6 +615,7 @@ pub fn sign_in_mcp(id: String, cx: &mut App) {
         return;
     }
     info!(id = %id, "Signing in to an MCP server");
+    let config = connect_config(&persisted_mcp_servers(cx), config);
     handle_mcp_toggle(config, true, cx);
 }
 
@@ -636,12 +639,27 @@ pub fn toggle_a2a_private_network(id: String, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// The config to connect with: the persisted entry of the same name, which
+/// carries the Hive token the extension's own config lacks by design.
+fn connect_config(persisted: &[McpServerConfig], fallback: McpServerConfig) -> McpServerConfig {
+    persisted
+        .iter()
+        .find(|s| s.name == fallback.name)
+        .cloned()
+        .unwrap_or(fallback)
+}
+
 /// Handle MCP server connect/disconnect after toggling.
 fn handle_mcp_toggle(config: McpServerConfig, is_enabled: bool, cx: &mut App) {
     let service = cx.global::<McpService>().clone();
     let name = config.name.clone();
 
     if is_enabled {
+        #[cfg(test)]
+        tests::CONNECTED_CONFIGS
+            .lock()
+            .unwrap()
+            .push(config.clone());
         cx.global_mut::<ExtensionsModel>()
             .set_mcp_auth_status(name.clone(), McpAuthStatus::Connecting);
         cx.refresh_windows();
@@ -923,6 +941,7 @@ mod tests {
     use std::sync::Mutex;
 
     pub(super) static SYNCED_TOKENS: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
+    pub(super) static CONNECTED_CONFIGS: Mutex<Vec<McpServerConfig>> = Mutex::new(Vec::new());
     pub(super) static SAVED_MCP_LISTS: Mutex<Vec<Vec<McpServerConfig>>> = Mutex::new(Vec::new());
 
     fn mcp_ext(name: &str) -> InstalledExtension {
@@ -1110,6 +1129,70 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// Let a connect attempt (to a closed local port) end while the runtime
+    /// is still alive.
+    fn wait_for_connect(cx: &mut gpui::TestAppContext, name: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            let settled = cx.update(|cx| {
+                matches!(
+                    cx.global::<ExtensionsModel>().mcp_auth_status(name),
+                    Some(
+                        McpAuthStatus::Failed(_)
+                            | McpAuthStatus::NeedsAuth
+                            | McpAuthStatus::Authenticated
+                    )
+                )
+            });
+            if settled || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    fn hive_ext(enabled: bool) -> InstalledExtension {
+        let mut ext = mcp_ext("hive");
+        ext.id = "mcp-hive".to_string();
+        ext.enabled = enabled;
+        ext
+    }
+
+    fn connected_with(token: &str) -> bool {
+        CONNECTED_CONFIGS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.name == "hive" && c.api_key.as_deref() == Some(token))
+    }
+
+    #[gpui::test]
+    async fn enabling_hive_mcp_connects_with_the_hive_token(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio_runtime();
+        let _guard = runtime.enter();
+        cx.update(|cx| {
+            set_globals(vec![hive_ext(false)], cx);
+            cx.global_mut::<HiveSettingsModel>().token = Some("tok-toggle".to_string());
+            toggle_extension("mcp-hive".to_string(), cx);
+        });
+        assert!(connected_with("tok-toggle"));
+        wait_for_connect(cx, "hive");
+    }
+
+    #[gpui::test]
+    async fn signing_in_to_hive_mcp_connects_with_the_hive_token(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio_runtime();
+        let _guard = runtime.enter();
+        cx.update(|cx| {
+            set_globals(vec![hive_ext(true)], cx);
+            cx.global_mut::<HiveSettingsModel>().token = Some("tok-signin".to_string());
+            sign_in_mcp("mcp-hive".to_string(), cx);
+        });
+        assert!(connected_with("tok-signin"));
+        wait_for_connect(cx, "hive");
     }
 
     #[gpui::test]
