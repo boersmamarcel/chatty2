@@ -235,6 +235,7 @@ impl ChatEngine {
         self.last_turn_usage = None;
         self.pin_to_bottom();
         self.pending_approval = None;
+        self.approval_backlog.clear();
         self.pending_clarification = None;
         self.session.clarifications().cancel_all();
         self.model_picker = None;

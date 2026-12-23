@@ -363,3 +363,62 @@ async fn a_sign_in_change_forgets_the_pushes_device_id() {
     cloud.engine.forget_cloud_sign_in();
     assert_eq!(super::cached_device_id(), None);
 }
+
+#[tokio::test]
+async fn a_message_queued_during_a_followed_turn_gets_its_reply_drawn() {
+    let mut cloud = cloud().await;
+    serve_list(&cloud.server, "running").await;
+    cloud.engine.conversations_command().await;
+    Mock::given(method("GET"))
+        .and(path("/api/conversations/r-1"))
+        .respond_with(detail(
+            "running",
+            &[("user", "Research this"), ("assistant", "On it")],
+        ))
+        .mount(&cloud.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/conversations/r-1/inputs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&cloud.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/conversations/r-1/turn/events"))
+        .respond_with(sse(&[
+            "event: turn_attached\ndata: {\"started_at_ms\":1,\"dropped\":0}\n\n".to_string(),
+            sse_session(&SessionEvent::TurnStarted),
+            sse_session(&SessionEvent::Text("Writing the report".into())),
+            sse_session(&SessionEvent::TurnEnded),
+        ]))
+        .mount(&cloud.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/conversations/r-1/turns"))
+        .respond_with(sse(&[
+            sse_session(&SessionEvent::TurnStarted),
+            sse_session(&SessionEvent::Text("Reply to next".into())),
+            sse_session(&SessionEvent::TurnEnded),
+        ]))
+        .mount(&cloud.server)
+        .await;
+
+    cloud.engine.open_command("1").await;
+    assert!(cloud.engine.is_streaming);
+    cloud.engine.send_message("next".to_string());
+
+    pump(&mut cloud, |engine| {
+        transcript_text(engine).contains("Reply to next")
+    })
+    .await;
+    let rows = &cloud.engine.transcript.messages;
+    let user_ix = rows
+        .iter()
+        .position(|m| matches!(m.role, MessageRole::User) && m.text() == "next")
+        .expect("the queued message is a user row");
+    assert!(
+        rows[user_ix + 1..]
+            .iter()
+            .any(|m| m.text().contains("Reply to next")),
+        "the reply sits under the user row"
+    );
+}
