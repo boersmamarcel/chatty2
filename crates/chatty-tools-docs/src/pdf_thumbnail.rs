@@ -624,8 +624,17 @@ startxref
         let again = render_pdf_page(&pdf_path, 0, 720).expect("cached render");
         assert_eq!(first, again, "unchanged PDF should reuse the cached PNG");
 
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        let old_mtime = fs::metadata(&pdf_path)
+            .and_then(|m| m.modified())
+            .expect("first mtime");
         write_sized_pdf(&pdf_path, 792, 612).expect("write landscape PDF");
+        // Both fixtures have the same length; only the mtime tells them apart.
+        // Pin it past the old one so a coarse-mtime filesystem cannot collide.
+        fs::File::options()
+            .write(true)
+            .open(&pdf_path)
+            .and_then(|f| f.set_modified(old_mtime + std::time::Duration::from_secs(2)))
+            .expect("set mtime");
         assert_ne!(
             name_before,
             super::preview_cache_name(&pdf_path, 0, 720),
