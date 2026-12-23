@@ -295,11 +295,7 @@ impl A2aClient {
                 return Ok(Box::pin(stream));
             }
 
-            let text = value
-                .pointer("/result/artifacts/0/parts/0/text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let text = value.get("result").map(artifacts_text).unwrap_or_default();
 
             let stream = futures::stream::iter(vec![
                 Ok(A2aStreamEvent::StatusUpdate {

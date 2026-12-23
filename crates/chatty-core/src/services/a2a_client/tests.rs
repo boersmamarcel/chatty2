@@ -1063,3 +1063,106 @@ async fn sse_error_block_without_result_is_an_err() {
         .expect("the error block must surface as an Err");
     assert!(format!("{err:#}").contains("boom"), "{err:#}");
 }
+
+// ── AGE-3597: whole answers, and a rejected task is a failure ───────────
+
+#[test]
+fn a_streamed_artifact_joins_all_its_text_parts() {
+    let block = r#"data: {"result":{"id":"t","artifact":{"parts":[{"text":"a"},{"text":"b"},{"text":"c"}]}}}"#;
+    match parse_sse_event(block).unwrap() {
+        A2aStreamEvent::ArtifactUpdate { text, .. } => assert_eq!(text, "abc"),
+        other => panic!("expected an artifact, got {other:?}"),
+    }
+    let block = r#"data: {"result":{"id":"t","artifact":{"parts":[{"kind":"data","data":{"x":1}},{"kind":"text","text":"answer"}]}}}"#;
+    match parse_sse_event(block).unwrap() {
+        A2aStreamEvent::ArtifactUpdate { text, .. } => assert_eq!(text, "answer"),
+        other => panic!("expected an artifact, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_status_message_joins_its_text_parts() {
+    let block = r#"data: {"result":{"id":"t","status":{"state":"working","message":{"parts":[{"text":"one "},{"text":"two"}]}}}}"#;
+    match parse_sse_event(block).unwrap() {
+        A2aStreamEvent::StatusUpdate { message, .. } => {
+            assert_eq!(message.as_deref(), Some("one two"));
+        }
+        other => panic!("expected a status, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_reply_with_two_artifacts_returns_both_texts() {
+    let reply = json!({
+        "result": {
+            "status": { "state": "completed" },
+            "artifacts": [
+                { "parts": [{ "kind": "data", "data": {} }, { "text": "first" }] },
+                { "parts": [{ "text": "sec" }, { "text": "ond" }] },
+            ],
+        }
+    });
+    assert_eq!(task_outcome(&reply).unwrap(), "first\nsecond");
+}
+
+#[test]
+fn a_rejected_task_is_an_error_that_carries_its_reason() {
+    let reply = json!({
+        "result": { "status": {
+            "state": "rejected",
+            "message": { "parts": [{ "text": "not allowed for this caller" }] },
+        } }
+    });
+    let error = task_outcome(&reply).expect_err("a rejected task is not a success");
+    assert!(format!("{error:#}").contains("not allowed for this caller"));
+}
+
+#[test]
+fn a_rejected_or_canceled_status_event_is_a_final_failure() {
+    for state in ["rejected", "canceled"] {
+        let block = format!(
+            r#"data: {{"result":{{"id":"t","status":{{"state":"{state}","message":{{"parts":[{{"text":"nope"}}]}}}}}}}}"#
+        );
+        match parse_sse_event(&block).unwrap() {
+            A2aStreamEvent::StatusUpdate {
+                state: got,
+                is_final,
+                message,
+                ..
+            } => {
+                assert_eq!(got, "failed");
+                assert!(is_final);
+                assert_eq!(
+                    message.as_deref(),
+                    Some(format!("the agent's task {state}: nope").as_str())
+                );
+            }
+            other => panic!("expected a status, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn plain_json_rejected_task_is_one_failed_status() {
+    let body = r#"{"jsonrpc":"2.0","id":1,"result":{"id":"t1","status":{"state":"rejected","message":{"parts":[{"text":"not allowed"}]}}}}"#;
+    let items = stream_items(json_response(body)).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    match items[0].as_ref().expect("a status") {
+        A2aStreamEvent::StatusUpdate {
+            state,
+            is_final,
+            message,
+            ..
+        } => {
+            assert_eq!(state, "failed");
+            assert!(*is_final);
+            assert!(
+                message
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("not allowed")
+            );
+        }
+        other => panic!("expected a failed StatusUpdate, got {other:?}"),
+    }
+}

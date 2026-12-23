@@ -5,8 +5,8 @@
 //! summary has two halves:
 //!
 //! - **Facts the harness guarantees**, read straight from the history and the
-//!   workspace, never left to the model: the task verbatim (the first user
-//!   message), the files the tool history wrote, a `git status --short`
+//!   workspace, never left to the model: the task verbatim (the last user
+//!   request), the files the tool history wrote, a `git status --short`
 //!   snapshot when the workspace is a git repository, and the tail of the last
 //!   command's output.
 //! - **Prose** — what was done, findings, open questions, next step — from one
@@ -214,7 +214,7 @@ pub struct Summary {
 pub async fn build_summary(inputs: SummaryInputs<'_>) -> Summary {
     let history = inputs.history;
     let covered = &history[..inputs.covered];
-    let task = original_task(history);
+    let task = current_task(history);
     let writes = file_writes(covered);
     let git_status = match inputs.workspace {
         Some(dir) => git_status_short(dir).await,
@@ -284,7 +284,7 @@ fn render_summary(
          summary to stay inside the model's context window. Everything after it is verbatim.\n\n"
     );
 
-    out.push_str("## Task (the original request, verbatim)\n");
+    out.push_str("## Task (the current request, verbatim)\n");
     match task {
         Some(task) => {
             out.push_str(&head_chars(task, task_max_chars));
@@ -343,10 +343,10 @@ fn render_summary(
     out
 }
 
-/// The run's task: the text of the first user message that is not a tool
-/// result and not an earlier compaction summary.
-pub fn original_task(history: &[Message]) -> Option<String> {
-    history.iter().find_map(|message| {
+/// The run's current task: the text of the last user message that has text,
+/// is not a tool result and is not an earlier compaction summary.
+pub fn current_task(history: &[Message]) -> Option<String> {
+    history.iter().rev().find_map(|message| {
         let Message::User { content } = message else {
             return None;
         };
@@ -744,9 +744,18 @@ mod tests {
             Message::user("fix the bug in parser.py"),
         ];
         assert_eq!(
-            original_task(&history).as_deref(),
+            current_task(&history).as_deref(),
             Some("fix the bug in parser.py")
         );
+    }
+
+    #[test]
+    fn the_task_is_the_last_user_request() {
+        let history = vec![
+            Message::user("first request"),
+            Message::user("second request"),
+        ];
+        assert_eq!(current_task(&history).as_deref(), Some("second request"));
     }
 
     #[test]

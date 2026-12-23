@@ -160,7 +160,7 @@ pub use metadata::{
 };
 
 use http::{
-    authorized, delegation_timeouts, edge_http, ensure_callable, read_json_capped, send_checked,
-    task_outcome,
+    artifacts_text, authorized, delegation_timeouts, edge_http, ensure_callable, parts_text,
+    read_json_capped, send_checked, task_outcome,
 };
 use sse::{parse_sse_error, parse_sse_event};

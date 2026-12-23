@@ -304,3 +304,39 @@ async fn a_reported_ratio_triggers_compaction() {
     assert!(text_of(&sent[0]).starts_with(COMPACTION_HEADER));
     assert_round_trips_intact(&sent, &[]);
 }
+
+#[tokio::test]
+async fn the_summary_names_the_current_request_not_the_first() {
+    const SECOND: &str = "Now rename the helper in lexer.py to scan_token.";
+    let mut history = coding_run(4);
+    history.push(Message::Assistant(
+        rig_core::message::AssistantMessage::new(vec![AssistantContent::text(
+            "The off-by-one is fixed.",
+        )]),
+    ));
+    history.push(Message::user(SECOND));
+    for i in 0..24 {
+        let id = format!("d{i}");
+        let output = format!("{} FAILED test_lexer run {i}", vec!["dot"; 120].join(" "));
+        history.push(call(
+            &id,
+            "shell_execute",
+            serde_json::json!({"command": format!("pytest -q tests/test_{i}.py")}),
+        ));
+        history.push(result(&id, "shell_execute", output));
+    }
+    let shaper = shaper_at(&history, 0.95);
+    let model =
+        MockCompletionModel::from_turns([MockTurn::text(format!("<think>x</think>{PROSE}"))]);
+    shaper.enable_compaction(Some(summarizer(&model)), None);
+
+    let sent = shaper
+        .prepare_request(&history, &Message::user("go on"), 1)
+        .await
+        .expect("compacted");
+
+    let summary = text_of(&sent[0]);
+    let task_section = summary.split("## Task").nth(1).expect("a task section");
+    assert!(task_section.contains(SECOND), "{summary}");
+    assert!(!summary.contains(TASK), "the first request is not the task");
+}
