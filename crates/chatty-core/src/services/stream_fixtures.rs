@@ -60,6 +60,11 @@ pub enum ScriptedItem {
     /// the idle tick notices, is timing-dependent and is covered by
     /// [`super::stream_processor`]'s own tests rather than by a scenario here.
     CancelThen(StreamChunk),
+    /// Stays open until the cancellation flag is set, then ends the stream.
+    ///
+    /// Models a turn that is still waiting on the model when a stop is
+    /// requested, so the session emits Cancelled rather than finishing.
+    WaitForCancel,
 }
 
 /// A named scenario: sub-agent progress to queue up front, then a chunk script.
@@ -85,6 +90,11 @@ pub fn scripted_stream(items: Vec<ScriptedItem>, cancel_flag: Arc<AtomicBool>) -
                 ScriptedItem::CancelThen(chunk) => {
                     cancel_flag.store(true, Ordering::Relaxed);
                     yield Ok(chunk);
+                }
+                ScriptedItem::WaitForCancel => {
+                    while !cancel_flag.load(Ordering::Relaxed) {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
                 }
             }
         }
