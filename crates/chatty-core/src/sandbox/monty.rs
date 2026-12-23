@@ -1,5 +1,19 @@
 //! MontySandbox — a lightweight Python execution backend that runs code
-//! directly via the system `python3` interpreter (no Docker required).
+//! with the system `python3` interpreter inside the shell tool's sandbox
+//! (bubblewrap on Linux, sandbox-exec on macOS; no Docker required).
+//!
+//! ## What protects the computer
+//!
+//! The sandbox does: the code sees the workspace (writable) and the system's
+//! read-only binaries and libraries, not the user's files, and no network
+//! unless [`SandboxConfig::network`] is on. In a hosted guest VM, which is
+//! itself the sandbox, [`SandboxConfig::machine_is_sandbox`] runs Python
+//! directly. Anywhere else where the sandbox cannot run,
+//! [`MontySandbox::execute`] returns an error naming why and Python does not
+//! run at all; [`super::SandboxManager`] then uses Docker when allowed.
+//! The import list and blocked words in [`MontySandbox::can_handle`] are no
+//! security boundary (`os` is allowed, so `os.system` works inside the
+//! sandbox): they only decide whether the code needs Docker.
 //!
 //! This backend is intended as a fast path for simple Python scripts that
 //! don't need third-party packages, filesystem persistence, or network
@@ -43,10 +57,13 @@ use tracing::{debug, info, warn};
 
 use super::backend::{ExecutionResult, Language, SandboxBackend, SandboxConfig};
 use crate::models::message_types::ExecutionEngine;
+use crate::services::shell_service::ShellSession;
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-/// Python modules that are safe to import without a Docker container.
+/// Python modules the host's `python3` provides, so code importing only
+/// these needs no Docker container. Not a safety list: the sandbox is what
+/// confines the code.
 const SUPPORTED_STDLIB_MODULES: &[&str] = &[
     "sys",
     "typing",
@@ -101,32 +118,46 @@ const SUPPORTED_STDLIB_MODULES: &[&str] = &[
 
 /// A fast, Docker-free Python execution sandbox.
 ///
-/// Uses the host `python3` interpreter with strict resource limits rather
-/// than a container, eliminating the 200–500 ms Docker cold-start cost for
-/// simple code.
+/// Uses the host `python3` interpreter, inside the shell's sandbox and with
+/// resource limits, rather than a container, eliminating the 200–500 ms
+/// Docker cold-start cost for simple code.
 pub struct MontySandbox {
     config: SandboxConfig,
+    /// The bubblewrap program (Linux): `bwrap` from `PATH`, tests: a fake.
+    bwrap: String,
 }
 
 impl MontySandbox {
     /// Create a new `MontySandbox` using the provided configuration.
     pub fn new(config: SandboxConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            bwrap: ShellSession::default_bwrap().to_string(),
+        }
+    }
+
+    /// Use `bwrap` as the bubblewrap program (tests: one that is missing or
+    /// fails).
+    #[cfg(test)]
+    fn with_bwrap(mut self, bwrap: &str) -> Self {
+        self.bwrap = bwrap.to_string();
+        self
     }
 
     /// Return `true` if this backend can execute the given Python code
-    /// without needing a full Docker environment.
+    /// without needing a full Docker environment. This decides only the
+    /// backend, not whether the code is safe: the sandbox confines it.
     ///
     /// The heuristic rejects code that:
     /// - imports third-party packages (anything not in [`SUPPORTED_STDLIB_MODULES`])
     /// - uses `match`/`case` structural pattern matching (Python 3.10+; may
     ///   not be available on older system interpreters)
-    /// - runs subprocesses (`subprocess`, `os.system`, `os.popen`)
-    /// - opens sockets or makes network calls directly
+    /// - names `subprocess`, `socket`, `ctypes`, `cffi`, `__import__` or
+    ///   `importlib.import_module` anywhere on a line
     ///
-    /// Class definitions (`class Foo: ...`) are **allowed** — standard Python
-    /// classes work fine with the host interpreter.  Only blocking patterns
-    /// (subprocess, socket, ctypes, etc.) are rejected.
+    /// `os` is an allowed import, so `os.system` and `os.popen` are **not**
+    /// refused here; they run inside the sandbox like the rest of the code.
+    /// Class definitions (`class Foo: ...`) are allowed too.
     ///
     /// This is intentionally conservative.  The [`SandboxManager`] will
     /// fall back to Docker whenever `can_handle` returns `false`.
@@ -147,7 +178,7 @@ impl MontySandbox {
                 return false;
             }
 
-            // Reject subprocess / socket / ctypes — they could escape the sandbox
+            // Leave subprocess / socket / ctypes code to Docker
             for blocked in &[
                 "subprocess",
                 "socket",
@@ -229,13 +260,28 @@ impl SandboxBackend for MontySandbox {
             "MontySandbox: executing Python snippet"
         );
 
-        // Spawn `python3 -c <code>` with stdout/stderr piped.
-        // We use `-c` rather than a temp file to avoid any filesystem side
-        // effects, though the code is still subject to the OS temp directory
-        // restrictions imposed by the shell service on macOS sandboxes.
-        let mut child = chatty_guard::process::async_command("python3")
-            .arg("-c")
-            .arg(&wrapped)
+        // `python3 -c <code>` inside the shell's sandbox, never without it
+        // unless the machine is itself the sandbox: when the sandbox cannot
+        // run this is an error with the reason. The bubblewrap probe can
+        // block for a moment, so off the async thread.
+        let workspace = self.config.workspace_path.clone();
+        let network_isolation = !self.config.network;
+        let bwrap = self.bwrap.clone();
+        let python = vec!["python3".to_string(), "-c".to_string(), wrapped];
+        let (program, args) = if self.config.machine_is_sandbox {
+            ("python3".to_string(), python[1..].to_vec())
+        } else {
+            tokio::task::spawn_blocking(move || {
+                ShellSession::sandboxed_command(&workspace, network_isolation, &bwrap, &python)
+            })
+            .await
+            .context("MontySandbox: the sandbox check did not finish")?
+            .map_err(|e| anyhow::anyhow!("MontySandbox: Python not run: {e}"))?
+        };
+
+        let mut command = chatty_guard::process::async_command(&program);
+        command
+            .args(&args)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             // Isolate the child from the parent's environment to reduce the
@@ -243,8 +289,19 @@ impl SandboxBackend for MontySandbox {
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/local/bin")
             .env("LANG", "en_US.UTF-8")
+            .kill_on_drop(true);
+        // sandbox-exec has no `--chdir`, and its profile only allows writes
+        // under /tmp and the workspace.
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(workspace) = &self.config.workspace_path {
+                command.current_dir(workspace);
+            }
+            command.env("TMPDIR", "/tmp");
+        }
+        let mut child = command
             .spawn()
-            .context("Failed to spawn python3. Is Python 3 installed?")?;
+            .with_context(|| format!("Failed to spawn python3 in the sandbox ({program})"))?;
 
         let mut stdout_handle = child.stdout.take().expect("stdout piped");
         let mut stderr_handle = child.stderr.take().expect("stderr piped");
@@ -296,10 +353,9 @@ impl SandboxBackend for MontySandbox {
     }
 
     fn has_port_exposed(&self, _port: u16) -> bool {
-        // MontySandbox runs in the host network namespace but does not
-        // bind any ports itself.  A future Phase 5 REPL mode could
-        // expose ports via an embedded HTTP server, but that is out of
-        // scope for Phase 1.
+        // MontySandbox does not bind or publish any ports itself.  A future
+        // Phase 5 REPL mode could expose ports via an embedded HTTP server,
+        // but that is out of scope for Phase 1.
         false
     }
 
@@ -417,22 +473,33 @@ mod tests {
         assert!(wrapped.contains(&(256u64 * 1024 * 1024).to_string()));
     }
 
-    // ── execute (integration, requires python3 in PATH) ───────────────────────
+    // ── execute (integration, requires python3 and a working sandbox) ────────
+
+    /// Whether the shell's sandbox runs here; says so when it does not.
+    fn sandbox_works() -> bool {
+        let works = ShellSession::can_sandbox();
+        if !works {
+            eprintln!("Skipping: the shell's sandbox cannot run here");
+        }
+        works
+    }
+
+    fn config_with_workspace(workspace: &std::path::Path) -> SandboxConfig {
+        SandboxConfig {
+            workspace_path: Some(workspace.to_string_lossy().into_owned()),
+            ..SandboxConfig::default()
+        }
+    }
 
     #[tokio::test]
     async fn execute_hello_world() {
+        if !sandbox_works() {
+            return;
+        }
         let sandbox = MontySandbox::new(SandboxConfig::default());
         let result = sandbox
             .execute("print('hello world')", &Language::Python)
             .await;
-
-        // If python3 is not installed, skip rather than fail.
-        if let Err(ref e) = result
-            && e.to_string().contains("python3")
-        {
-            eprintln!("Skipping: python3 not available ({e})");
-            return;
-        }
 
         let r = result.expect("execution succeeded");
         assert_eq!(r.stdout.trim(), "hello world");
@@ -442,19 +509,126 @@ mod tests {
 
     #[tokio::test]
     async fn execute_stderr_captured() {
+        if !sandbox_works() {
+            return;
+        }
         let sandbox = MontySandbox::new(SandboxConfig::default());
         let result = sandbox
             .execute("import sys\nsys.stderr.write('err\\n')", &Language::Python)
             .await;
 
-        if let Err(ref e) = result
-            && e.to_string().contains("python3")
-        {
-            return;
-        }
-
         let r = result.unwrap();
         assert!(r.stderr.contains("err"), "stderr should contain 'err'");
+    }
+
+    #[tokio::test]
+    async fn execute_stops_a_script_that_runs_too_long() {
+        if !sandbox_works() {
+            return;
+        }
+        let config = SandboxConfig {
+            timeout_secs: 1,
+            ..SandboxConfig::default()
+        };
+        let started = std::time::Instant::now();
+        let r = MontySandbox::new(config)
+            .execute("import time\ntime.sleep(30)", &Language::Python)
+            .await
+            .unwrap();
+        assert!(r.timed_out, "{r:?}");
+        assert!(r.stderr.contains("timed out"), "{r:?}");
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    /// AGE-524: the code sees the workspace, not the rest of the computer,
+    /// and neither does a command it starts with `os.system`.
+    #[tokio::test]
+    async fn execute_cannot_read_outside_the_workspace_but_writes_inside() {
+        if !sandbox_works() {
+            return;
+        }
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "age524-outside-secret").unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let made = workspace.path().join("made.txt");
+        let code = format!(
+            r#"import os
+try:
+    print("READ:" + open({secret:?}).read())
+except Exception as e:
+    print("refused:", type(e).__name__)
+open({made:?}, "w").write("inside")
+os.system("cat {secret} 2>/dev/null")
+"#,
+            secret = secret.to_string_lossy(),
+            made = made.to_string_lossy(),
+        );
+        let r = MontySandbox::new(config_with_workspace(workspace.path()))
+            .execute(&code, &Language::Python)
+            .await
+            .unwrap();
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        assert!(r.stdout.contains("refused:"), "{r:?}");
+        assert!(!r.stdout.contains("age524-outside-secret"), "{r:?}");
+        assert_eq!(std::fs::read_to_string(&made).unwrap(), "inside");
+    }
+
+    /// AGE-524: with the network off the code sees only the loopback
+    /// interface.
+    #[tokio::test]
+    async fn execute_without_network_sees_only_loopback() {
+        if !sandbox_works() {
+            return;
+        }
+        let code = r#"names = [l.split(":")[0].strip() for l in open("/proc/net/dev").read().splitlines()[2:]]
+print(",".join(sorted(n for n in names if n)))
+"#;
+        let r = MontySandbox::new(SandboxConfig::default())
+            .execute(code, &Language::Python)
+            .await
+            .unwrap();
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        assert_eq!(r.stdout.trim(), "lo", "{r:?}");
+    }
+
+    /// AGE-524: where the sandbox cannot run, `execute` says why and the
+    /// code does not run on the computer.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn execute_without_a_sandbox_is_an_error_and_runs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = dir.path().join("made.txt");
+        let code = format!("open({:?}, 'w').write('ran')", made.to_string_lossy());
+        let error = MontySandbox::new(SandboxConfig::default())
+            .with_bwrap("/nonexistent/age-524-bwrap")
+            .execute(&code, &Language::Python)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("sandbox unavailable"), "{error}");
+        assert!(error.contains("not installed"), "{error}");
+        // Give a stray process a moment, then check nothing ran.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!made.exists(), "the code ran without the sandbox");
+    }
+
+    /// AGE-524: in a hosted guest the VM is the sandbox, so Python runs there
+    /// without bubblewrap; it is off by default.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn execute_runs_directly_when_the_machine_is_the_sandbox() {
+        assert!(!SandboxConfig::default().machine_is_sandbox);
+        let config = SandboxConfig {
+            machine_is_sandbox: true,
+            ..SandboxConfig::default()
+        };
+        let r = MontySandbox::new(config)
+            .with_bwrap("/nonexistent/age-524-bwrap")
+            .execute("print(6 * 7)", &Language::Python)
+            .await
+            .unwrap();
+        assert_eq!(r.stdout.trim(), "42", "{r:?}");
     }
 
     #[tokio::test]

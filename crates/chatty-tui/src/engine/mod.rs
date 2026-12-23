@@ -449,6 +449,8 @@ pub struct ChatEngine {
     pub transcript: Transcript,
     pub is_streaming: bool,
     pub pending_approval: Option<PendingApproval>,
+    /// Approvals raised while another is on screen, in arrival order.
+    pub approval_backlog: std::collections::VecDeque<PendingApproval>,
     pub pending_clarification: Option<PendingClarification>,
     /// Set when `finalize_turn` rolled back the pending user message
     /// (`TurnOutcome::DroppedAndRolledBack`); the caller restores this into
@@ -968,6 +970,7 @@ impl ChatEngine {
             transcript: Transcript::new(),
             is_streaming: false,
             pending_approval: None,
+            approval_backlog: std::collections::VecDeque::new(),
             pending_restore_text: None,
             swarm_trace: chatty_core::services::swarm_trace::SwarmTrace::new(),
             mailbox: Mailbox::new(),
@@ -1440,7 +1443,8 @@ impl ChatEngine {
         if next.notice {
             self.add_system_message(notice_line(&next.message.message));
         }
-        self.send_message_inner(next.message, !next.follow_up && !next.notice);
+        let kind = next.turn_kind();
+        self.send_message_inner(next.message, kind, !next.follow_up && !next.notice);
     }
 
     // ── Background shell commands (AGE-2363) ─────────────────────────────
@@ -1600,11 +1604,15 @@ impl ChatEngine {
     /// the loop-guard/deadline `eprintln!` in headless) is the only visible
     /// signal (AGE-242 / D3, mirrors the desktop's `send_protocol_follow_up`).
     pub fn send_protocol_follow_up(&mut self, message: String) {
-        self.send_message_inner(QueuedSend::message(message), false);
+        self.send_message_inner(
+            QueuedSend::message(message),
+            TurnKind::ProtocolFollowUp,
+            false,
+        );
     }
 
-    fn send_message_inner(&mut self, send: QueuedSend, show_in_transcript: bool) {
-        let Some(input) = self.prepare_send(send, show_in_transcript) else {
+    fn send_message_inner(&mut self, send: QueuedSend, kind: TurnKind, show_in_transcript: bool) {
+        let Some(input) = self.prepare_send(send, kind, show_in_transcript) else {
             return;
         };
         let event_tx = self.event_tx.clone();
@@ -1634,7 +1642,12 @@ impl ChatEngine {
     /// The display side of a send: the user bubble, the assistant
     /// placeholder, and the `TurnInput` the session gets. `None` when the
     /// engine is not ready or a turn is already streaming.
-    fn prepare_send(&mut self, send: QueuedSend, show_in_transcript: bool) -> Option<TurnInput> {
+    fn prepare_send(
+        &mut self,
+        send: QueuedSend,
+        kind: TurnKind,
+        show_in_transcript: bool,
+    ) -> Option<TurnInput> {
         if !self.is_ready || self.is_streaming || self.session.conversation().is_none() {
             return None;
         }
@@ -1643,16 +1656,14 @@ impl ChatEngine {
             delegation,
         } = send;
 
-        // Injected protocol follow-ups re-enter here; only a real human turn
-        // resets the todo protocol state (AGE-150). A delegation is always a
-        // human turn: `/agent` names its own target, it is never the loop's
-        // own follow-up text.
-        let kind = if delegation.is_none()
-            && chatty_core::services::is_protocol_follow_up_text(&message)
-        {
-            TurnKind::ProtocolFollowUp
-        } else {
+        // The sender says what the turn is; only a real human turn resets
+        // the todo protocol state (AGE-150). A delegation is always a human
+        // turn: `/agent` names its own target, it is never the loop's own
+        // follow-up text.
+        let kind = if delegation.is_some() {
             TurnKind::Human
+        } else {
+            kind
         };
 
         // A `--team` leader's first human turn opens with the skill to
@@ -1776,19 +1787,28 @@ impl ChatEngine {
                     is_sandboxed,
                     asker.clone(),
                 );
-                self.pending_approval = Some(PendingApproval {
+                let approval = PendingApproval {
                     id,
                     command,
                     is_sandboxed,
                     asker,
                     shown_at: std::time::Instant::now(),
-                });
+                };
+                if self.pending_approval.is_none() {
+                    self.pending_approval = Some(approval);
+                } else {
+                    self.approval_backlog.push_back(approval);
+                }
                 EngineAction::Redraw
             }
             AppEvent::ApprovalResolved { id, approved } => {
                 self.session.note_approval_resolved(&id, approved);
                 self.transcript.approval_resolved(&id, approved);
-                self.pending_approval = None;
+                if self.pending_approval.as_ref().is_some_and(|a| a.id == id) {
+                    self.promote_next_approval();
+                } else {
+                    self.approval_backlog.retain(|a| a.id != id);
+                }
                 EngineAction::Redraw
             }
             AppEvent::ClarificationRequested { id, questions } => {
@@ -1873,7 +1893,11 @@ impl ChatEngine {
             }
             AppEvent::StreamCompleted => {
                 let end = self.ended_as.take().unwrap_or(TurnEnd::Completed);
+                let was_following = self.is_following_cloud();
                 self.finalize_stream();
+                if was_following {
+                    self.mark_followed_turn_ended();
+                }
                 self.drain_mailbox(end);
                 EngineAction::Redraw
             }
@@ -2053,10 +2077,19 @@ impl ChatEngine {
     /// Both answers take the same route: to this session's stores, or over the
     /// wire to the stores of the server session that raised the request. The
     /// id space is shared between execution and write approvals on both sides.
+    /// Show the next waiting approval, or none, with a fresh `shown_at`.
+    fn promote_next_approval(&mut self) {
+        self.pending_approval = self.approval_backlog.pop_front().map(|mut a| {
+            a.shown_at = std::time::Instant::now();
+            a
+        });
+    }
+
     fn resolve_pending_approval(&mut self, approved: bool) {
         let Some(approval) = self.pending_approval.take() else {
             return;
         };
+        self.promote_next_approval();
         if let Some(answer) = self.answer_cloud_approval(&approval.id, approved) {
             tokio::spawn(answer);
             return;
@@ -2303,6 +2336,7 @@ impl ChatEngine {
         self.current_turn = None;
         self.turn_started_at = None;
         self.pending_approval = None;
+        self.approval_backlog.clear();
         // Drop the popover and unblock any `ask_user` call still waiting, so a
         // cancelled stream cannot leave a tool parked until its timeout.
         self.pending_clarification = None;
@@ -2452,6 +2486,53 @@ mod tests {
         .expect("conversation should build without network access")
     }
 
+    fn approval_event(id: &str) -> AppEvent {
+        AppEvent::ApprovalRequested {
+            id: id.to_string(),
+            command: format!("cmd {id}"),
+            is_sandboxed: false,
+            asker: None,
+        }
+    }
+
+    fn approval_id(engine: &ChatEngine) -> Option<&str> {
+        engine.pending_approval.as_ref().map(|a| a.id.as_str())
+    }
+
+    #[tokio::test]
+    async fn resolving_a_waiting_approval_keeps_the_one_on_screen() {
+        let (mut engine, _rx) = test_engine().await;
+        engine.handle_event(approval_event("a"));
+        engine.handle_event(approval_event("b"));
+        engine.handle_event(AppEvent::ApprovalResolved {
+            id: "b".into(),
+            approved: true,
+        });
+        assert_eq!(approval_id(&engine), Some("a"));
+        assert!(engine.approval_backlog.is_empty());
+    }
+
+    #[tokio::test]
+    async fn resolving_the_shown_approval_promotes_the_next() {
+        let (mut engine, _rx) = test_engine().await;
+        engine.handle_event(approval_event("a"));
+        engine.handle_event(approval_event("b"));
+        engine.handle_event(AppEvent::ApprovalResolved {
+            id: "a".into(),
+            approved: true,
+        });
+        assert_eq!(approval_id(&engine), Some("b"));
+    }
+
+    #[tokio::test]
+    async fn answering_an_approval_promotes_the_next() {
+        let (mut engine, _rx) = test_engine().await;
+        engine.handle_event(approval_event("a"));
+        engine.handle_event(approval_event("b"));
+        engine.approve();
+        assert_eq!(approval_id(&engine), Some("b"));
+    }
+
     #[tokio::test]
     async fn a_click_on_a_tool_header_opens_and_closes_it() {
         let (mut engine, _rx) = test_engine().await;
@@ -2529,7 +2610,11 @@ mod tests {
         scenario: chatty_core::services::Scenario,
     ) {
         let input = engine
-            .prepare_send(QueuedSend::message(message.to_string()), true)
+            .prepare_send(
+                QueuedSend::message(message.to_string()),
+                TurnKind::Human,
+                true,
+            )
             .expect("engine is ready and idle");
         let event_tx = engine.event_tx.clone();
         let turn = engine
@@ -2617,7 +2702,11 @@ mod tests {
     async fn a_message_sent_mid_turn_is_queued_and_runs_after_the_turn() {
         let (mut engine, mut event_rx) = test_engine().await;
         let input = engine
-            .prepare_send(QueuedSend::message("first".to_string()), true)
+            .prepare_send(
+                QueuedSend::message("first".to_string()),
+                TurnKind::Human,
+                true,
+            )
             .expect("engine is ready and idle");
         assert!(engine.is_streaming);
 
@@ -2661,7 +2750,11 @@ mod tests {
     async fn a_message_sent_mid_turn_lands_where_the_turn_took_it_in() {
         let (mut engine, _event_rx) = test_engine().await;
         let input = engine
-            .prepare_send(QueuedSend::message("first".to_string()), true)
+            .prepare_send(
+                QueuedSend::message("first".to_string()),
+                TurnKind::Human,
+                true,
+            )
             .expect("engine is ready and idle");
         let inbox = input.steer.clone().expect("a local turn takes messages in");
 
@@ -2717,7 +2810,11 @@ mod tests {
     async fn a_background_note_mid_turn_lands_at_the_next_step_as_a_note() {
         let (mut engine, _event_rx) = test_engine().await;
         let input = engine
-            .prepare_send(QueuedSend::message("build it".to_string()), true)
+            .prepare_send(
+                QueuedSend::message("build it".to_string()),
+                TurnKind::Human,
+                true,
+            )
             .unwrap();
         let inbox = input.steer.clone().expect("a local turn takes notes in");
 
@@ -2792,7 +2889,11 @@ mod tests {
             .set_shell_session(Some(Arc::clone(&shell)));
         engine.enable_background_tasks();
         let _ = engine
-            .prepare_send(QueuedSend::message("run the tests".to_string()), true)
+            .prepare_send(
+                QueuedSend::message("run the tests".to_string()),
+                TurnKind::Human,
+                true,
+            )
             .unwrap();
         assert!(
             shell.background_available(),
@@ -2832,7 +2933,11 @@ mod tests {
     async fn unqueue_never_takes_back_a_background_note() {
         let (mut engine, _event_rx) = test_engine().await;
         let _ = engine
-            .prepare_send(QueuedSend::message("build it".to_string()), true)
+            .prepare_send(
+                QueuedSend::message("build it".to_string()),
+                TurnKind::Human,
+                true,
+            )
             .unwrap();
         engine.handle_event(background_note("bg-1"));
         assert_eq!(engine.queued_count(), 1);
@@ -2908,7 +3013,11 @@ mod tests {
     async fn after_turn_sends_and_taking_the_queue_back() {
         let (mut engine, _event_rx) = test_engine().await;
         let _ = engine
-            .prepare_send(QueuedSend::message("first".to_string()), true)
+            .prepare_send(
+                QueuedSend::message("first".to_string()),
+                TurnKind::Human,
+                true,
+            )
             .unwrap();
         engine.send_after_turn("later".to_string());
         engine.send_message("steer".to_string());
@@ -2920,7 +3029,11 @@ mod tests {
         let (mut engine, _event_rx) = test_engine().await;
         engine.execution_settings.mid_turn_messages = false;
         let input = engine
-            .prepare_send(QueuedSend::message("first".to_string()), true)
+            .prepare_send(
+                QueuedSend::message("first".to_string()),
+                TurnKind::Human,
+                true,
+            )
             .unwrap();
         assert!(input.steer.is_none());
         engine.send_message("second".to_string());
@@ -2928,12 +3041,50 @@ mod tests {
         assert_eq!(engine.queued_count(), 1);
     }
 
+    /// AGE-1316: the sender says what a turn is; the text does not.
+    #[tokio::test]
+    async fn typed_text_that_starts_like_a_follow_up_is_the_persons_turn() {
+        // Only a human turn takes the team's first-turn instruction, so
+        // whether it was taken shows the kind the send path gave the turn.
+        let (mut engine, _event_rx) = test_engine().await;
+        engine.pending_first_turn = Some("read_skill x and follow it.".to_string());
+        engine.send_message("DEADLINE: Friday, fix the login".to_string());
+        assert!(
+            engine.pending_first_turn.is_none(),
+            "typed text is the person's turn, whatever it starts with"
+        );
+        let bubble = engine
+            .transcript
+            .messages
+            .iter()
+            .find(|m| matches!(m.role, MessageRole::User))
+            .expect("the person's bubble")
+            .text();
+        assert_eq!(
+            bubble,
+            "read_skill x and follow it.\n\nDEADLINE: Friday, fix the login"
+        );
+
+        let (mut engine, _event_rx) = test_engine().await;
+        engine.pending_first_turn = Some("read_skill x and follow it.".to_string());
+        engine.send_protocol_follow_up("keep going".to_string());
+        assert!(engine.is_streaming, "the follow-up started a turn");
+        assert!(
+            engine.pending_first_turn.is_some(),
+            "a follow-up leaves the instruction for the person's turn"
+        );
+    }
+
     /// AGE-482: Stop keeps the queue; the turn's cancelled end fires nothing.
     #[tokio::test]
     async fn stop_holds_the_queue_until_the_user_sends_again() {
         let (mut engine, mut event_rx) = test_engine().await;
         let _ = engine
-            .prepare_send(QueuedSend::message("first".to_string()), true)
+            .prepare_send(
+                QueuedSend::message("first".to_string()),
+                TurnKind::Human,
+                true,
+            )
             .unwrap();
         engine.send_message("second".to_string());
         engine.stop_stream();
@@ -2963,7 +3114,11 @@ mod tests {
     async fn now_mid_turn_runs_the_interrupt_once_and_keeps_it() {
         let (mut engine, mut event_rx) = test_engine().await;
         let input = engine
-            .prepare_send(QueuedSend::message("first".to_string()), true)
+            .prepare_send(
+                QueuedSend::message("first".to_string()),
+                TurnKind::Human,
+                true,
+            )
             .expect("engine is ready and idle");
         engine.send_message("Y".to_string());
         assert_eq!(engine.queued_count(), 1);

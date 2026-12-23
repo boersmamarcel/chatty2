@@ -156,7 +156,7 @@ impl ChattyApp {
     fn send(&mut self, send: QueuedSend, cx: &mut Context<Self>) {
         let Some(conv_id) = self.active_conversation_id(cx) else {
             // No conversation yet: nothing can be streaming in it.
-            self.send_message_inner(send, true, cx);
+            self.send_message_inner(send, TurnKind::Human, cx);
             return;
         };
         // One writer per conversation (HX-13, AGE-2122): while another
@@ -336,7 +336,8 @@ impl ChattyApp {
         let withdrawn = matches!(decision, Decision::Withdrawn(_));
         match decision {
             Decision::Dispatch(next) => {
-                self.send_message_inner(next.message, !next.follow_up, cx);
+                let kind = next.turn_kind();
+                self.send_message_inner(next.message, kind, cx);
             }
             Decision::Cancel => {
                 // "Send now" keeps a running shell command going in the
@@ -402,12 +403,9 @@ impl ChattyApp {
         });
     }
 
-    fn send_message_inner(
-        &mut self,
-        send: QueuedSend,
-        show_in_transcript: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn send_message_inner(&mut self, send: QueuedSend, kind: TurnKind, cx: &mut Context<Self>) {
+        // A person's turn shows as their bubble; a follow-up does not.
+        let show_in_transcript = kind == TurnKind::Human;
         let QueuedSend {
             message,
             attachments,
@@ -749,11 +747,7 @@ impl ChattyApp {
                             attachments,
                             // Only a human turn resets the todo protocol;
                             // an injected follow-up keeps its turn's state.
-                            kind: if show_in_transcript {
-                                TurnKind::Human
-                            } else {
-                                TurnKind::ProtocolFollowUp
-                            },
+                            kind,
                             turn_budget: None,
                             delegation,
                             steer: steer_inbox,
@@ -1169,7 +1163,8 @@ impl ChattyApp {
             .get_mut(conv_id)
             .and_then(|mailbox| mailbox.turn_ended(end));
         if let Some(next) = next {
-            self.send_message_inner(next.message, !next.follow_up, cx);
+            let kind = next.turn_kind();
+            self.send_message_inner(next.message, kind, cx);
         }
         self.refresh_queue_view(conv_id, None, cx);
     }

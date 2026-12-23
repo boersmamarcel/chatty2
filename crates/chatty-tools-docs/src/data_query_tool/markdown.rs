@@ -20,7 +20,10 @@ pub(super) fn results_to_markdown(
     // Calling column_type() before query() panics for dynamic queries like
     // SELECT * FROM read_parquet(...) because DuckDB needs to scan the file
     // to determine the schema.
-    let describe_sql = format!("DESCRIBE ({})", sql);
+    let inner = sql.trim_end_matches(|c: char| c.is_whitespace() || c == ';');
+    let describe_sql = format!("DESCRIBE ({}\n)", inner);
+    // One bounded statement: the engine stops after max_rows + 1 rows.
+    let bounded_sql = format!("SELECT * FROM ({}\n) LIMIT {}", inner, max_rows as u64 + 1);
     let columns: Vec<ColumnInfo> = {
         let mut stmt = conn
             .prepare(&describe_sql)
@@ -47,7 +50,7 @@ pub(super) fn results_to_markdown(
     let column_count = columns.len();
 
     let mut stmt = conn
-        .prepare(sql)
+        .prepare(&bounded_sql)
         .map_err(|e| DataQueryError::QueryFailed(e.to_string()))?;
 
     let mut rows_data: Vec<Vec<String>> = Vec::new();

@@ -86,13 +86,18 @@ pub async fn shutdown_all() -> Result<()> {
 ///
 /// For Python code, the manager applies the following strategy:
 ///
-/// 1. **Monty fast path** — if [`MontySandbox::can_handle`] returns `true`
-///    and `python3` is available on the host, execute without Docker.
+/// 1. **Monty fast path** — if [`MontySandbox::can_handle`] returns `true`,
+///    run the host's `python3` inside the shell tool's sandbox (bubblewrap
+///    on Linux, sandbox-exec on macOS), without Docker. The sandbox is what
+///    protects the computer; `can_handle`'s import list and blocked words
+///    only decide whether the code needs Docker.
 ///    Typical latency: 5–50 ms (no container startup).
 ///
-/// 2. **Docker fallback** — if Monty is unavailable, the code uses
-///    unsupported imports, or Monty execution fails with a limitation
-///    signal, fall back to a Docker container automatically.
+/// 2. **Docker fallback** — if the sandbox cannot run here (Monty then
+///    returns an error and runs nothing), the code uses unsupported imports,
+///    or Monty execution fails with a limitation signal, fall back to a
+///    Docker container when `allow_docker_fallback` is on; otherwise the
+///    error goes back to the model.
 ///
 /// For all other languages (JavaScript, TypeScript, Rust, Bash), Docker is
 /// always used.
@@ -121,8 +126,9 @@ impl SandboxManager {
     /// If `expose_port` is specified and the existing container does not have that port
     /// published, the container is recreated (state is reset for that language).
     ///
-    /// For Python, [`MontySandbox`] is tried first as a zero-Docker fast path;
-    /// execution falls through to Docker on any limitation or failure.
+    /// For Python, [`MontySandbox`] is tried first as a zero-Docker fast path
+    /// inside the shell's sandbox; execution falls through to Docker on any
+    /// limitation or failure (including no sandbox here) when that is allowed.
     pub async fn execute(
         &self,
         code: &str,
@@ -175,9 +181,9 @@ impl SandboxManager {
 
     /// Attempt to run Python code via [`MontySandbox`].
     ///
-    /// Returns `Err` if `python3` is not installed, the code exceeds resource
-    /// limits, or any other execution failure occurs that should be retried
-    /// with Docker.
+    /// Returns `Err` if the sandbox cannot run here, `python3` is not
+    /// installed, the code exceeds resource limits, or any other execution
+    /// failure occurs that should be retried with Docker.
     async fn try_monty(&self, code: &str) -> Result<ExecutionResult> {
         let sandbox = MontySandbox::new(self.config.clone());
         let result = sandbox.execute(code, &Language::Python).await?;

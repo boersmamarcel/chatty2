@@ -76,6 +76,12 @@ pub struct ExecutionSettingsModel {
     /// not start under `no_new_privs`. Off by default.
     #[serde(default)]
     pub browser_no_sandbox: bool,
+    /// Run `execute_code`'s simple Python without the shell's sandbox
+    /// (AGE-524). For a hosted guest only: the VM is the sandbox, and there
+    /// is no bubblewrap in it. Off by default, and no screen offers it: on a
+    /// person's own computer it would let the code read their files.
+    #[serde(default)]
+    pub code_no_sandbox: bool,
     /// Route every non-loopback browser request through this upstream HTTP
     /// proxy (e.g. `http://172.16.0.1:8090`) instead of resolving names
     /// locally (AGE-1912). The address policy is then the upstream's job.
@@ -361,6 +367,7 @@ impl Default for ExecutionSettingsModel {
             git_enabled: false,            // Opt-in: requires workspace with git repo
             browser_enabled: false,        // Opt-in: may download a Chrome build on first use
             browser_no_sandbox: false,
+            code_no_sandbox: false,
             browser_upstream_proxy: None,
             browser_upstream_token: None,
             browser_trace_path: None,

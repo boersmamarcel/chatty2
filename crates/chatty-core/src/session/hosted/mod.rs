@@ -237,9 +237,10 @@ impl HostedSession {
         let remote_id = self.remote_id.clone();
         self.cancel_flag = Some(cancel_flag.clone());
         self.turn_active.store(true, Ordering::Relaxed);
-        let turn_active = self.turn_active.clone();
+        let guard = TurnFlagGuard::new(self.turn_active.clone());
 
         Ok(async move {
+            let mut guard = guard;
             emit(SessionEvent::TurnStarted);
             let uploaded = match uploads {
                 Some((dir, paths)) => {
@@ -261,7 +262,7 @@ impl HostedSession {
                     SessionEvent::TurnEnded => {
                         if !ended {
                             ended = true;
-                            turn_active.store(false, Ordering::Relaxed);
+                            guard.release();
                             emit(SessionEvent::TurnEnded);
                         }
                     }
@@ -299,7 +300,7 @@ impl HostedSession {
                 // Released before `TurnEnded`, so an owner that starts the next
                 // turn from its finalize — which the todo protocol's follow-up
                 // does — is not refused by a turn that has already finished.
-                turn_active.store(false, Ordering::Relaxed);
+                guard.release();
                 // The local session emits `TurnEnded` on every path, including
                 // the ones where the stream never opened. A hosted turn that
                 // the server never accepted must look the same to the owner,
@@ -438,9 +439,10 @@ impl HostedSession {
         let remote_id = self.remote_id.clone();
         self.cancel_flag = Some(cancel_flag.clone());
         self.turn_active.store(true, Ordering::Relaxed);
-        let turn_active = self.turn_active.clone();
+        let guard = TurnFlagGuard::new(self.turn_active.clone());
 
         Ok(async move {
+            let mut guard = guard;
             emit(SessionEvent::TurnStarted);
             let outcome = drive_attach(
                 &http,
@@ -454,7 +456,7 @@ impl HostedSession {
                 &frame_sink,
             )
             .await;
-            turn_active.store(false, Ordering::Relaxed);
+            guard.release();
             emit(SessionEvent::TurnEnded);
             outcome
         })
@@ -540,6 +542,37 @@ impl HostedSession {
                     AnswerOutcome::Failed(format!("{error:#}"))
                 }
             }
+        }
+    }
+}
+
+/// Clears a session's busy flag when the turn future that owns it is dropped,
+/// so a dropped, never-polled or half-run future (Stop) cannot leave the
+/// session refusing every later turn. `release` clears it early and marks it
+/// done, so a later drop does not clear a flag the next turn has set.
+struct TurnFlagGuard {
+    flag: Arc<AtomicBool>,
+    released: bool,
+}
+
+impl TurnFlagGuard {
+    fn new(flag: Arc<AtomicBool>) -> Self {
+        Self {
+            flag,
+            released: false,
+        }
+    }
+
+    fn release(&mut self) {
+        self.flag.store(false, Ordering::Relaxed);
+        self.released = true;
+    }
+}
+
+impl Drop for TurnFlagGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            self.flag.store(false, Ordering::Relaxed);
         }
     }
 }

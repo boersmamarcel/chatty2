@@ -94,6 +94,9 @@ pub struct SandboxConfig {
     pub docker_host: Option<String>,
     /// Allow Docker fallback when Monty cannot handle the request.
     pub allow_docker_fallback: bool,
+    /// The machine is itself the sandbox (a hosted guest VM): run simple
+    /// Python directly, without the shell's sandbox (default: false).
+    pub machine_is_sandbox: bool,
     /// Maximum tool output bytes returned to the model across stdout/stderr.
     pub max_output_bytes: usize,
 }
@@ -110,6 +113,7 @@ impl Default for SandboxConfig {
             expose_ports: vec![],
             docker_host: None,
             allow_docker_fallback: true,
+            machine_is_sandbox: false,
             max_output_bytes: 4096,
         }
     }

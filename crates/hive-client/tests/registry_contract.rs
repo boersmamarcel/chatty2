@@ -368,6 +368,136 @@ async fn download_certified_by_another_root_or_for_another_module_is_refused() {
     }
 }
 
+// ── Version manifest lookup (AGE-3614) ────────────────────────────────────
+
+/// Serve `m@1.0.0` as [`WASM`] with a valid chain.
+async fn serve_download_m(server: &MockServer) {
+    let mut response = ResponseTemplate::new(200).set_body_bytes(WASM.to_vec());
+    for (name, value) in chain_headers(ROOT_SEED, "m", "1.0.0", WASM) {
+        response = response.insert_header(name.as_str(), value.as_str());
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/modules/m/1.0.0"))
+        .respond_with(response)
+        .mount(server)
+        .await;
+}
+
+fn version_item(version: &str, manifest: Value) -> Value {
+    json!({
+        "module_name": "m",
+        "version": version,
+        "wasm_hash": "00",
+        "wasm_size_bytes": 1,
+        "manifest": manifest,
+        "published_at": "2026-09-28T10:39:39Z",
+        "signature": null,
+        "publisher_public_key": null,
+    })
+}
+
+fn version_page(page: i64, total: i64, items: Vec<Value>) -> Value {
+    json!({ "items": items, "page": page, "per_page": 20, "total": total })
+}
+
+/// 20 versions that are not `1.0.0`.
+fn other_versions() -> Vec<Value> {
+    (0..20)
+        .map(|i| version_item(&format!("2.{i}.0"), json!({ "name": "m" })))
+        .collect()
+}
+
+async fn download_m(
+    server: &MockServer,
+) -> Result<hive_client::models::DownloadResult, hive_client::ClientError> {
+    anonymous(server)
+        .with_local_root_key(&root_hex(ROOT_SEED))
+        .download("m", "1.0.0")
+        .await
+}
+
+/// A failing versions lookup fails the download instead of returning it
+/// with a `Null` manifest.
+#[tokio::test]
+async fn download_fails_when_the_versions_lookup_fails() {
+    let server = MockServer::start().await;
+    serve_download_m(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/modules/m/versions"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let err = download_m(&server).await.unwrap_err();
+    assert!(
+        matches!(err, hive_client::ClientError::Http { status: 500, .. }),
+        "{err}"
+    );
+}
+
+/// An older version on page 2 is found by reading on past page 1.
+#[tokio::test]
+async fn download_reads_the_manifest_from_a_later_page() {
+    let server = MockServer::start().await;
+    serve_download_m(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/modules/m/versions"))
+        .and(query_param("page", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(version_page(
+            1,
+            21,
+            other_versions(),
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let manifest = json!({ "name": "m", "version": "1.0.0", "mcp": true });
+    Mock::given(method("GET"))
+        .and(path("/api/modules/m/versions"))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(version_page(
+            2,
+            21,
+            vec![version_item("1.0.0", manifest.clone())],
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let download = download_m(&server).await.unwrap();
+    assert_eq!(download.manifest, manifest);
+}
+
+/// A version on no page fails the download.
+#[tokio::test]
+async fn download_fails_when_the_version_is_on_no_page() {
+    let server = MockServer::start().await;
+    serve_download_m(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/modules/m/versions"))
+        .and(query_param("page", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(version_page(
+            1,
+            21,
+            other_versions(),
+        )))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/modules/m/versions"))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(version_page(
+            2,
+            21,
+            vec![version_item("0.9.0", json!({ "name": "m" }))],
+        )))
+        .mount(&server)
+        .await;
+    let err = download_m(&server).await.unwrap_err();
+    assert!(
+        matches!(err, hive_client::ClientError::NotFound(_)),
+        "{err}"
+    );
+}
+
 // ── Credits, usage, billing sessions ──────────────────────────────────────
 
 #[tokio::test]

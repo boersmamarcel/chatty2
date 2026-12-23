@@ -235,6 +235,7 @@ impl ChatEngine {
         self.last_turn_usage = None;
         self.pin_to_bottom();
         self.pending_approval = None;
+        self.approval_backlog.clear();
         self.pending_clarification = None;
         self.session.clarifications().cancel_all();
         self.model_picker = None;
@@ -385,6 +386,9 @@ impl ChatEngine {
         let canonical = self.resolve_directory(directory)?;
         let canonical_str = canonical.to_string_lossy().to_string();
         self.execution_settings.workspace_dir = Some(canonical_str.clone());
+        if let Some(broker) = self.broker.as_ref() {
+            broker.set_workspace_root(Some(canonical_str.clone()));
+        }
         self.refresh_workspace_context();
         self.session.set_conversation(None);
         self.is_ready = false;
@@ -416,6 +420,9 @@ impl ChatEngine {
 
         let workspace_str = new_workspace.to_string_lossy().to_string();
         self.execution_settings.workspace_dir = Some(workspace_str.clone());
+        if let Some(broker) = self.broker.as_ref() {
+            broker.set_workspace_root(Some(workspace_str.clone()));
+        }
         self.refresh_workspace_context();
         self.session.set_conversation(None);
         self.is_ready = false;
@@ -1204,5 +1211,76 @@ mod tests {
             ["local-coder", "local-reviewer"],
             "the run's agent build still sees the team's roster"
         );
+    }
+    /// AGE-3616: `/cd` and `/add-dir` tell the broker, so workers started
+    /// after them work where the leader now works.
+    #[tokio::test]
+    async fn changing_the_workspace_tells_the_broker() {
+        use crate::engine::ChatEngineConfig;
+        use chatty_core::services::StreamSurface;
+        use chatty_core::settings::models::models_store::ModelConfig;
+        use chatty_core::settings::models::module_settings::ModuleSettingsModel;
+        use chatty_core::settings::models::providers_store::{ProviderConfig, ProviderType};
+        use chatty_core::settings::models::{ExecutionSettingsModel, ModelsModel};
+
+        #[derive(Default)]
+        struct RecordingBroker {
+            roots: std::sync::Mutex<Vec<Option<String>>>,
+        }
+        impl chatty_core::services::lazy_broker::LazyBroker for RecordingBroker {
+            fn bound_sockets(&self) -> Vec<std::path::PathBuf> {
+                Vec::new()
+            }
+            fn set_workspace_root(&self, root: Option<String>) {
+                self.roots.lock().unwrap().push(root);
+            }
+        }
+
+        let broker = std::sync::Arc::new(RecordingBroker::default());
+        let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut engine = ChatEngine::new(
+            ChatEngineConfig {
+                model_config: ModelConfig::new(
+                    "m1".to_string(),
+                    "Test Model".to_string(),
+                    ProviderType::Ollama,
+                    "llama3.2".to_string(),
+                ),
+                provider_config: ProviderConfig::new("Ollama".to_string(), ProviderType::Ollama),
+                execution_settings: ExecutionSettingsModel::default(),
+                module_settings: ModuleSettingsModel::default(),
+                broker: Some(broker.clone()),
+                models: ModelsModel::default(),
+                providers: Vec::new(),
+                mcp_service: None,
+                memory_service: None,
+                search_settings: None,
+                embedding_service: None,
+                user_secrets: Vec::new(),
+                remote_agents: Vec::new(),
+                spec: chatty_core::agent_spec::AgentSpec::named("chatty"),
+                team: None,
+                runs_as_spec: false,
+                is_sub_agent: false,
+                services_loaded: true,
+                surface: StreamSurface::InteractiveTui,
+            },
+            event_tx,
+        );
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let cd = engine
+            .set_working_directory(&dir.path().to_string_lossy())
+            .expect("cd works");
+        assert_eq!(*broker.roots.lock().unwrap(), vec![Some(cd.clone())]);
+
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).expect("a sub dir");
+        let added = engine
+            .add_allowed_directory(&sub.to_string_lossy())
+            .expect("add-dir works");
+        let roots = broker.roots.lock().unwrap();
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[1], Some(added));
     }
 }

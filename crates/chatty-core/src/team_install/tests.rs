@@ -91,6 +91,26 @@ impl Registry {
             )
             .mount(&self.server)
             .await;
+        // The version list `finalize_download` reads the manifest from.
+        Mock::given(method("GET"))
+            .and(path(format!("/api/modules/{module}/versions")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "items": [{
+                    "module_name": module,
+                    "version": version,
+                    "wasm_hash": sha256(wasm),
+                    "wasm_size_bytes": wasm.len(),
+                    "manifest": { "name": module, "version": version },
+                    "published_at": "2026-09-28T10:39:39Z",
+                    "signature": null,
+                    "publisher_public_key": null,
+                }],
+                "page": 1,
+                "per_page": 20,
+                "total": 1,
+            })))
+            .mount(&self.server)
+            .await;
         LockedPlugin {
             module: module.to_string(),
             requirement: "*".to_string(),

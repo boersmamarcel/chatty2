@@ -721,3 +721,51 @@ async fn query_data_accepts_sql_as_alias_of_query() {
     assert_eq!(outputs[0].row_count, outputs[1].row_count);
     assert_eq!(outputs[0].markdown_table, outputs[1].markdown_table);
 }
+
+async fn tool_in(dir: &std::path::Path) -> QueryDataTool {
+    let service = Arc::new(FileSystemService::new(dir.to_str().unwrap()).await.unwrap());
+    QueryDataTool::new(service)
+}
+
+async fn run_query(tool: &QueryDataTool, query: &str, max_rows: u32) -> QueryDataOutput {
+    tool.call(
+        &mut ToolContext::new(),
+        QueryDataArgs {
+            query: query.to_string(),
+            max_rows: Some(max_rows),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn query_data_keeps_plain_text_values_in_the_select_list() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("t.csv"), "title\na\nb\n").unwrap();
+    let tool = tool_in(dir.path()).await;
+
+    let out = run_query(&tool, "SELECT title, '?' AS q FROM 't.csv'", 10).await;
+    assert_eq!(out.row_count, 2);
+    assert!(out.preview.rows.iter().all(|r| r[1] == "?"));
+
+    let out = run_query(&tool, "SELECT title, 'N/A' AS status FROM 't.csv'", 10).await;
+    assert_eq!(out.row_count, 2);
+    assert!(out.preview.rows.iter().all(|r| r[1] == "N/A"));
+}
+
+#[tokio::test]
+async fn query_data_bounds_the_query_by_max_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = tool_in(dir.path()).await;
+    let start = std::time::Instant::now();
+    let out = run_query(&tool, "SELECT * FROM range(300000000)", 5).await;
+    assert_eq!(out.row_count, 5);
+    assert!(out.truncated);
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+
+    let out = run_query(&tool, "SELECT 1 AS x;", 5).await;
+    assert_eq!(out.row_count, 1);
+    let out = run_query(&tool, "SELECT 1 AS x -- note", 5).await;
+    assert_eq!(out.row_count, 1);
+}

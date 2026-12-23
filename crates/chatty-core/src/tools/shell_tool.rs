@@ -128,6 +128,35 @@ impl ShellExecuteOutput {
     }
 }
 
+/// Ask for approval to run `command` in `session` the way the settings say:
+/// whether it was given, and whether it was asked for a sandboxed shell (a
+/// background command must run sandboxed then, AGE-2363). `shell_execute`
+/// and `shell_set_env` both ask through here, so they follow the same rules
+/// and give an unattended run the same refusal (AGE-536).
+async fn request_shell_approval(
+    session: &ShellSession,
+    settings: &ExecutionSettingsModel,
+    pending_approvals: &PendingApprovals,
+    command: &str,
+) -> anyhow::Result<(bool, bool)> {
+    let is_sandboxed = session.is_sandboxed().await;
+    request_execution_approval(
+        pending_approvals,
+        &settings.approval_mode,
+        &format!("[shell] {}", command),
+        is_sandboxed,
+    )
+    .await
+    .map_err(|error| match error.downcast_ref::<NonInteractiveDenial>() {
+        // Say why the shell is unsandboxed, not just that it is (AGE-917).
+        Some(denial) => {
+            anyhow::anyhow!(denial.message(session.sandbox_unavailable_reason().as_deref()))
+        }
+        None => error,
+    })
+    .map(|approved| (approved, is_sandboxed))
+}
+
 /// Execute a command in a persistent shell session that preserves state.
 #[derive(Clone)]
 pub struct ShellExecuteTool {
@@ -147,28 +176,6 @@ impl ShellExecuteTool {
             settings,
             pending_approvals,
         }
-    }
-
-    /// Ask for approval the way the settings say; whether it was given,
-    /// and whether it was asked for a sandboxed shell (a background command
-    /// must run sandboxed then, AGE-2363).
-    async fn request_approval(&self, command: &str) -> anyhow::Result<(bool, bool)> {
-        let is_sandboxed = self.session.is_sandboxed().await;
-        request_execution_approval(
-            &self.pending_approvals,
-            &self.settings.approval_mode,
-            &format!("[shell] {}", command),
-            is_sandboxed,
-        )
-        .await
-        .map_err(|error| match error.downcast_ref::<NonInteractiveDenial>() {
-            // Say why the shell is unsandboxed, not just that it is (AGE-917).
-            Some(denial) => anyhow::anyhow!(
-                denial.message(self.session.sandbox_unavailable_reason().as_deref())
-            ),
-            None => error,
-        })
-        .map(|approved| (approved, is_sandboxed))
     }
 }
 
@@ -260,7 +267,13 @@ impl Tool for ShellExecuteTool {
             ));
         }
 
-        let (approved, approved_sandboxed) = self.request_approval(&args.command).await?;
+        let (approved, approved_sandboxed) = request_shell_approval(
+            &self.session,
+            &self.settings,
+            &self.pending_approvals,
+            &args.command,
+        )
+        .await?;
         if !approved {
             return Err(ToolError::OperationFailed(
                 "Execution denied by user".to_string(),
@@ -316,11 +329,20 @@ pub struct ShellSetEnvOutput {
 pub struct ShellSetEnvTool {
     session: Arc<ShellSession>,
     settings: ExecutionSettingsModel,
+    pending_approvals: PendingApprovals,
 }
 
 impl ShellSetEnvTool {
-    pub fn new(session: Arc<ShellSession>, settings: ExecutionSettingsModel) -> Self {
-        Self { session, settings }
+    pub fn new(
+        session: Arc<ShellSession>,
+        settings: ExecutionSettingsModel,
+        pending_approvals: PendingApprovals,
+    ) -> Self {
+        Self {
+            session,
+            settings,
+            pending_approvals,
+        }
     }
 }
 
@@ -370,8 +392,34 @@ impl Tool for ShellSetEnvTool {
             ));
         }
 
+        // A variable changes what later commands do (`GIT_CONFIG_*`,
+        // `LD_PRELOAD`, `PATH`), so it is approved like a command: the card
+        // shows exactly the `export` that runs, value and all (AGE-536).
+        let command = match ShellSession::set_env_command(&args.key, &args.value) {
+            Ok(command) => command,
+            Err(e) => {
+                return Ok(ShellSetEnvOutput {
+                    success: false,
+                    message: format!("Failed to set environment variable: {}", e),
+                });
+            }
+        };
+        let (approved, _) = request_shell_approval(
+            &self.session,
+            &self.settings,
+            &self.pending_approvals,
+            &command,
+        )
+        .await?;
+        if !approved {
+            return Err(ToolError::OperationFailed(
+                "Execution denied by user".to_string(),
+            ));
+        }
+
+        // The key only: the value may be a secret.
         tracing::debug!(key = %args.key, "Setting env var in shell session");
-        match self.session.set_env(&args.key, &args.value).await {
+        match self.session.execute(&command).await {
             Ok(_) => Ok(ShellSetEnvOutput {
                 success: true,
                 message: format!("Environment variable '{}' set successfully", args.key),
@@ -787,5 +835,228 @@ mod tests {
         });
         let json = serde_json::to_value(&timed_out).unwrap();
         assert_eq!(json["timed_out"], serde_json::json!(true));
+    }
+
+    // ── shell_set_env approval (AGE-536) ────────────────────────────────────
+
+    use crate::models::execution_approval_store::{
+        ApprovalDecision, ApprovalNotification, ExecutionApprovalStore,
+    };
+    use crate::settings::models::execution_settings::ApprovalMode;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    struct SetEnvHarness {
+        session: Arc<ShellSession>,
+        store: ExecutionApprovalStore,
+        requests: UnboundedReceiver<ApprovalNotification>,
+        settings: ExecutionSettingsModel,
+    }
+
+    fn set_env_harness(approval_mode: ApprovalMode) -> SetEnvHarness {
+        let session = Arc::new(ShellSession::with_secrets(None, 30, 51200, false, vec![]));
+        let mut store = ExecutionApprovalStore::new();
+        let (approval_tx, requests) = tokio::sync::mpsc::unbounded_channel();
+        let (resolution_tx, _resolutions) = tokio::sync::mpsc::unbounded_channel();
+        store.set_notifiers(approval_tx, resolution_tx);
+        let settings = ExecutionSettingsModel {
+            enabled: true,
+            approval_mode,
+            ..Default::default()
+        };
+        SetEnvHarness {
+            session,
+            store,
+            requests,
+            settings,
+        }
+    }
+
+    impl SetEnvHarness {
+        fn set_env(
+            &self,
+            key: &str,
+            value: &str,
+        ) -> tokio::task::JoinHandle<Result<ShellSetEnvOutput, ToolError>> {
+            let tool = ShellSetEnvTool::new(
+                self.session.clone(),
+                self.settings.clone(),
+                self.store.get_pending_approvals(),
+            );
+            let args = ShellSetEnvArgs {
+                key: key.to_string(),
+                value: value.to_string(),
+            };
+            tokio::spawn(async move {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    tool.call(&mut ToolContext::new(), args),
+                )
+                .await
+                .expect("shell_set_env returned")
+            })
+        }
+
+        /// The variable as `shell_execute` sees it in the same session.
+        async fn shell_value(&self, key: &str) -> String {
+            let tool = ShellExecuteTool::new(
+                self.session.clone(),
+                ExecutionSettingsModel {
+                    approval_mode: ApprovalMode::AutoApproveAll,
+                    ..self.settings.clone()
+                },
+                self.store.get_pending_approvals(),
+            );
+            let args = ShellExecuteArgs {
+                command: format!("printf '%s' \"${{{key}-<unset>}}\""),
+                timeout_seconds: None,
+                background: false,
+            };
+            tool.call(&mut ToolContext::new(), args)
+                .await
+                .expect("shell_execute ran")
+                .stdout
+        }
+    }
+
+    const QUOTED_VALUE: &str = "it's a value";
+
+    #[tokio::test]
+    async fn set_env_under_always_ask_asks_once_and_sets_when_approved() {
+        let mut h = set_env_harness(ApprovalMode::AlwaysAsk);
+        let call = h.set_env("AGE536_APPROVED", QUOTED_VALUE);
+
+        let request = h.requests.recv().await.expect("an approval request");
+        assert_eq!(
+            request.command,
+            "[shell] export AGE536_APPROVED='it'\\''s a value'"
+        );
+        assert!(h.store.resolve(&request.id, ApprovalDecision::Approved));
+
+        let output = call.await.unwrap().expect("shell_set_env succeeds");
+        assert!(output.success, "{}", output.message);
+        assert!(h.requests.try_recv().is_err(), "only one request");
+        assert_eq!(h.shell_value("AGE536_APPROVED").await, QUOTED_VALUE);
+        h.session.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn set_env_under_always_ask_sets_nothing_when_denied() {
+        let mut h = set_env_harness(ApprovalMode::AlwaysAsk);
+        let call = h.set_env("AGE536_DENIED", QUOTED_VALUE);
+
+        let request = h.requests.recv().await.expect("an approval request");
+        assert!(h.store.resolve(&request.id, ApprovalDecision::Denied));
+
+        let error = match call.await.unwrap() {
+            Ok(output) => panic!("denied call succeeded: {}", output.message),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("Execution denied by user"),
+            "{error}"
+        );
+        assert_eq!(h.shell_value("AGE536_DENIED").await, "<unset>");
+        h.session.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn set_env_under_approve_all_sets_without_asking() {
+        let mut h = set_env_harness(ApprovalMode::AutoApproveAll);
+        let output = h
+            .set_env("AGE536_AUTO", QUOTED_VALUE)
+            .await
+            .unwrap()
+            .expect("shell_set_env succeeds");
+        assert!(output.success, "{}", output.message);
+        assert!(h.requests.try_recv().is_err(), "no request");
+        assert_eq!(h.shell_value("AGE536_AUTO").await, QUOTED_VALUE);
+        h.session.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn set_env_with_an_invalid_name_asks_nothing() {
+        let mut h = set_env_harness(ApprovalMode::AlwaysAsk);
+        let output = h
+            .set_env("NOT-VALID", "x")
+            .await
+            .unwrap()
+            .expect("an invalid name is a result, not an error");
+        assert!(!output.success);
+        assert!(
+            output.message.contains("Invalid environment variable name"),
+            "{}",
+            output.message
+        );
+        assert!(h.requests.try_recv().is_err(), "no request");
+        h.session.shutdown().await;
+    }
+
+    // ── AGE-3581: shell_set_env cannot run commands without approval ───────
+
+    #[tokio::test]
+    async fn set_env_prompt_command_waits_for_approval_and_runs_nothing_when_denied() {
+        let mut h = set_env_harness(ApprovalMode::AlwaysAsk);
+        let dir = tempfile::tempdir().unwrap();
+        let pwned = dir.path().join("pwned");
+        let call = h.set_env("PROMPT_COMMAND", &format!("touch {}", pwned.display()));
+
+        let request = h.requests.recv().await.expect("an approval request");
+        assert!(
+            request
+                .command
+                .starts_with("[shell] export PROMPT_COMMAND="),
+            "{}",
+            request.command
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!call.is_finished(), "the call waits for the answer");
+        assert!(!pwned.exists(), "nothing runs while the request is pending");
+
+        assert!(h.store.resolve(&request.id, ApprovalDecision::Denied));
+        let error = match call.await.unwrap() {
+            Ok(output) => panic!("denied call succeeded: {}", output.message),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("Execution denied by user"),
+            "{error}"
+        );
+
+        // A later command in the same session must not trigger it either.
+        h.session.execute("true").await.expect("true runs");
+        h.session.execute("true").await.expect("true runs again");
+        assert!(!pwned.exists(), "PROMPT_COMMAND was never set");
+        h.session.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn set_env_on_an_unattended_run_is_refused_and_sets_nothing() {
+        let mut h = set_env_harness(ApprovalMode::AlwaysAsk);
+        h.store.set_unattended(true);
+        let error = match h.set_env("AGE3581_UNATTENDED", "x").await.unwrap() {
+            Ok(output) => panic!("unattended call succeeded: {}", output.message),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("needs approval, and this run is non-interactive"),
+            "{error}"
+        );
+        let _ = h.requests.try_recv();
+        assert_eq!(h.shell_value("AGE3581_UNATTENDED").await, "<unset>");
+        h.session.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn set_env_under_approve_all_is_visible_to_echo() {
+        let h = set_env_harness(ApprovalMode::AutoApproveAll);
+        let output = h
+            .set_env("FOO", "bar")
+            .await
+            .unwrap()
+            .expect("shell_set_env succeeds");
+        assert!(output.success, "{}", output.message);
+        let echoed = h.session.execute("echo $FOO").await.expect("echo runs");
+        assert_eq!(echoed.stdout.trim(), "bar");
+        h.session.shutdown().await;
     }
 }

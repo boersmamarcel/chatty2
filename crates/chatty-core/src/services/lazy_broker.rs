@@ -76,6 +76,11 @@ pub trait LazyBroker: Send + Sync {
         anyhow::bail!("no broker is running '{to}'")
     }
 
+    /// The leader's workspace moved (`/cd`, `/add-dir`, an ACP session's
+    /// cwd): workers started from now on work there. Works before and after
+    /// the broker has started. The default ignores it.
+    fn set_workspace_root(&self, _root: Option<String>) {}
+
     /// Stop serving, if this ever started. A no-op otherwise (nothing to
     /// stop) — the default for a host whose lifecycle already tears the
     /// underlying gateway down some other way.

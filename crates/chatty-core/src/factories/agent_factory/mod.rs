@@ -369,7 +369,7 @@ impl AgentClient {
                     tracing::info!("Shell session tools enabled");
                     Some((
                         ShellExecuteTool::new(session.clone(), settings.clone(), approvals.clone()),
-                        ShellSetEnvTool::new(session.clone(), settings.clone()),
+                        ShellSetEnvTool::new(session.clone(), settings.clone(), approvals.clone()),
                         ShellCdTool::new(session.clone(), settings.clone()),
                         ShellStatusTool::new(session.clone()),
                         BackgroundTaskTool::new(session.clone(), settings.clone()),
@@ -1109,6 +1109,7 @@ impl AgentClient {
                     .as_ref()
                     .map(|s| s.docker_code_execution_enabled)
                     .unwrap_or(false),
+                machine_is_sandbox: exec_settings.as_ref().is_some_and(|s| s.code_no_sandbox),
                 max_output_bytes: exec_settings
                     .as_ref()
                     .map(|s| s.max_output_bytes.min(4096))

@@ -130,7 +130,7 @@ pub trait VirtualAgent: Send + Sync {
 
     /// The workspace a worker spawned for the root gets its tree under
     /// (BI-5). `None` — the default — isolates nothing.
-    fn workspace_root(&self) -> Option<&str> {
+    fn workspace_root(&self) -> Option<String> {
         None
     }
 

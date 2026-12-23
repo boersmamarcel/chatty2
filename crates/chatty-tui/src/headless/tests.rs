@@ -580,7 +580,7 @@ mod runner {
         }));
 
         let input = runner
-            .prepare_send("what is this?".to_string(), true)
+            .prepare_send("what is this?".to_string(), TurnKind::Human, true)
             .expect("runner is ready and idle");
         let scenario = chatty_core::services::scenarios()
             .into_iter()
@@ -647,6 +647,7 @@ mod runner {
         let follow_up = runner
             .prepare_send(
                 "Agent protocol follow-up: call verify_completion.".to_string(),
+                TurnKind::ProtocolFollowUp,
                 false,
             )
             .expect("runner is ready and idle");
@@ -662,7 +663,7 @@ mod runner {
 
         runner.is_streaming = false;
         let first = runner
-            .prepare_send("Fix the overdraft bug.".to_string(), true)
+            .prepare_send("Fix the overdraft bug.".to_string(), TurnKind::Human, true)
             .expect("runner is idle again");
         assert_eq!(first.kind, chatty_core::session::TurnKind::Human);
         assert_eq!(
@@ -684,7 +685,7 @@ mod runner {
 
         runner.is_streaming = false;
         let second = runner
-            .prepare_send("And the tests?".to_string(), true)
+            .prepare_send("And the tests?".to_string(), TurnKind::Human, true)
             .expect("runner is idle again");
         assert_eq!(text(&second), "And the tests?");
     }
@@ -923,6 +924,86 @@ mod runner {
             runner.transcript.messages.len() > messages_after_first_send,
             "send_message must succeed once the cancellation has completed"
         );
+    }
+
+    /// AGE-1316: the sender says what a turn is, not how its text starts.
+    #[tokio::test]
+    async fn a_persons_text_that_starts_like_a_follow_up_is_a_human_turn() {
+        let (mut runner, mut event_rx) = test_runner().await;
+        runner.scripted_turns = vec![answer_turn("on it")].into();
+        let kinds = runner.scripted_kinds.clone();
+        runner.send_message("DEADLINE: Friday, fix the login".to_string());
+        finish_turn(&mut runner, &mut event_rx).await;
+        assert_eq!(*kinds.lock().unwrap(), [TurnKind::Human]);
+    }
+
+    /// AGE-1316: the loop pivot, the deadline and the announced-step nudge
+    /// are shown in the transcript but are follow-ups; the progress check's
+    /// nudge keeps the kind `Human`.
+    #[tokio::test]
+    async fn chattys_own_messages_are_follow_ups_and_the_progress_nudge_is_human() {
+        let (mut runner, mut event_rx) = test_runner().await;
+        runner.scripted_turns = vec![
+            answer_turn("a"),
+            answer_turn("b"),
+            answer_turn("c"),
+            answer_turn("d"),
+        ]
+        .into();
+        let kinds = runner.scripted_kinds.clone();
+        let sent = |runner: &mut HeadlessRunner, send: &dyn Fn(&mut HeadlessRunner)| {
+            let before = runner.transcript.messages.len();
+            send(runner);
+            assert!(
+                runner.transcript.messages.len() > before,
+                "shown in the transcript"
+            );
+        };
+        sent(&mut runner, &|r| {
+            r.send_message_as(
+                "LOOP DETECTED: change approach".to_string(),
+                TurnKind::ProtocolFollowUp,
+            )
+        });
+        finish_turn(&mut runner, &mut event_rx).await;
+        sent(&mut runner, &|r| {
+            r.send_shown_follow_up("DEADLINE: wrap up".to_string())
+        });
+        finish_turn(&mut runner, &mut event_rx).await;
+        sent(&mut runner, &|r| {
+            r.send_shown_follow_up(ANNOUNCED_STEP_NUDGE.to_string())
+        });
+        finish_turn(&mut runner, &mut event_rx).await;
+        sent(&mut runner, &|r| {
+            r.send_message_as(
+                "PROGRESS CHECK: change approach".to_string(),
+                TurnKind::Human,
+            )
+        });
+        finish_turn(&mut runner, &mut event_rx).await;
+        assert_eq!(
+            *kinds.lock().unwrap(),
+            [
+                TurnKind::ProtocolFollowUp,
+                TurnKind::ProtocolFollowUp,
+                TurnKind::ProtocolFollowUp,
+                TurnKind::Human
+            ]
+        );
+    }
+
+    /// Let the running turn end: feed its events to the runner until
+    /// `StreamCompleted` clears `is_streaming`, then wait for its task, so
+    /// the session no longer holds the turn when the next one is sent.
+    async fn finish_turn(
+        runner: &mut HeadlessRunner,
+        event_rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+    ) {
+        while runner.is_streaming {
+            let event = event_rx.recv().await.expect("turn events");
+            runner.handle_event(event);
+        }
+        runner.settle_turn(std::time::Duration::from_secs(10)).await;
     }
 
     /// `n` model calls that each made one tool call, as the runner sees them.
@@ -1807,6 +1888,7 @@ mod runner {
             answer_turn("never reached"),
         ])
         .await;
+        let kinds = runner.scripted_kinds.clone();
 
         run_headless(runner, event_rx, CODING_TASK.to_string())
             .await
@@ -1817,6 +1899,34 @@ mod runner {
             3,
             "searching, nudged searching, then the last pass"
         );
+        assert_eq!(
+            kinds.lock().unwrap()[..2],
+            [TurnKind::Human, TurnKind::Human],
+            "the progress check's nudge stays a person's turn"
+        );
+    }
+
+    /// The progress check stops a turn that is still waiting on the model:
+    /// the cancel must not end the run before the last pass is sent.
+    #[tokio::test]
+    async fn a_stopped_open_stream_still_gets_the_last_pass() {
+        use chatty_core::services::agent_loop_guard::PROGRESS_WINDOW_TOOL_CALLS;
+        let mut second = searching_turn(2, PROGRESS_WINDOW_TOOL_CALLS + 5);
+        second.items.pop();
+        second.items.push(ScriptedItem::WaitForCancel);
+        let (runner, event_rx, started, _workspace) = scripted_runner(vec![
+            searching_turn(1, PROGRESS_WINDOW_TOOL_CALLS + 5),
+            second,
+            answer_turn("Last pass answer."),
+            answer_turn("never reached"),
+        ])
+        .await;
+
+        run_headless(runner, event_rx, CODING_TASK.to_string())
+            .await
+            .expect("the run exits 0");
+
+        assert_eq!(*started.lock().unwrap(), 3, "the last pass is sent");
     }
 
     /// An answer-file run still ends on final_answer once the file exists;
@@ -2498,6 +2608,7 @@ mod runner {
         ])
         .await;
         let inputs = runner.scripted_inputs.clone();
+        let kinds = runner.scripted_kinds.clone();
 
         run_headless(runner, event_rx, CODING_TASK.to_string())
             .await
@@ -2505,6 +2616,114 @@ mod runner {
 
         assert_eq!(*started.lock().unwrap(), 2, "the turn, then one nudge");
         assert_eq!(inputs.lock().unwrap()[1], ANNOUNCED_STEP_NUDGE);
+        assert_eq!(
+            *kinds.lock().unwrap(),
+            [TurnKind::Human, TurnKind::ProtocolFollowUp],
+            "the nudge is chatty's own follow-up"
+        );
+    }
+
+    /// AGE-1316: the late-game deadline `run_headless` sends is chatty's own
+    /// follow-up, though its text is shown like a person's message.
+    #[tokio::test]
+    async fn the_late_game_deadline_is_a_follow_up() {
+        let (mut runner, event_rx, _started, workspace) = scripted_runner(vec![
+            answer_turn("Still looking into it."),
+            answer_turn("The answer is 42."),
+            answer_turn("never reached"),
+            answer_turn("never reached"),
+        ])
+        .await;
+        runner.execution_settings.max_agent_turns = 3;
+        // The turn the deadline starts writes the answer, so the run ends
+        // there instead of asking for one past the scripted turns.
+        let answer = workspace.path().join("answer.txt");
+        let turns: Arc<Mutex<usize>> = Arc::default();
+        runner.set_event_observer(Arc::new(move |event| {
+            if matches!(event, chatty_core::session::SessionEvent::TurnStarted) {
+                let mut turns = turns.lock().unwrap();
+                *turns += 1;
+                if *turns == 2 {
+                    std::fs::write(&answer, "42").unwrap();
+                }
+            }
+        }));
+        let inputs = runner.scripted_inputs.clone();
+        let kinds = runner.scripted_kinds.clone();
+
+        let _ = run_headless(
+            runner,
+            event_rx,
+            "How many? Write ONLY the answer to /app/answer.txt".to_string(),
+        )
+        .await;
+
+        let inputs = inputs.lock().unwrap().clone();
+        let kinds = kinds.lock().unwrap().clone();
+        let at = inputs
+            .iter()
+            .position(|text| text.starts_with("DEADLINE:"))
+            .unwrap_or_else(|| panic!("the deadline was sent: {inputs:?}"));
+        assert_eq!(kinds[0], TurnKind::Human, "the task is a person's turn");
+        assert_eq!(
+            kinds[at],
+            TurnKind::ProtocolFollowUp,
+            "the deadline is chatty's own follow-up"
+        );
+    }
+
+    /// A turn that calls the same tool with the same arguments twice.
+    fn repeating_turn() -> Scenario {
+        let mut items = Vec::new();
+        for i in 0..2 {
+            let id = format!("call_repeat_{i}");
+            items.push(ScriptedItem::Chunk(StreamChunk::ToolCallStarted {
+                id: id.clone(),
+                name: "read_file".into(),
+            }));
+            items.push(ScriptedItem::Chunk(StreamChunk::ToolCallInput {
+                id: id.clone(),
+                arguments: r#"{"path":"src/lib.rs"}"#.into(),
+            }));
+            items.push(ScriptedItem::Chunk(StreamChunk::ToolCallResult {
+                id,
+                result: "fn f() {}".into(),
+            }));
+        }
+        items.push(ScriptedItem::Chunk(StreamChunk::Done));
+        Scenario {
+            name: "repeating",
+            progress: Vec::new(),
+            items,
+        }
+    }
+
+    /// AGE-1316: the loop pivot `run_headless` sends is a follow-up.
+    #[tokio::test]
+    async fn the_loop_pivot_is_a_follow_up() {
+        let (runner, event_rx, _started, _workspace) = scripted_runner(vec![
+            repeating_turn(),
+            answer_turn("Fixed the bug and the tests pass."),
+            answer_turn("never reached"),
+        ])
+        .await;
+        let inputs = runner.scripted_inputs.clone();
+        let kinds = runner.scripted_kinds.clone();
+
+        let _ = run_headless(runner, event_rx, CODING_TASK.to_string()).await;
+
+        let inputs = inputs.lock().unwrap().clone();
+        let kinds = kinds.lock().unwrap().clone();
+        let at = inputs
+            .iter()
+            .position(|text| text.starts_with("LOOP DETECTED"))
+            .unwrap_or_else(|| panic!("the pivot was sent: {inputs:?}"));
+        assert_eq!(kinds[0], TurnKind::Human);
+        assert_eq!(
+            kinds[at],
+            TurnKind::ProtocolFollowUp,
+            "the pivot is chatty's own follow-up"
+        );
     }
 
     #[tokio::test]

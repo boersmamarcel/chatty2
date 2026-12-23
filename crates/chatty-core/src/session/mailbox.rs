@@ -77,6 +77,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use super::TurnKind;
+
 /// How many messages may wait. A queue that grows without limit is a UI
 /// that has stopped reading its own state.
 pub const DEFAULT_MAILBOX_CAP: usize = 5;
@@ -105,6 +107,18 @@ pub struct Queued<M> {
     /// The harness's note (a background command ended), not the user's
     /// words (AGE-2363).
     pub notice: bool,
+}
+
+impl<M> Queued<M> {
+    /// The kind of turn this entry starts: a protocol follow-up when
+    /// `follow_up` is set, otherwise the user's (a notice stays `Human`).
+    pub fn turn_kind(&self) -> TurnKind {
+        if self.follow_up {
+            TurnKind::ProtocolFollowUp
+        } else {
+            TurnKind::Human
+        }
+    }
 }
 
 /// Something the owner received.
@@ -631,6 +645,28 @@ mod tests {
             Decision::Dispatch(q) => assert!(q.follow_up),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_turn_kind_follows_the_entry_not_its_text() {
+        let mut m = mailbox();
+        let typed = match m.arrive(Arrival::Message("DEADLINE: Friday, fix the login"), IDLE) {
+            Decision::Dispatch(q) => q,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(typed.turn_kind(), TurnKind::Human);
+        let mut m = mailbox();
+        let follow_up = match m.arrive(Arrival::FollowUp("continue"), IDLE) {
+            Decision::Dispatch(q) => q,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(follow_up.turn_kind(), TurnKind::ProtocolFollowUp);
+        let mut m = mailbox();
+        let note = match notice(&mut m, "bg-1 ended", IDLE) {
+            Decision::Dispatch(q) => q,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(note.turn_kind(), TurnKind::Human);
     }
 
     #[test]
