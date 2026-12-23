@@ -242,6 +242,15 @@ impl TurnMemory {
         user_text: String,
         history: &[Message],
     ) -> Option<Self> {
+        // A triggered turn carries outside event data (AGE-3619): move the
+        // extraction mark past its user message, so the next human turn's
+        // extraction never reads that data as something the owner said.
+        if settings.memory_enabled && matches!(kind, TurnKind::Triggered { .. }) && !delegated {
+            conversation
+                .memory_extract_mark()
+                .store(history.len() + 1, std::sync::atomic::Ordering::SeqCst);
+            return None;
+        }
         if !settings.memory_enabled || *kind != TurnKind::Human || delegated {
             return None;
         }
