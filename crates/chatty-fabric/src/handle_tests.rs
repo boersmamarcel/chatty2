@@ -281,3 +281,27 @@ fn a_reaped_worker_no_longer_serves_its_handle() {
     drop(ticket);
     assert_eq!(store.served_by("worker-0"), None);
 }
+
+/// A conversation over the cap ends its own handle and no other; one at the
+/// cap is kept.
+#[test]
+fn a_conversation_over_the_cap_ends_only_its_own_handle() {
+    let (clock, secs) = fake_clock();
+    let store = Arc::new(HandleStore::with_clock(clock));
+    task(&store, &key("small"), root_owned(), 1024 * 1024);
+    secs.fetch_add(10, Ordering::SeqCst);
+
+    let expected = store.status(&key("fat"));
+    let ticket = store.begin(key("fat"), root_owned(), &expected).unwrap();
+    assert!(!ticket.save(saved("fat", 33 * 1024 * 1024)));
+    drop(ticket);
+    assert!(matches!(store.status(&key("small")), HandleStatus::Live(_)));
+    assert_eq!(store.status(&key("fat")), HandleStatus::Ended);
+
+    // Exactly at the cap is not rejected by the new check.
+    let expected = store.status(&key("edge"));
+    let ticket = store.begin(key("edge"), root_owned(), &expected).unwrap();
+    let mut at_cap = saved("edge", 10);
+    at_cap.conversation.bytes = MAX_SAVED_BYTES_PER_CONVERSATION;
+    assert!(ticket.save(at_cap));
+}
