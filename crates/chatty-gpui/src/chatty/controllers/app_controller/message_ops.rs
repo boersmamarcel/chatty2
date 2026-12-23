@@ -488,7 +488,12 @@ impl ChattyApp {
 
         // Get active conversation and send message
         debug!("Spawning async task for LLM call");
+        let manager_for_failure = stream_manager.clone();
+        let chat_view_for_failure = chat_view.clone();
         let task = cx.spawn(async move |weak_ctrl, cx| -> anyhow::Result<()> {
+            // What was typed, to put back if the send fails before the turn.
+            let typed_text = message.clone();
+            let result: anyhow::Result<()> = async {
                 debug!("Async task started");
 
                 // PHASE 1: Ensure conversation exists (create if needed)
@@ -760,7 +765,20 @@ impl ChattyApp {
                     cx,
                 )
                 .await
-            });
+            }
+            .await;
+            let failed_conv = resolved_id.lock().ok().and_then(|id| id.clone());
+            cx.update(|app| {
+                end_failed_task(
+                    result,
+                    failed_conv.as_deref(),
+                    manager_for_failure.as_ref(),
+                    Some((&chat_view_for_failure, typed_text)),
+                    app,
+                )
+            })
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?
+        });
 
         // Register stream with StreamManager (owns task + cancel flag)
         if let Some(manager) = cx.try_global::<GlobalStreamManager>().and_then(|g| g.get()) {
@@ -1328,9 +1346,7 @@ impl ChattyApp {
         // silently losing what the user typed (AGE-243).
         if let Some(text) = rolled_back_text {
             chat_view.update(cx, |view, cx| {
-                view.chat_input_state().update(cx, |input, cx| {
-                    input.restore_draft_text(text, cx);
-                });
+                restore_rolled_back_text(view, &conv_id, text, cx);
             });
         }
 
@@ -1636,9 +1652,7 @@ impl ChattyApp {
         // silently losing what the user typed (AGE-243).
         if let Some(text) = rolled_back_text {
             chat_view.update(cx, |view, cx| {
-                view.chat_input_state().update(cx, |input, cx| {
-                    input.restore_draft_text(text, cx);
-                });
+                restore_rolled_back_text(view, &conv_id, text, cx);
             });
         }
 
@@ -1743,7 +1757,7 @@ impl ChattyApp {
         let ok = cx.update_global::<ConversationsStore, _>(|store, _cx| {
             let conv = store.get_conversation_mut(&conv_id)?;
 
-            if history_index == 0 || history_index >= conv.message_count() {
+            if !is_regenerable_index(history_index, conv.message_count()) {
                 return None;
             }
 
@@ -1785,40 +1799,55 @@ impl ChattyApp {
         let stream_manager = cx.try_global::<GlobalStreamManager>().and_then(|g| g.get());
 
         let conv_id_for_task = conv_id.clone();
+        let manager_for_failure = stream_manager.clone();
+        let failed_conv = conv_id.clone();
         let task = cx.spawn(async move |weak_ctrl, cx| -> anyhow::Result<()> {
-            debug!(conv_id = %conv_id, "Regeneration: starting new stream");
+            let result: anyhow::Result<()> = async {
+                debug!(conv_id = %conv_id, "Regeneration: starting new stream");
 
-            // Force sidebar to re-render
-            sidebar
-                .update(cx, |_sidebar, cx| {
-                    cx.notify();
+                // Force sidebar to re-render
+                sidebar
+                    .update(cx, |_sidebar, cx| {
+                        cx.notify();
+                    })
+                    .map_err(|e| warn!(error = ?e, "Failed to refresh sidebar"))
+                    .ok();
+
+                cx.update_global::<ConversationsStore, _>(|store, _cx| {
+                    if let Some(conv) = store.get_conversation(&conv_id)
+                        && let Ok(mut artifacts) = conv.pending_artifacts().lock()
+                    {
+                        artifacts.clear();
+                    }
                 })
-                .map_err(|e| warn!(error = ?e, "Failed to refresh sidebar"))
-                .ok();
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
 
-            cx.update_global::<ConversationsStore, _>(|store, _cx| {
-                if let Some(conv) = store.get_conversation(&conv_id)
-                    && let Ok(mut artifacts) = conv.pending_artifacts().lock()
-                {
-                    artifacts.clear();
-                }
+                // Re-run the user message at the tail of history: the session
+                // takes it from there rather than adding it again.
+                run_llm_stream(
+                    LlmStreamParams {
+                        conv_id,
+                        input: TurnInput::regenerate(),
+                        chat_view,
+                        stream_manager,
+                        cancel_flag: cancel_flag_for_loop,
+                        weak_ctrl,
+                    },
+                    cx,
+                )
+                .await
+            }
+            .await;
+            cx.update(|app| {
+                end_failed_task(
+                    result,
+                    Some(&failed_conv),
+                    manager_for_failure.as_ref(),
+                    None,
+                    app,
+                )
             })
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-
-            // Re-run the user message at the tail of history: the session
-            // takes it from there rather than adding it again.
-            run_llm_stream(
-                LlmStreamParams {
-                    conv_id,
-                    input: TurnInput::regenerate(),
-                    chat_view,
-                    stream_manager,
-                    cancel_flag: cancel_flag_for_loop,
-                    weak_ctrl,
-                },
-                cx,
-            )
-            .await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?
         });
 
         // Register stream with StreamManager
@@ -1830,6 +1859,64 @@ impl ChattyApp {
             error!("StreamManager not available for regeneration stream");
         }
     }
+}
+
+/// Whether a rolled-back turn's text goes back into the composer: only when
+/// the conversation that ended is the one on screen (AGE-3604).
+fn should_restore_composer(view_conversation: Option<&str>, ended_conversation: &str) -> bool {
+    view_conversation == Some(ended_conversation)
+}
+
+fn restore_rolled_back_text(
+    view: &mut ChatView,
+    conv_id: &str,
+    text: String,
+    cx: &mut Context<ChatView>,
+) {
+    if should_restore_composer(view.conversation_id().map(String::as_str), conv_id) {
+        view.chat_input_state().update(cx, |input, cx| {
+            input.restore_draft_text(text, cx);
+        });
+    } else {
+        info!(
+            conv_id = %conv_id,
+            "Rolled-back text not restored: another conversation is on screen"
+        );
+    }
+}
+
+/// Whether the clicked reply may be regenerated: only the last history entry
+/// is, because regeneration replaces the newest reply (AGE-3604).
+fn is_regenerable_index(history_index: usize, message_count: usize) -> bool {
+    history_index > 0 && history_index + 1 == message_count
+}
+
+/// The end of a send or regeneration task. A task that returned an error
+/// never reached a `StreamEnded`; end its stream here so the conversation is
+/// not left streaming for good, and give the typed text back (AGE-3604).
+fn end_failed_task(
+    result: anyhow::Result<()>,
+    conv_id: Option<&str>,
+    manager: Option<&Entity<crate::chatty::models::stream_manager::StreamManager>>,
+    restore: Option<(&Entity<ChatView>, String)>,
+    cx: &mut App,
+) -> anyhow::Result<()> {
+    let Err(e) = &result else {
+        return result;
+    };
+    error!(conv_id = ?conv_id, error = ?e, "Turn task failed before it ended its stream");
+    let Some(conv_id) = conv_id else {
+        return result;
+    };
+    if let Some(manager) = manager {
+        manager.update(cx, |mgr, cx| mgr.fail_stream(conv_id, cx));
+    }
+    if let Some((view, text)) = restore {
+        view.update(cx, |view, cx| {
+            restore_rolled_back_text(view, conv_id, text, cx)
+        });
+    }
+    result
 }
 
 /// The user message a browser handback turns into (AGE-379). Written to the
@@ -1958,5 +2045,57 @@ mod follow_up_tests {
         let placed = place_follow_up(&mut mailboxes, "A", false, true, send("continue"));
         assert!(matches!(placed, FollowUpPlacement::Route(_)));
         assert!(mailboxes.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod failed_turn_tests {
+    use super::{end_failed_task, is_regenerable_index, should_restore_composer};
+    use crate::chatty::models::stream_manager::StreamManager;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn composer_restores_only_on_the_conversation_that_ended() {
+        assert!(!should_restore_composer(Some("B"), "A"));
+        assert!(!should_restore_composer(None, "A"));
+        assert!(should_restore_composer(Some("A"), "A"));
+    }
+
+    #[test]
+    fn only_the_last_entry_can_be_regenerated() {
+        assert!(!is_regenerable_index(1, 4));
+        assert!(is_regenerable_index(3, 4));
+        assert!(!is_regenerable_index(0, 1));
+        assert!(!is_regenerable_index(4, 4));
+    }
+
+    #[gpui::test]
+    async fn a_task_that_fails_at_once_ends_its_stream(cx: &mut gpui::TestAppContext) {
+        let manager = cx.update(|cx| cx.new(|_cx| StreamManager::new()));
+        cx.update(|cx| {
+            manager.update(cx, |mgr, cx| {
+                let task = cx.background_executor().spawn(async { Ok(()) });
+                mgr.register_stream(
+                    "c1".into(),
+                    task,
+                    Arc::new(AtomicBool::new(false)),
+                    None,
+                    cx,
+                );
+            });
+        });
+        assert!(manager.read_with(cx, |m, _| m.is_streaming("c1")));
+        let result = cx.update(|cx| {
+            end_failed_task(
+                Err(anyhow::anyhow!("boom")),
+                Some("c1"),
+                Some(&manager),
+                None,
+                cx,
+            )
+        });
+        assert!(result.is_err());
+        assert!(!manager.read_with(cx, |m, _| m.is_streaming("c1")));
     }
 }
