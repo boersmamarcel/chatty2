@@ -1320,15 +1320,20 @@ async fn a_turn_the_owner_cancelled_on_a_silent_stream_ends_at_once() {
     let sink = seen.clone();
     let turn = session
         .begin_turn_with_flag(&TurnInput::text("hello"), cancel, move |event| {
-            if matches!(event, SessionEvent::Text(_)) {
-                flag.store(true, Ordering::Relaxed);
-            }
             sink.borrow_mut().push(event)
         })
         .expect("the turn starts");
-    tokio::time::timeout(std::time::Duration::from_secs(5), turn)
-        .await
-        .expect("the turn ends without the connection closing");
+    // The stop comes while the stream is silent: nothing arrives to wake
+    // the loop but its own poll.
+    let stop = async {
+        tokio::time::sleep(ms(300)).await;
+        flag.store(true, Ordering::Relaxed);
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(turn, stop)
+    })
+    .await
+    .expect("the turn ends without the connection closing");
 
     let events = seen.take();
     assert_eq!(error_count(&events), 0, "{events:?}");
