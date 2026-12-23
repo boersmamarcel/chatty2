@@ -70,6 +70,22 @@ const NEW_TAB_SETTLE_SECS: u64 = 2;
 /// `location.assign`; not a page-load wait.
 const CLICK_SETTLE_MS: u64 = 300;
 
+/// What to do with a new tab once its site gate was (or was not) set up.
+enum NewTabGate {
+    /// Gated (or no gate needed): track it, keeping the interceptor task.
+    Track(Option<JoinHandle<()>>),
+    /// The gate could not be set up: close the tab, never track it.
+    Close(BrowserError),
+}
+
+/// A gate failure on a new tab fails closed (AGE-3612).
+fn gate_new_tab(gate: Result<Option<JoinHandle<()>>, BrowserError>) -> NewTabGate {
+    match gate {
+        Ok(task) => NewTabGate::Track(task),
+        Err(e) => NewTabGate::Close(e),
+    }
+}
+
 /// The URL a newly opened tab settles on.
 ///
 /// A tab is created before it navigates, and reports `about:blank` until then
@@ -786,6 +802,21 @@ impl BrowserSession {
             return;
         };
 
+        // A tab the page opened is still paused before its first request.
+        // When requests are judged, there is no way to gate it before it
+        // resumes (Fetch is enabled per page, after the first document
+        // request is already out), so it is never resumed: closed unsent,
+        // and the refusal is reported like any other (AGE-3612). Tabs the
+        // agent opens itself come through `reopen_blank_page` instead.
+        if self.gate.intercepts() {
+            self.gate.record_refused_tab();
+            if let Err(e) = page.close().await {
+                debug!(error = ?e, "browser: closing a refused new tab failed");
+            }
+            debug!(target = %target_id.inner(), "browser: a tab the page opened was closed unresumed: the site gate is on");
+            return;
+        }
+
         // chromiumoxide auto-attaches to targets its pages open with
         // `waitForDebuggerOnStart`, and nothing ever resumes them, so a popup
         // sits frozen before its first script runs unless we say so.
@@ -820,10 +851,19 @@ impl BrowserSession {
         };
         // A new tab gets the same site gate and saved storage (AGE-1915).
         self.gate.load_local_storage(page).await;
-        match self.gate.spawn_interceptor(&self.runtime, page).await {
-            Ok(Some(task)) => self.listeners.lock().push(task),
-            Ok(None) => {}
-            Err(e) => warn!(error = %e, "browser: cannot gate the new tab's requests"),
+        match gate_new_tab(self.gate.spawn_interceptor(&self.runtime, page).await) {
+            NewTabGate::Track(Some(task)) => self.listeners.lock().push(task),
+            NewTabGate::Track(None) => {}
+            // A tab whose requests cannot be gated is never tracked or made
+            // active: it would send whatever it likes (AGE-3612).
+            NewTabGate::Close(e) => {
+                warn!(error = %e, "browser: cannot gate the new tab's requests; closing it");
+                guard.abort();
+                if let Err(e) = page.clone().close().await {
+                    debug!(error = ?e, "browser: closing an ungated new tab failed");
+                }
+                return;
+            }
         }
         {
             let mut tabs = self.tabs.lock();
@@ -1412,5 +1452,21 @@ impl Drop for BrowserSession {
         {
             screencast.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod new_tab_gate_tests {
+    use super::*;
+
+    #[test]
+    fn a_gate_failure_closes_the_new_tab() {
+        let decision = gate_new_tab(Err(BrowserError::Protocol("Fetch.enable failed".into())));
+        assert!(matches!(decision, NewTabGate::Close(_)));
+    }
+
+    #[test]
+    fn a_gated_or_ungated_tab_is_tracked() {
+        assert!(matches!(gate_new_tab(Ok(None)), NewTabGate::Track(None)));
     }
 }

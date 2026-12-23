@@ -80,12 +80,24 @@ impl SiteGate {
 
     /// Whether any request needs judging at all. Without this, Fetch stays
     /// off and no request is ever paused.
-    fn intercepts(&self) -> bool {
+    pub(super) fn intercepts(&self) -> bool {
         self.act_on.iter().any(|s| match s.mode {
             SiteMode::Look => true,
             SiteMode::AskRisky => self.unattended,
             SiteMode::Any => false,
         })
+    }
+
+    /// Record a tab the page opened that was closed unresumed because its
+    /// first request could not be judged (AGE-3612): a look refusal when any
+    /// granted site is look-only, else the first risky refusal.
+    pub(super) fn record_refused_tab(&self) {
+        let mut out = self.outcome.lock();
+        if self.act_on.iter().any(|s| s.mode == SiteMode::Look) {
+            out.look_blocked += 1;
+        } else if out.risky_blocked.is_none() {
+            out.risky_blocked = Some(("OPEN".to_string(), "new tab".to_string()));
+        }
     }
 
     /// Let risky requests to `origin` through while the returned guard lives
@@ -266,48 +278,19 @@ impl SiteGate {
         Ok(Some(runtime.spawn(async move {
             while let Some(event) = paused.next().await {
                 let id = event.request_id.clone();
-                let method = event.request.method.clone();
-                let url = event.request.url.clone();
-                let allow_risky = gate.risky_allowed_for(&url);
-                let verdict = sites::judge_request(
-                    &gate.act_on,
-                    gate.unattended && !allow_risky,
-                    &method,
-                    &url,
-                );
-                let result = match verdict {
-                    RequestVerdict::Allow => page
+                let result = match gate.answer_paused(&event) {
+                    PausedAnswer::Continue => page
                         .execute(ContinueRequestParams::new(id))
                         .await
                         .map(|_| ()),
-                    blocked => {
-                        {
-                            let mut out = gate.outcome.lock();
-                            if blocked == RequestVerdict::BlockLook {
-                                out.look_blocked += 1;
-                            } else if out.risky_blocked.is_none() {
-                                let mut bare = url.clone();
-                                if let Ok(mut u) = reqwest::Url::parse(&url) {
-                                    u.set_query(None);
-                                    u.set_fragment(None);
-                                    bare = u.to_string();
-                                }
-                                out.risky_blocked = Some((method.clone(), bare));
-                            }
-                        }
-                        // A refused page navigation (a form submit) would
-                        // leave an error page; an empty 204 keeps the page
-                        // exactly as it was. Everything else fails.
-                        if event.resource_type == ResourceType::Document {
-                            page.execute(FulfillRequestParams::new(id, 204))
-                                .await
-                                .map(|_| ())
-                        } else {
-                            page.execute(FailRequestParams::new(id, ErrorReason::BlockedByClient))
-                                .await
-                                .map(|_| ())
-                        }
-                    }
+                    PausedAnswer::Fulfill => page
+                        .execute(FulfillRequestParams::new(id, 204))
+                        .await
+                        .map(|_| ()),
+                    PausedAnswer::Fail => page
+                        .execute(FailRequestParams::new(id, ErrorReason::BlockedByClient))
+                        .await
+                        .map(|_| ()),
                 };
                 if let Err(e) = result {
                     warn!(error = %e, "browser: cannot answer a paused request");
@@ -315,6 +298,53 @@ impl SiteGate {
             }
         })))
     }
+
+    /// Judge one paused request and record a refusal. Shared by the page
+    /// interceptors and the browser-wide one, which sees the first request
+    /// of a tab the page opens before any page interceptor exists
+    /// (AGE-3612).
+    pub(super) fn answer_paused(&self, event: &EventRequestPaused) -> PausedAnswer {
+        let method = &event.request.method;
+        let url = &event.request.url;
+        let allow_risky = self.risky_allowed_for(url);
+        let verdict =
+            sites::judge_request(&self.act_on, self.unattended && !allow_risky, method, url);
+        if verdict == RequestVerdict::Allow {
+            return PausedAnswer::Continue;
+        }
+        {
+            let mut out = self.outcome.lock();
+            if verdict == RequestVerdict::BlockLook {
+                out.look_blocked += 1;
+            } else if out.risky_blocked.is_none() {
+                let mut bare = url.clone();
+                if let Ok(mut u) = reqwest::Url::parse(url) {
+                    u.set_query(None);
+                    u.set_fragment(None);
+                    bare = u.to_string();
+                }
+                out.risky_blocked = Some((method.clone(), bare));
+            }
+        }
+        // A refused page navigation (a form submit) would leave an error
+        // page; an empty 204 keeps the page exactly as it was. Everything
+        // else fails.
+        if event.resource_type == ResourceType::Document {
+            PausedAnswer::Fulfill
+        } else {
+            PausedAnswer::Fail
+        }
+    }
+}
+
+/// How to answer one paused request.
+pub(super) enum PausedAnswer {
+    /// Let it through (`Fetch.continueRequest`).
+    Continue,
+    /// A refused navigation: answer an empty 204, the page stays as it was.
+    Fulfill,
+    /// A refused subresource: fail it as blocked by the client.
+    Fail,
 }
 
 #[cfg(test)]
