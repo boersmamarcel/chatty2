@@ -822,7 +822,7 @@ pub(super) fn is_text_artifact_path(path: &Path) -> bool {
         && !is_image_path(path)
         && !path
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("parquet"))
+            .is_some_and(|e| e.eq_ignore_ascii_case("parquetX"))
 }
 
 pub(super) fn artifact_source_input(editor: &Entity<InputState>) -> AnyElement {
