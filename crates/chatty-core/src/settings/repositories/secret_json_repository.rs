@@ -73,6 +73,10 @@ pub(crate) enum SecretKey {
     Fixed(&'static str),
     /// `<prefix>/<the item's "name">` (a list file: `provider/openrouter`).
     Named(&'static str),
+    /// `<prefix>-<the object's "kind">/<its "name">` (a tagged object:
+    /// `extensions-mcp/github`). Distinct from the `mcp/` and `a2a/` keys of
+    /// the other files, so one file's cleanup never deletes another's secret.
+    Tagged(&'static str),
 }
 
 /// One secret field of a settings object.
@@ -90,15 +94,26 @@ impl SecretField {
     }
 
     fn key_for(&self, object: &Map<String, Value>) -> RepositoryResult<String> {
-        match self.key {
-            SecretKey::Fixed(key) => Ok(key.to_string()),
-            SecretKey::Named(prefix) => match object.get("name").and_then(Value::as_str) {
-                Some(name) => Ok(format!("{prefix}/{name}")),
-                None => Err(RepositoryError::SerializationError(format!(
+        let name = || {
+            object.get("name").and_then(Value::as_str).ok_or_else(|| {
+                RepositoryError::SerializationError(format!(
                     "cannot file {} in the secret store: the entry has no name",
                     self.field
-                ))),
-            },
+                ))
+            })
+        };
+        match self.key {
+            SecretKey::Fixed(key) => Ok(key.to_string()),
+            SecretKey::Named(prefix) => Ok(format!("{prefix}/{}", name()?)),
+            SecretKey::Tagged(prefix) => {
+                let kind = object.get("kind").and_then(Value::as_str).ok_or_else(|| {
+                    RepositoryError::SerializationError(format!(
+                        "cannot file {} in the secret store: the entry has no kind",
+                        self.field
+                    ))
+                })?;
+                Ok(format!("{prefix}-{kind}/{}", name()?))
+            }
         }
     }
 }
@@ -108,9 +123,22 @@ fn store_error(e: SecretStoreError) -> RepositoryError {
 }
 
 /// The objects a file holds: the root object, or each object of a root array.
+/// A root object with an `extensions` array (`extensions.json`) holds the
+/// `kind` object of each extension instead.
 fn objects_mut(root: &mut Value) -> Vec<&mut Map<String, Value>> {
     match root {
-        Value::Object(map) => vec![map],
+        Value::Object(map) => {
+            if !matches!(map.get("extensions"), Some(Value::Array(_))) {
+                return vec![map];
+            }
+            match map.get_mut("extensions") {
+                Some(Value::Array(items)) => items
+                    .iter_mut()
+                    .filter_map(|item| item.get_mut("kind").and_then(Value::as_object_mut))
+                    .collect(),
+                _ => Vec::new(),
+            }
+        }
         Value::Array(items) => items.iter_mut().filter_map(Value::as_object_mut).collect(),
         _ => Vec::new(),
     }
@@ -420,6 +448,12 @@ pub(crate) const A2A_SECRETS: &[SecretField] = &[SecretField {
     key: SecretKey::Named("a2a"),
 }];
 
+/// `extensions.json`: the bearer token of each MCP and A2A extension.
+pub(crate) const EXTENSIONS_SECRETS: &[SecretField] = &[SecretField {
+    field: "api_key",
+    key: SecretKey::Tagged("extensions"),
+}];
+
 /// `hive_settings.json`: the access JWT and the 30-day refresh token.
 pub(crate) const HIVE_SECRETS: &[SecretField] = &[
     SecretField {
@@ -449,10 +483,14 @@ pub(crate) const HIVE_TUI_SECRETS: &[SecretField] = &[
 #[cfg(test)]
 mod tests {
     use super::super::{
-        A2aJsonRepository, A2aRepository, HiveSettingsJsonRepository, HiveSettingsRepository,
-        JsonFileRepository, JsonMcpRepository, McpRepository, ProviderRepository,
+        A2aJsonRepository, A2aRepository, ExtensionsJsonRepository, ExtensionsRepository,
+        HiveSettingsJsonRepository, HiveSettingsRepository, JsonFileRepository, JsonMcpRepository,
+        McpRepository, ProviderRepository,
     };
     use crate::settings::models::a2a_store::A2aAgentConfig;
+    use crate::settings::models::extensions_store::{
+        ExtensionKind, ExtensionSource, ExtensionsModel, InstalledExtension,
+    };
     use crate::settings::models::hive_settings::HiveSettingsModel;
     use crate::settings::models::mcp_store::McpServerConfig;
     use crate::settings::models::providers_store::{ProviderConfig, ProviderType};
@@ -705,6 +743,187 @@ mod tests {
         );
         assert_eq!(
             a2a.load_all().await.unwrap()[0].api_key.as_deref(),
+            Some("a2a-secret")
+        );
+    }
+
+    fn extension(id: &str, kind: ExtensionKind) -> InstalledExtension {
+        InstalledExtension {
+            id: id.into(),
+            display_name: id.into(),
+            description: String::new(),
+            kind,
+            source: ExtensionSource::Custom,
+            pricing_model: None,
+            enabled: true,
+        }
+    }
+
+    fn mcp_extension(name: &str, api_key: Option<&str>) -> InstalledExtension {
+        extension(
+            name,
+            ExtensionKind::McpServer(McpServerConfig {
+                name: name.into(),
+                url: "https://mcp.example/mcp".into(),
+                api_key: api_key.map(Into::into),
+                enabled: true,
+                is_module: false,
+            }),
+        )
+    }
+
+    fn a2a_extension(name: &str, api_key: Option<&str>) -> InstalledExtension {
+        extension(
+            name,
+            ExtensionKind::A2aAgent(A2aAgentConfig {
+                name: name.into(),
+                url: "https://hive.dev/a2a/agent1".into(),
+                api_key: api_key.map(Into::into),
+                enabled: true,
+                skills: vec![],
+                allow_private_network: false,
+            }),
+        )
+    }
+
+    fn extensions_model(extensions: Vec<InstalledExtension>) -> ExtensionsModel {
+        let mut model = ExtensionsModel::default();
+        model.extensions = extensions;
+        model
+    }
+
+    fn api_key_of(model: &ExtensionsModel, name: &str) -> Option<String> {
+        model.extensions.iter().find_map(|ext| match &ext.kind {
+            ExtensionKind::McpServer(c) if c.name == name => c.api_key.clone(),
+            ExtensionKind::A2aAgent(c) if c.name == name => c.api_key.clone(),
+            _ => None,
+        })
+    }
+
+    /// AGE-3621 1a/1b: extension tokens go to the store, the file keeps refs.
+    #[tokio::test]
+    async fn extension_tokens_live_in_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("extensions.json");
+        let store = Arc::new(InMemorySecretStore::new());
+        let repo = ExtensionsJsonRepository::with_path_and_store(path.clone(), store.clone());
+
+        repo.save(extensions_model(vec![
+            mcp_extension("github", Some("ghp-secret")),
+            a2a_extension("agent1", Some("a2a-secret")),
+        ]))
+        .await
+        .unwrap();
+
+        let file = read(&path);
+        assert!(!file.contains("ghp-secret"), "{file}");
+        assert!(!file.contains("a2a-secret"), "{file}");
+        assert!(!file.contains("\"api_key\""), "{file}");
+        assert!(
+            file.contains("\"api_key_ref\": \"extensions-mcp/github\""),
+            "{file}"
+        );
+        assert!(
+            file.contains("\"api_key_ref\": \"extensions-a2a/agent1\""),
+            "{file}"
+        );
+        assert_eq!(
+            store.keys(),
+            vec!["extensions-a2a/agent1", "extensions-mcp/github"]
+        );
+        assert_eq!(
+            store.get("extensions-mcp/github").unwrap().as_deref(),
+            Some("ghp-secret")
+        );
+        assert_eq!(
+            store.get("extensions-a2a/agent1").unwrap().as_deref(),
+            Some("a2a-secret")
+        );
+
+        let loaded = repo.load().await.unwrap();
+        assert_eq!(api_key_of(&loaded, "github").as_deref(), Some("ghp-secret"));
+        assert_eq!(api_key_of(&loaded, "agent1").as_deref(), Some("a2a-secret"));
+    }
+
+    /// AGE-3621 1c: extensions without a token add nothing to the store.
+    #[tokio::test]
+    async fn extensions_without_a_token_add_nothing_to_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("extensions.json");
+        let store = Arc::new(InMemorySecretStore::new());
+        let repo = ExtensionsJsonRepository::with_path_and_store(path.clone(), store.clone());
+
+        repo.save(extensions_model(vec![
+            extension("reader", ExtensionKind::WasmModule),
+            mcp_extension("open", None),
+        ]))
+        .await
+        .unwrap();
+
+        assert!(store.keys().is_empty(), "{:?}", store.keys());
+        let loaded = repo.load().await.unwrap();
+        assert_eq!(loaded.extensions.len(), 2);
+        assert!(matches!(
+            loaded.extensions[0].kind,
+            ExtensionKind::WasmModule
+        ));
+        assert_eq!(api_key_of(&loaded, "open"), None);
+    }
+
+    /// AGE-3621 1d: an old file with a plain token loads, and the next save
+    /// moves the token to the store.
+    #[tokio::test]
+    async fn a_plain_extension_token_moves_to_the_store_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("extensions.json");
+        let store = Arc::new(InMemorySecretStore::new());
+        let repo = ExtensionsJsonRepository::with_path_and_store(path.clone(), store.clone());
+        std::fs::write(
+            &path,
+            r#"{"extensions":[{"id":"github","display_name":"GitHub","description":"","kind":{"kind":"mcp","name":"github","url":"https://mcp.example/mcp","api_key":"old-secret","enabled":true},"source":{"type":"custom"}}]}"#,
+        )
+        .unwrap();
+
+        let loaded = repo.load().await.unwrap();
+        assert_eq!(api_key_of(&loaded, "github").as_deref(), Some("old-secret"));
+
+        repo.save(loaded).await.unwrap();
+        assert!(!read(&path).contains("old-secret"), "{}", read(&path));
+        assert_eq!(
+            store.get("extensions-mcp/github").unwrap().as_deref(),
+            Some("old-secret")
+        );
+    }
+
+    /// AGE-3621 1e: removing an extension deletes its secret, and only its.
+    #[tokio::test]
+    async fn a_removed_extension_deletes_only_its_own_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("extensions.json");
+        let store = Arc::new(InMemorySecretStore::new());
+        store.set("mcp/github", "mcp-file-secret").unwrap();
+        let repo = ExtensionsJsonRepository::with_path_and_store(path.clone(), store.clone());
+
+        repo.save(extensions_model(vec![
+            mcp_extension("github", Some("ghp-secret")),
+            a2a_extension("agent1", Some("a2a-secret")),
+        ]))
+        .await
+        .unwrap();
+        repo.save(extensions_model(vec![a2a_extension(
+            "agent1",
+            Some("a2a-secret"),
+        )]))
+        .await
+        .unwrap();
+
+        assert_eq!(store.get("extensions-mcp/github").unwrap(), None);
+        assert_eq!(
+            store.get("mcp/github").unwrap().as_deref(),
+            Some("mcp-file-secret")
+        );
+        assert_eq!(
+            store.get("extensions-a2a/agent1").unwrap().as_deref(),
             Some("a2a-secret")
         );
     }

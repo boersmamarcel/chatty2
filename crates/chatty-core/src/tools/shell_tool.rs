@@ -1041,4 +1041,73 @@ mod tests {
         assert!(!is_env_var_name("second-line-secret"));
         assert!(!is_env_var_name(""));
     }
+
+    // ── AGE-3581: shell_set_env cannot run commands without approval ───────
+
+    #[tokio::test]
+    async fn set_env_prompt_command_waits_for_approval_and_runs_nothing_when_denied() {
+        let mut h = set_env_harness(ApprovalMode::AlwaysAsk);
+        let dir = tempfile::tempdir().unwrap();
+        let pwned = dir.path().join("pwned");
+        let call = h.set_env("PROMPT_COMMAND", &format!("touch {}", pwned.display()));
+
+        let request = h.requests.recv().await.expect("an approval request");
+        assert!(
+            request
+                .command
+                .starts_with("[shell] export PROMPT_COMMAND="),
+            "{}",
+            request.command
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!call.is_finished(), "the call waits for the answer");
+        assert!(!pwned.exists(), "nothing runs while the request is pending");
+
+        assert!(h.store.resolve(&request.id, ApprovalDecision::Denied));
+        let error = match call.await.unwrap() {
+            Ok(output) => panic!("denied call succeeded: {}", output.message),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("Execution denied by user"),
+            "{error}"
+        );
+
+        // A later command in the same session must not trigger it either.
+        h.session.execute("true").await.expect("true runs");
+        h.session.execute("true").await.expect("true runs again");
+        assert!(!pwned.exists(), "PROMPT_COMMAND was never set");
+        h.session.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn set_env_on_an_unattended_run_is_refused_and_sets_nothing() {
+        let mut h = set_env_harness(ApprovalMode::AlwaysAsk);
+        h.store.set_unattended(true);
+        let error = match h.set_env("AGE3581_UNATTENDED", "x").await.unwrap() {
+            Ok(output) => panic!("unattended call succeeded: {}", output.message),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("needs approval, and this run is non-interactive"),
+            "{error}"
+        );
+        let _ = h.requests.try_recv();
+        assert_eq!(h.shell_value("AGE3581_UNATTENDED").await, "<unset>");
+        h.session.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn set_env_under_approve_all_is_visible_to_echo() {
+        let h = set_env_harness(ApprovalMode::AutoApproveAll);
+        let output = h
+            .set_env("FOO", "bar")
+            .await
+            .unwrap()
+            .expect("shell_set_env succeeds");
+        assert!(output.success, "{}", output.message);
+        let echoed = h.session.execute("echo $FOO").await.expect("echo runs");
+        assert_eq!(echoed.stdout.trim(), "bar");
+        h.session.shutdown().await;
+    }
 }

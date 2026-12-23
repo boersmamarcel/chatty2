@@ -856,13 +856,16 @@ pub async fn run_headless(
                 if time_budget == TimeBudget::Cut {
                     continue;
                 }
-                // A deferred prompt (loop-pivot or compact-file finalization)
-                // is waiting for `StreamCompleted` to confirm the
+                // A deferred prompt (loop-pivot, compact-file finalization or
+                // the no-progress last pass) is waiting for `StreamCompleted` to confirm the
                 // cancellation went through (AGE-242 / D3). That arm fires
                 // right after this one, so keep looping instead of breaking
                 // here — otherwise the prompt is dropped and the run ends
                 // with whatever was on disk (AGE-493).
-                if pending_loop_pivot_prompt.is_some() || pending_compact_file_prompt.is_some() {
+                if pending_loop_pivot_prompt.is_some()
+                    || pending_compact_file_prompt.is_some()
+                    || no_progress_final_pass_pending
+                {
                     continue;
                 }
                 if should_request_answer_file_finalization(

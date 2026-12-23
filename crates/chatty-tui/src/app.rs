@@ -733,6 +733,13 @@ fn handle_key_event(
                         input_state.take_input(); // consume the input
                         return map_command_to_action(cmd, engine).unwrap_or(KeyAction::None);
                     }
+                    if !engine.is_ready {
+                        engine.add_system_message(
+                            "The conversation is still starting up or failed to start. Your message is kept in the input; try again in a moment, or use /new or /model."
+                                .to_string(),
+                        );
+                        return KeyAction::None;
+                    }
                     let text = input_state.take_input();
                     engine.send_message(text);
                 } else if engine.try_handle_command(&text).is_none() {
@@ -1343,6 +1350,35 @@ mod tests {
     #[test]
     fn clear_from_the_menu_without_a_turn_clears() {
         let mut engine = test_engine(ExecutionSettingsModel::default());
+        let mut input = InputState::new();
+        input.set_input_text("/clear");
+        assert!(matches!(
+            press_enter(&mut engine, &mut input),
+            KeyAction::ClearConversation
+        ));
+    }
+
+    #[test]
+    fn enter_before_the_engine_is_ready_keeps_the_input() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        engine.is_ready = false;
+        let before = engine.transcript.messages.len();
+        let mut input = InputState::new();
+        input.set_input_text("hello");
+        press_enter(&mut engine, &mut input);
+        assert_eq!(input.peek_input(), "hello");
+        assert!(
+            engine.transcript.messages.len() > before,
+            "a notice is shown"
+        );
+        assert!(!engine.is_streaming);
+        assert!(user_rows(&engine).is_empty());
+    }
+
+    #[test]
+    fn slash_command_runs_before_the_engine_is_ready() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        engine.is_ready = false;
         let mut input = InputState::new();
         input.set_input_text("/clear");
         assert!(matches!(

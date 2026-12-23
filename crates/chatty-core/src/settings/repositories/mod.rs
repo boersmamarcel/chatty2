@@ -391,11 +391,12 @@ define_single_secret_json_repository!(
     secrets = secret_json_repository::HIVE_TUI_SECRETS,
 );
 
-define_single_json_repository!(
+define_single_secret_json_repository!(
     trait ExtensionsRepository,
     struct ExtensionsJsonRepository,
     model = crate::settings::models::extensions_store::ExtensionsModel,
     filename = "extensions.json",
+    secrets = secret_json_repository::EXTENSIONS_SECRETS,
 );
 
 define_single_json_repository!(
