@@ -1,6 +1,6 @@
 use anyhow::Result;
 use gpui::{AsyncApp, BorrowAppContext, Global};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use chatty_core::settings::providers::openrouter::discovery::{
     OpenRouterModel, discover_openrouter_models, model_cache_read_cost, model_cache_write_cost,
