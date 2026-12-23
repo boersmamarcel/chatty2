@@ -731,9 +731,7 @@ fn handle_key_event(
                     // Check for slash commands
                     if let Some(cmd) = engine.try_handle_command(&text) {
                         input_state.take_input(); // consume the input
-                        if let Some(action) = map_command_to_action(cmd, engine) {
-                            return action;
-                        }
+                        return map_command_to_action(cmd, engine).unwrap_or(KeyAction::None);
                     }
                     let text = input_state.take_input();
                     engine.send_message(text);
@@ -1361,5 +1359,105 @@ mod tests {
         input.set_input_text("hello there");
         press_enter(&mut engine, &mut input);
         assert!(input.peek_input().is_empty());
+    }
+
+    /// An engine that can start a turn, so a stray send shows as a user row.
+    async fn ready_engine() -> ChatEngine {
+        use chatty_core::factories::agent_factory::{AgentBuildContext, AgentServices};
+        let _ = chatty_core::init_repositories();
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        let model = ModelConfig::new(
+            "m1".to_string(),
+            "Test Model".to_string(),
+            ProviderType::Ollama,
+            "llama3.2".to_string(),
+        );
+        let provider = ProviderConfig::new("Ollama".to_string(), ProviderType::Ollama);
+        let conversation = chatty_core::models::Conversation::new(
+            "c1".to_string(),
+            "New Chat".to_string(),
+            &model,
+            &provider,
+            AgentBuildContext::from_services(AgentServices::default()),
+        )
+        .await
+        .expect("conversation should build without network access");
+        engine.session.set_conversation(Some(conversation));
+        engine.is_ready = true;
+        engine
+    }
+
+    fn user_rows(engine: &ChatEngine) -> Vec<String> {
+        engine
+            .transcript
+            .messages
+            .iter()
+            .filter(|m| matches!(m.role, MessageRole::User))
+            .map(|m| m.text())
+            .collect()
+    }
+
+    /// AGE-3611: an idle `/bg` runs the command and stops; it never goes on
+    /// to send the emptied input as a user message.
+    #[tokio::test]
+    async fn idle_bg_does_not_send_an_empty_message() {
+        let mut engine = ready_engine().await;
+        let mut input = InputState::new();
+        input.set_input_text("/bg");
+        press_enter(&mut engine, &mut input);
+        assert!(user_rows(&engine).is_empty(), "{:?}", user_rows(&engine));
+        assert!(!engine.is_streaming);
+        assert!(input.peek_input().is_empty());
+    }
+
+    #[tokio::test]
+    async fn idle_unqueue_withdraws_the_last_and_sends_nothing() {
+        let mut engine = test_engine(ExecutionSettingsModel::default());
+        engine.handle_event(AppEvent::StreamStarted);
+        engine.send_message("a".to_string());
+        engine.send_message("b".to_string());
+        engine.stop_stream();
+        engine.handle_event(AppEvent::StreamCancelled);
+        engine.handle_event(AppEvent::StreamCompleted);
+        assert!(!engine.is_streaming);
+        assert_eq!(engine.queued_count(), 2);
+
+        let queued_lines = |e: &ChatEngine| {
+            e.transcript
+                .messages
+                .iter()
+                .filter(|m| m.text().contains("Queued #"))
+                .count()
+        };
+        let before = queued_lines(&engine);
+        let mut input = InputState::new();
+        input.set_input_text("/unqueue");
+        press_enter(&mut engine, &mut input);
+
+        assert_eq!(engine.take_back_queued().as_deref(), Some("a"));
+        assert!(user_rows(&engine).is_empty(), "{:?}", user_rows(&engine));
+        assert_eq!(queued_lines(&engine), before, "no new queued notice");
+        assert!(input.peek_input().is_empty());
+    }
+
+    #[tokio::test]
+    async fn idle_now_queues_no_extra_empty_message() {
+        let mut engine = ready_engine().await;
+        let mut input = InputState::new();
+        input.set_input_text("/now fix it");
+        press_enter(&mut engine, &mut input);
+        assert_eq!(engine.queued_count(), 0);
+        assert!(!user_rows(&engine).iter().any(|t| t.is_empty()));
+        assert!(input.peek_input().is_empty());
+    }
+
+    #[tokio::test]
+    async fn idle_plain_message_still_goes_to_the_engine() {
+        let mut engine = ready_engine().await;
+        let mut input = InputState::new();
+        input.set_input_text("hello");
+        press_enter(&mut engine, &mut input);
+        assert!(input.peek_input().is_empty());
+        assert_eq!(user_rows(&engine), ["hello"]);
     }
 }
