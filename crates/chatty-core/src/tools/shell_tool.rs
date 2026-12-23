@@ -530,6 +530,13 @@ impl Tool for ShellCdTool {
 
 // ── ShellStatusTool ──────────────────────────────────────────────────────────
 
+/// Whether `key` is a shell variable name: `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_env_var_name(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct ShellStatusArgs {}
 
@@ -602,9 +609,12 @@ impl Tool for ShellStatusTool {
         let secret_keys = self.session.secret_key_names();
 
         // Mask user secret values so the LLM sees keys but not actual values
+        // A key that is not a variable name is a parsing slip (a later line
+        // of a multi-line value, AGE-3622): drop it rather than show it.
         let env_vars = status
             .env_vars
             .into_iter()
+            .filter(|(k, _)| is_env_var_name(k))
             .map(|(k, v)| {
                 if secret_keys.contains(&k) {
                     (k, "****".to_string())
@@ -989,6 +999,47 @@ mod tests {
         );
         assert!(h.requests.try_recv().is_err(), "no request");
         h.session.shutdown().await;
+    }
+
+    /// shell_status never shows a later line of a multi-line secret (AGE-3622).
+    #[tokio::test]
+    async fn shell_status_hides_every_line_of_a_multi_line_secret() {
+        let session = Arc::new(ShellSession::with_secrets(
+            None,
+            30,
+            51200,
+            false,
+            vec![(
+                "PEM_KEY".into(),
+                "first-line-secret\nsecond-line-secret\nthird=line-secret".into(),
+            )],
+        ));
+        session.execute("echo start").await.unwrap();
+        let tool = ShellStatusTool::new(Arc::clone(&session));
+        let output = tool
+            .call(&mut ToolContext::new(), ShellStatusArgs {})
+            .await
+            .unwrap();
+        let json = serde_json::to_string(&output).unwrap();
+        assert!(!json.contains("second-line-secret"), "{json}");
+        assert!(!json.contains("line-secret"), "{json}");
+        assert!(
+            output
+                .env_vars
+                .iter()
+                .any(|(k, v)| k == "PEM_KEY" && v == "****"),
+            "{json}"
+        );
+        session.shutdown().await;
+    }
+
+    #[test]
+    fn env_var_names_are_checked() {
+        assert!(is_env_var_name("PEM_KEY"));
+        assert!(is_env_var_name("_x1"));
+        assert!(!is_env_var_name("1ABC"));
+        assert!(!is_env_var_name("second-line-secret"));
+        assert!(!is_env_var_name(""));
     }
 
     // ── AGE-3581: shell_set_env cannot run commands without approval ───────

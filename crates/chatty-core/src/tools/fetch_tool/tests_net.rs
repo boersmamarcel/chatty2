@@ -408,6 +408,62 @@ fn test_is_binary_content_type() {
     assert!(!is_binary_content_type("application/json"));
 }
 
+/// A server-named download lands in `fetch_downloads`, never in the
+/// workspace root, and never as a dotfile or a script (AGE-3622).
+#[tokio::test]
+async fn binary_download_stays_out_of_the_workspace_root() {
+    let (base, _) = mock_server(|_, _, _| {
+        (
+            "200 OK",
+            "content-type: application/octet-stream\r\n".to_string(),
+            "payload".to_string(),
+        )
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = FetchTool::new(Some(tmp.path().to_path_buf()));
+    let client = reqwest::Client::new();
+    for path in ["/conftest.py", "/.npmrc"] {
+        let url = format!("{base}{path}");
+        let response = client.get(&url).send().await.unwrap();
+        tool.handle_binary_response(response, &url, 200, "application/octet-stream")
+            .await
+            .unwrap();
+    }
+    assert!(!tmp.path().join("conftest.py").exists());
+    assert!(!tmp.path().join(".npmrc").exists());
+    let root: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(root, vec!["fetch_downloads".to_string()]);
+    let mut saved: Vec<_> = std::fs::read_dir(tmp.path().join("fetch_downloads"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    saved.sort();
+    assert_eq!(saved.len(), 2, "{saved:?}");
+    assert!(saved.contains(&"conftest.bin".to_string()), "{saved:?}");
+    assert!(saved.iter().all(|n| !n.starts_with('.')), "{saved:?}");
+}
+
+#[test]
+fn extract_filename_strips_dots_and_unlisted_extensions() {
+    assert!(!extract_filename("https://x/.npmrc", "application/octet-stream").starts_with('.'));
+    assert_eq!(
+        extract_filename("https://x/photo.PNG", "image/png"),
+        "photo.PNG"
+    );
+    assert_eq!(
+        extract_filename("https://x/conftest.py", "application/octet-stream"),
+        "conftest.bin"
+    );
+    assert_eq!(
+        extract_filename("https://x/...", "application/octet-stream"),
+        "download.bin"
+    );
+}
+
 #[test]
 fn test_extract_filename_from_url() {
     assert_eq!(

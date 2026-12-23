@@ -206,21 +206,8 @@ impl ShellSession {
         let env_result = self.run("env", None, false).await?;
 
         let cwd = cwd_result.stdout.trim().to_string();
-        let env_vars: Vec<(String, String)> = env_result
-            .stdout
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.splitn(2, '=');
-                let key = parts.next()?.to_string();
-                let value = parts.next().unwrap_or("").to_string();
-                // Filter out internal/noisy env vars
-                if key.starts_with("__chatty") || key.starts_with("BASH_") {
-                    None
-                } else {
-                    Some((key, value))
-                }
-            })
-            .collect();
+        let env_text = mask_secret_values(&env_result.stdout, &self.startup_env_vars);
+        let env_vars = parse_env_output(&env_text);
 
         let pid = {
             let process = self.process.lock().await;
@@ -257,4 +244,53 @@ impl ShellSession {
         let process = self.process.lock().await;
         process.is_some()
     }
+}
+
+/// Replace every occurrence of each non-empty secret value in `text` with
+/// `****`, longest first, on the whole text: a multi-line value (a PEM key)
+/// is replaced as one piece before the text is split into lines (AGE-3622).
+fn mask_secret_values(text: &str, secrets: &[(String, String)]) -> String {
+    let mut values: Vec<&str> = secrets
+        .iter()
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty())
+        .collect();
+    values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    let mut out = text.to_string();
+    for value in values {
+        out = out.replace(value, "****");
+    }
+    out
+}
+
+/// Whether `key` is a shell variable name: `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_env_var_name(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Split the output of `env` into pairs. A line that does not start with
+/// `NAME=` continues the previous value (joined with a newline) rather than
+/// becoming a pair of its own. Internal/noisy names are dropped.
+fn parse_env_output(text: &str) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        match line.split_once('=') {
+            Some((key, value)) if is_env_var_name(key) => {
+                pairs.push((key.to_string(), value.to_string()));
+            }
+            _ => {
+                // A line before any pair has nothing to continue: drop it.
+                if let Some((_, value)) = pairs.last_mut() {
+                    value.push('\n');
+                    value.push_str(line);
+                }
+            }
+        }
+    }
+    pairs
+        .into_iter()
+        .filter(|(key, _)| !(key.starts_with("__chatty") || key.starts_with("BASH_")))
+        .collect()
 }

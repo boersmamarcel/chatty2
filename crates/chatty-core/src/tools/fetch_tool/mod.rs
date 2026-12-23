@@ -903,21 +903,27 @@ impl FetchTool {
         }
 
         // Extract filename from URL or Content-Disposition header
+        // Downloads go in their own folder, never the workspace root, where a
+        // planted conftest.py or .npmrc would be picked up (AGE-3622).
         let filename = extract_filename(url, content_type);
-        let save_path = workspace.join(&filename);
+        let downloads = workspace.join(DOWNLOADS_DIR);
+        let save_path = downloads.join(&filename);
 
         // create_new picks a free name and never follows a planted symlink
         let size = bytes.len();
-        let save_path = tokio::task::spawn_blocking(move || save_new_file(save_path, &bytes))
-            .await
-            .map_err(|e| ToolError::OperationFailed(format!("Task join error: {e}")))?
-            .map_err(|e| {
-                ToolError::OperationFailed(format!(
-                    "Failed to save file in {}: {}",
-                    workspace.display(),
-                    e
-                ))
-            })?;
+        let save_path = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&downloads)?;
+            save_new_file(save_path, &bytes)
+        })
+        .await
+        .map_err(|e| ToolError::OperationFailed(format!("Task join error: {e}")))?
+        .map_err(|e| {
+            ToolError::OperationFailed(format!(
+                "Failed to save file in {}: {}",
+                workspace.display(),
+                e
+            ))
+        })?;
         info!(path = %save_path.display(), size, "Saved binary content to workspace");
 
         Ok(FetchToolOutput {
@@ -1010,30 +1016,21 @@ fn is_binary_content_type(content_type: &str) -> bool {
         || ct.contains("application/wasm")
 }
 
-/// Extract a reasonable filename from a URL and content type.
-fn extract_filename(url: &str, content_type: &str) -> String {
-    // Try to get filename from the URL path
-    if let Some(path_segment) = url.split('?').next().and_then(|u| u.rsplit('/').next()) {
-        let decoded = path_segment.to_string();
-        if !decoded.is_empty() && decoded.contains('.') && decoded.len() <= 255 {
-            // Sanitize: only keep alphanumeric, dots, hyphens, underscores
-            let sanitized: String = decoded
-                .chars()
-                .map(|c| {
-                    if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            if !sanitized.is_empty() && sanitized != "." && sanitized != ".." {
-                return sanitized;
-            }
-        }
-    }
+/// The folder inside the workspace that binary downloads are saved in.
+const DOWNLOADS_DIR: &str = "fetch_downloads";
 
-    // Fallback: generate name from content type
+/// Extensions a downloaded file keeps from its URL name (case-insensitive);
+/// any other gets the content type's extension (AGE-3622).
+const KEPT_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "zip", "gz", "tar", "mp3", "mp4", "docx",
+    "xlsx", "pptx", "doc", "xls", "ppt",
+];
+
+/// Extract a reasonable filename from a URL and content type. Leading dots
+/// are stripped, and the URL's extension is kept only when it is in
+/// [`KEPT_EXTENSIONS`]; otherwise the name is the URL stem with the content
+/// type's extension (`conftest.py` as octet-stream is `conftest.bin`).
+fn extract_filename(url: &str, content_type: &str) -> String {
     let extension = match content_type.split(';').next().unwrap_or("").trim() {
         "image/png" => "png",
         "image/jpeg" => "jpg",
@@ -1048,6 +1045,37 @@ fn extract_filename(url: &str, content_type: &str) -> String {
         "video/mp4" => "mp4",
         _ => "bin",
     };
+
+    // Try to get filename from the URL path
+    if let Some(path_segment) = url.split('?').next().and_then(|u| u.rsplit('/').next())
+        && path_segment.contains('.')
+        && path_segment.len() <= 255
+    {
+        // Sanitize: only keep alphanumeric, dots, hyphens, underscores
+        let sanitized: String = path_segment
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let name = sanitized.trim_start_matches('.');
+        if let Some((stem, ext)) = name.rsplit_once('.')
+            && !stem.is_empty()
+            && KEPT_EXTENSIONS.iter().any(|k| k.eq_ignore_ascii_case(ext))
+        {
+            return name.to_string();
+        }
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        let stem = stem.trim_end_matches('.');
+        let stem = if stem.is_empty() { "download" } else { stem };
+        return format!("{stem}.{extension}");
+    }
+
+    // Fallback: generate name from content type
     format!("download.{}", extension)
 }
 

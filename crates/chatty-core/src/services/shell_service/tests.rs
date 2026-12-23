@@ -273,6 +273,56 @@ async fn test_status() {
     assert!(!status.cwd.is_empty());
 }
 
+const PEM_SECRET: &str = "first-line-secret\nsecond-line-secret\nthird=line-secret";
+
+/// A multi-line secret is masked as one piece and its later lines never
+/// become pairs of their own (AGE-3622).
+#[tokio::test]
+async fn status_masks_a_multi_line_secret_whole() {
+    let session = ShellSession::with_secrets(
+        None,
+        30,
+        51200,
+        false,
+        vec![("PEM_KEY".into(), PEM_SECRET.into())],
+    );
+    session.execute("echo start").await.unwrap();
+    let status = session.status().await.unwrap();
+    for (key, value) in &status.env_vars {
+        for leak in ["first-line-secret", "second-line-secret", "line-secret"] {
+            assert!(
+                !key.contains(leak) && !value.contains(leak),
+                "{key}={value} leaks {leak}"
+            );
+        }
+    }
+    let pem: Vec<_> = status
+        .env_vars
+        .iter()
+        .filter(|(k, _)| k == "PEM_KEY")
+        .collect();
+    assert_eq!(pem.len(), 1, "{:?}", status.env_vars);
+    assert_eq!(pem[0].1, "****");
+    session.shutdown().await;
+}
+
+/// A multi-line value with no secret in it stays one pair.
+#[tokio::test]
+async fn status_keeps_a_multi_line_value_as_one_pair() {
+    let session = ShellSession::with_secrets(None, 30, 51200, false, vec![]);
+    session.set_env("CHATTY_MULTI", "a\nb").await.unwrap();
+    let status = session.status().await.unwrap();
+    let multi: Vec<_> = status
+        .env_vars
+        .iter()
+        .filter(|(k, _)| k == "CHATTY_MULTI")
+        .collect();
+    assert_eq!(multi.len(), 1, "{:?}", status.env_vars);
+    assert_eq!(multi[0].1, "a\nb");
+    assert!(!status.env_vars.iter().any(|(k, _)| k == "b"));
+    session.shutdown().await;
+}
+
 #[tokio::test]
 async fn test_process_respawn_after_death() {
     let session = ShellSession::with_secrets(None, 30, 51200, false, vec![]);
@@ -581,7 +631,7 @@ async fn test_shell_status_masks_secrets() {
     let key_names = session.secret_key_names();
     assert!(key_names.contains(&"MY_SECRET".to_string()));
 
-    // Raw status contains the real value
+    // status() already masks the value itself (AGE-3622)
     let status = session.status().await.unwrap();
     let secret_entry = status.env_vars.iter().find(|(k, _)| k == "MY_SECRET");
     assert!(
@@ -589,7 +639,7 @@ async fn test_shell_status_masks_secrets() {
         "Secret key should appear in env_vars"
     );
     let (_, raw_value) = secret_entry.unwrap();
-    assert_eq!(raw_value, "top_secret_value");
+    assert_eq!(raw_value, "****");
 
     // Apply the same masking logic used by ShellStatusTool
     let masked: Vec<(String, String)> = status
