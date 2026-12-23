@@ -381,6 +381,7 @@ fn render_memory_entry(
         .clone()
         .unwrap_or_else(|| truncate_str(&entry.text, 80).to_string());
     let full_text = entry.text.clone();
+    let delete_text = entry.text.clone();
     let title_display = title.clone();
     let frame_id = entry.frame_id;
 
@@ -450,7 +451,11 @@ fn render_memory_entry(
                                 .when(frame_id.is_none(), |btn| btn.disabled(true))
                                 .on_click(move |_, _window, cx| {
                                     if let Some(fid) = frame_id {
-                                        memory_browser_controller::delete_entry(fid, cx);
+                                        memory_browser_controller::delete_entry(
+                                            fid,
+                                            delete_text.clone(),
+                                            cx,
+                                        );
                                     }
                                 }),
                         ),

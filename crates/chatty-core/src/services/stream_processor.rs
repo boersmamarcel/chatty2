@@ -192,6 +192,10 @@ pub trait StreamChunkHandler {
     /// handler error returned from `on_chunk`, which the loop still reports
     /// through its own `Result` after draining progress and calling this.
     fn on_stream_ended(&mut self);
+
+    /// Called on each watchdog tick while a tool call runs and the stream is
+    /// silent but still within its limit. Does not reset the stall clock.
+    fn on_tool_wait(&mut self) {}
 }
 
 /// How often the stream loop wakes when the provider is yielding nothing.
@@ -508,6 +512,9 @@ async fn run_stream_loop_with(
                     break;
                 }
                 let timeout = tools.limit(&stall);
+                if tools.running && last_activity.elapsed() < timeout {
+                    handler.on_tool_wait();
+                }
                 if last_activity.elapsed() >= timeout {
                     tracing::warn!(
                         idle_secs = last_activity.elapsed().as_secs(),
@@ -600,6 +607,7 @@ mod tests {
         cancelled: bool,
         chunks: Vec<StreamChunk>,
         progress_events: Vec<InvokeAgentProgress>,
+        tool_waits: usize,
     }
 
     impl TestHandler {
@@ -610,11 +618,16 @@ mod tests {
                 cancelled: false,
                 chunks: Vec::new(),
                 progress_events: Vec::new(),
+                tool_waits: 0,
             }
         }
     }
 
     impl StreamChunkHandler for TestHandler {
+        fn on_tool_wait(&mut self) {
+            self.tool_waits += 1;
+        }
+
         fn on_stream_started(&mut self) {
             self.started = true;
         }
@@ -1000,6 +1013,41 @@ mod tests {
             handler.chunks
         );
         assert!(matches!(handler.chunks.last(), Some(StreamChunk::Done)));
+    }
+
+    /// AGE-3598: while a tool runs in silence the handler is told on each
+    /// tick, and the stall still ends the turn.
+    #[tokio::test]
+    async fn a_silent_tool_run_calls_on_tool_wait_before_the_stall() {
+        let stall = StallPolicy {
+            tick: std::time::Duration::from_millis(10),
+            timeout: std::time::Duration::from_millis(60),
+            tool_timeout: std::time::Duration::from_millis(100),
+        };
+        let chunks =
+            futures::stream::iter(vec![Ok(started("a"))]).chain(futures::stream::pending());
+        let mut stream: ResponseStream = Box::pin(chunks);
+        let (_, mut progress_rx) = mpsc::unbounded_channel();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let mut handler = TestHandler::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_stream_loop_with(
+                &mut stream,
+                &mut progress_rx,
+                &cancel_flag,
+                &mut handler,
+                stall,
+            ),
+        )
+        .await
+        .expect("the watchdog fires")
+        .unwrap();
+        assert!(handler.tool_waits >= 1, "waits: {}", handler.tool_waits);
+        match handler.chunks.last() {
+            Some(StreamChunk::Error(e)) => assert_eq!(e.kind, StreamErrorKind::Stalled),
+            other => panic!("expected a stall error, got {other:?}"),
+        }
     }
 
     /// Silence for ever after two started calls still stalls, and names

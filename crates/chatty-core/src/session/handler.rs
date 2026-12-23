@@ -712,6 +712,16 @@ impl<F: FnMut(SessionEvent)> StreamChunkHandler for SessionStreamHandler<F> {
         (self.emit)(SessionEvent::Cancelled);
     }
 
+    /// A tool (often a worker's `invoke_agent`) runs in silence: keep the
+    /// caller's watchdog fed with the same rate-limited heartbeat (AGE-3598).
+    fn on_tool_wait(&mut self) {
+        if let Some(heartbeat) = self.heartbeat.as_mut()
+            && heartbeat.due(std::time::Instant::now())
+        {
+            (self.emit)(SessionEvent::Delegation(InvokeAgentProgress::Heartbeat));
+        }
+    }
+
     fn on_stream_ended(&mut self) {
         // A stream that ended with calls recorded but no aggregate (AGE-531)
         // still reports what they spent. Empty after any path that already did.
@@ -834,6 +844,47 @@ mod tests {
             .count();
         assert_eq!(heartbeats, 1, "{events:?}");
         assert_eq!(events.len(), 1, "nothing else is emitted: {events:?}");
+    }
+
+    /// AGE-3598: a tool running in silence sends a heartbeat when due, and a
+    /// turn without liveness reporting sends none.
+    #[test]
+    fn on_tool_wait_sends_a_heartbeat_only_when_reporting_liveness() {
+        let interval = std::time::Duration::from_millis(50);
+        let mut events = Vec::new();
+        let mut handler = SessionStreamHandler::new(
+            |event| events.push(event),
+            AgentTaskController::new(),
+            Arc::new(AtomicBool::new(false)),
+            test_policy(),
+        );
+        let start = std::time::Instant::now()
+            .checked_sub(interval)
+            .expect("monotonic clock is past one interval");
+        handler.heartbeat = Some(HeartbeatThrottle::starting_at(start, interval));
+        handler.on_tool_wait();
+        drop(handler);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [SessionEvent::Delegation(InvokeAgentProgress::Heartbeat)]
+            ),
+            "{events:?}"
+        );
+
+        let mut events = Vec::new();
+        let mut handler = SessionStreamHandler::new(
+            |event| events.push(event),
+            AgentTaskController::new(),
+            Arc::new(AtomicBool::new(false)),
+            TurnPolicy {
+                report_liveness: false,
+                ..test_policy()
+            },
+        );
+        handler.on_tool_wait();
+        drop(handler);
+        assert!(events.is_empty(), "{events:?}");
     }
 
     /// AGE-932: a turn nobody listens to for liveness — a root's — emits no

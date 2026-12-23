@@ -233,7 +233,9 @@ impl MemoryStore for Mv2MemoryStore {
                 .find_by_id(id)
                 .await?
                 .ok_or_else(|| MemoryError::NotFound(id.clone()))?;
-            self.service.delete(frame.frame_id).await?;
+            self.service
+                .delete_checked(frame.frame_id, &frame.text)
+                .await?;
             return Ok(());
         }
         // Resolve the tag and rewrite inside the memory thread in one step:
