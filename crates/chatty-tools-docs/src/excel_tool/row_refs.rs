@@ -7,6 +7,8 @@
 
 /// The most rows a sheet has.
 const MAX_ROW: u32 = 1_048_576;
+/// The last column, XFD.
+const MAX_COL: u32 = 16_384;
 
 /// The formula with its references to `edited_sheet` adjusted for the deletion
 /// of `count` rows from row `first` (1-based), or `None` when nothing changes.
@@ -45,6 +47,24 @@ pub(super) fn shift_formula_rows(
                         out.push('"');
                         i += 1;
                     } else {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c == '[' {
+            // A table column or structured reference: copy it unchanged.
+            let mut depth = 0usize;
+            while i < n {
+                let ch = chars[i];
+                out.push(ch);
+                i += 1;
+                if ch == '[' {
+                    depth += 1;
+                } else if ch == ']' {
+                    depth -= 1;
+                    if depth == 0 {
                         break;
                     }
                 }
@@ -178,6 +198,9 @@ fn parse_cell(chars: &[char], i: usize) -> Option<(usize, CellRef)> {
         return None;
     }
     let col: String = chars[cs..j].iter().collect();
+    if col_number(&col) > MAX_COL {
+        return None;
+    }
     let abs_row = chars.get(j) == Some(&'$');
     if abs_row {
         j += 1;
@@ -218,7 +241,18 @@ fn parse_col_part(chars: &[char], i: usize) -> Option<usize> {
     while j < chars.len() && chars[j].is_ascii_alphabetic() {
         j += 1;
     }
-    (1..=3).contains(&(j - cs)).then_some(j)
+    if !(1..=3).contains(&(j - cs)) {
+        return None;
+    }
+    let col: String = chars[cs..j].iter().collect();
+    (col_number(&col) <= MAX_COL).then_some(j)
+}
+
+/// The number of a column name of 1 to 3 ASCII letters (`A` is 1).
+fn col_number(col: &str) -> u32 {
+    col.bytes().fold(0, |acc, b| {
+        acc * 26 + u32::from(b.to_ascii_uppercase() - b'A' + 1)
+    })
 }
 
 fn parse_ref(chars: &[char], i: usize) -> Option<(usize, Reference)> {
@@ -329,6 +363,24 @@ mod tests {
     /// Delete rows 2 to 4 of `Sales`, for a formula on `on`.
     fn del(formula: &str, on: &str) -> Option<String> {
         shift_formula_rows(formula, on, "Sales", 2, 3)
+    }
+
+    #[test]
+    fn table_column_names_are_not_cells() {
+        assert_eq!(del("SUM(Table1[FY2024])", "Sales"), None);
+        assert_eq!(del("[@Q3]+A9", "Sales").as_deref(), Some("[@Q3]+A6"));
+        assert_eq!(del("[@Q3]+[@Q4]", "Sales"), None);
+        assert_eq!(
+            del("T[[#This Row],[Q3]]+A9", "Sales").as_deref(),
+            Some("T[[#This Row],[Q3]]+A6")
+        );
+        assert_eq!(del("SUM(T[Q3", "Sales"), None);
+    }
+
+    #[test]
+    fn names_past_xfd_are_not_cells() {
+        assert_eq!(del("YTD2024*2", "Sales"), None);
+        assert_eq!(del("XFD9+XFE9", "Sales").as_deref(), Some("XFD6+XFE9"));
     }
 
     #[test]
