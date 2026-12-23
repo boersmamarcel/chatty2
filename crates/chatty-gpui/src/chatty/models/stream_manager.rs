@@ -1061,6 +1061,50 @@ impl StreamManager {
         }
     }
 
+    /// End a stream whose task returned an error before it could end the
+    /// stream itself (an early `?` before the turn began). Removes the entry
+    /// (also a `__pending__` one that resolved to `conv_id`), sets the cancel
+    /// flag and emits `StreamEnded` with `Error` status. No-op when no stream
+    /// is registered for the conversation.
+    pub fn fail_stream(&mut self, conv_id: &str, cx: &mut gpui::Context<Self>) {
+        let key = if self.streams.contains_key(conv_id) {
+            conv_id.to_string()
+        } else if self.streams.contains_key("__pending__")
+            && self
+                .pending_resolved_ids
+                .get("__pending__")
+                .and_then(|resolved| resolved.lock().ok())
+                .is_some_and(|resolved| resolved.as_deref() == Some(conv_id))
+        {
+            "__pending__".to_string()
+        } else {
+            return;
+        };
+
+        self.flush_text(&key, conv_id, cx);
+
+        if let Some(mut state) = self.streams.remove(&key) {
+            state.cancel_flag.store(true, Ordering::Relaxed);
+            let token_usage = state.token_usage.take();
+            let trace_json = state.trace_json.clone();
+            let epoch = state.epoch;
+            // The task is usually the caller; dropping it just ends it.
+            drop(state.task.take());
+            cx.emit(StreamManagerEvent::StreamEnded {
+                conversation_id: conv_id.to_string(),
+                epoch,
+                status: StreamStatus::Error("the turn failed before it started".to_string()),
+                token_usage,
+                trace_json,
+                pending_artifacts: None,
+            });
+        }
+        if key == "__pending__" {
+            self.pending_resolved_ids.remove("__pending__");
+            self.current_epoch.remove("__pending__");
+        }
+    }
+
     /// Cancel any pending stream (used when creating a new conversation).
     pub fn cancel_pending(&mut self, cx: &mut gpui::Context<Self>) {
         // As in `stop_stream`: both buffering layers, before the task goes.
@@ -1776,5 +1820,45 @@ mod tests {
 
         send(SessionEvent::Text("the root's own words".into()), cx);
         assert_eq!(swarm_events(&events), [2, 3]);
+    }
+
+    #[gpui::test]
+    async fn fail_stream_ends_the_stream_once(cx: &mut gpui::TestAppContext) {
+        let (manager, events) = subscribed_manager(cx);
+        cx.update(|cx| {
+            manager.update(cx, |mgr, cx| {
+                let task = cx.background_executor().spawn(async { Ok(()) });
+                mgr.register_stream(
+                    "c1".into(),
+                    task,
+                    Arc::new(AtomicBool::new(false)),
+                    None,
+                    cx,
+                );
+            });
+        });
+        assert!(manager.read_with(cx, |m, _| m.is_streaming("c1")));
+        let ended = |events: &Rc<RefCell<Vec<StreamManagerEvent>>>| {
+            events
+                .borrow()
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        StreamManagerEvent::StreamEnded {
+                            status: StreamStatus::Error(_),
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        cx.update(|cx| manager.update(cx, |mgr, cx| mgr.fail_stream("c1", cx)));
+        cx.run_until_parked();
+        assert!(!manager.read_with(cx, |m, _| m.is_streaming("c1")));
+        assert_eq!(ended(&events), 1);
+        cx.update(|cx| manager.update(cx, |mgr, cx| mgr.fail_stream("c1", cx)));
+        cx.run_until_parked();
+        assert_eq!(ended(&events), 1);
     }
 }
