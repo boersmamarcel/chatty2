@@ -1269,3 +1269,68 @@ async fn an_attach_started_from_turn_ended_keeps_the_session_busy() {
     later.borrow_mut().clear();
     assert!(!session.borrow().is_turn_active());
 }
+
+// ── an echoed follow-up, and a stop on a silent stream ──────────────────
+
+async fn run_follow_up(session: &mut HostedSession) -> Vec<SessionEvent> {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    let input = TurnInput {
+        kind: TurnKind::ProtocolFollowUp,
+        ..TurnInput::text("Agent protocol follow-up: continue.")
+    };
+    session
+        .begin_turn(&input, move |event| sink.borrow_mut().push(event))
+        .expect("the turn starts")
+        .await;
+    seen.take()
+}
+
+#[tokio::test]
+async fn an_echoed_follow_up_answered_with_an_empty_stream_shows_no_error() {
+    let (url, server) = script_server(vec![], None);
+    let mut session = HostedSession::new(url, "c-1");
+    let events = run_follow_up(&mut session).await;
+    server.join().unwrap();
+
+    assert_eq!(names(&events), ["start", "end"], "{events:?}");
+    assert_eq!(error_count(&events), 0);
+}
+
+#[tokio::test]
+async fn a_follow_up_that_delivered_a_frame_and_closed_still_says_the_connection_was_lost() {
+    let (url, server) = script_server(vec![(ms(0), text_frame("half"))], None);
+    let mut session = HostedSession::new(url, "c-1");
+    let events = run_follow_up(&mut session).await;
+    server.join().unwrap();
+
+    let Some(SessionEvent::Error(error)) = events.get(2) else {
+        panic!("{events:?}");
+    };
+    assert_eq!(error.message, LOST_CONNECTION);
+}
+
+#[tokio::test]
+async fn a_turn_the_owner_cancelled_on_a_silent_stream_ends_at_once() {
+    let (url, _server) = script_server(vec![(ms(0), text_frame("a"))], Some(ms(8000)));
+    let mut session = HostedSession::new(url, "c-1");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    let turn = session
+        .begin_turn_with_flag(&TurnInput::text("hello"), cancel, move |event| {
+            if matches!(event, SessionEvent::Text(_)) {
+                flag.store(true, Ordering::Relaxed);
+            }
+            sink.borrow_mut().push(event)
+        })
+        .expect("the turn starts");
+    tokio::time::timeout(std::time::Duration::from_secs(5), turn)
+        .await
+        .expect("the turn ends without the connection closing");
+
+    let events = seen.take();
+    assert_eq!(error_count(&events), 0, "{events:?}");
+    assert!(matches!(events.last(), Some(SessionEvent::TurnEnded)));
+}

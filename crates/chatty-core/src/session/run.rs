@@ -155,6 +155,8 @@ impl AgentSession {
         self.turn_task_controller = Some(task_controller.clone());
         self.pending_tool_names.clear();
         self.kept_failed_turn_note = None;
+        self.turn_ended_badly = false;
+        self.turn_messages_arrived = false;
 
         Ok(PreparedTurn {
             agent,

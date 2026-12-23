@@ -435,3 +435,46 @@ async fn an_auth_error_still_rolls_back() {
     assert!(!history.contains("UNIQUE-AUTH-RESULT"), "{history}");
     assert!(!history.contains("ended early"), "{history}");
 }
+
+/// A first model call cut off before any answer ends the turn cleanly and
+/// the task goes on in a follow-up: the user's message stays, with a note.
+#[tokio::test]
+async fn a_cut_off_first_call_keeps_the_task_for_the_follow_up() {
+    let daemon = FakeDaemon::scripted(Script::new());
+    let (mut session, _workspace) = session_on(&daemon).await;
+    let items = vec![
+        ScriptedItem::Chunk(StreamChunk::ApiCallUsage(
+            crate::models::token_usage::ApiCallUsage::default(),
+        )),
+        ScriptedItem::Chunk(StreamChunk::Error(StreamError::new(
+            StreamErrorKind::EmptyCompletion,
+            "PromptError: CompletionError: ResponseError: the model produced no answer and \
+             stopped with finish_reason=Length; the turn ran out of output budget before \
+             producing one — raise max_tokens for this request",
+        ))),
+    ];
+    let (_, outcome) = run_scripted_turn(&mut session, "Write the report.", items).await;
+    assert_eq!(outcome, TurnOutcome::Persisted);
+    let history = session.conversation().unwrap().messages();
+    assert_eq!(history.len(), 2, "{history:?}");
+    assert!(
+        format!("{:?}", history[0]).contains("Write the report."),
+        "{history:?}"
+    );
+    assert!(
+        format!("{:?}", history[1]).contains(crate::models::stream_error_kind::CUT_OFF_TURN_NOTE),
+        "{history:?}"
+    );
+}
+
+/// An empty turn with no `TurnMessages` record and no error still rolls back.
+#[tokio::test]
+async fn a_plain_empty_done_is_still_rolled_back() {
+    let daemon = FakeDaemon::scripted(Script::new());
+    let (mut session, _workspace) = session_on(&daemon).await;
+    let items = vec![ScriptedItem::Chunk(StreamChunk::ApiCallUsage(
+        crate::models::token_usage::ApiCallUsage::default(),
+    ))];
+    let (_, outcome) = run_scripted_turn(&mut session, "do it", items).await;
+    assert!(matches!(outcome, TurnOutcome::DroppedAndRolledBack(_)));
+}
