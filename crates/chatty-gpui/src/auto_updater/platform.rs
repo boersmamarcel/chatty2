@@ -804,7 +804,10 @@ Sealed Resources version=2 rules=13 files=42";
         stub(
             &bin,
             "open",
-            &format!("echo \"$@\" >> '{}'\nexit {open_exit}", open_log.display()),
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'\nexit {open_exit}",
+                open_log.display()
+            ),
         );
         for name in ["pgrep", "codesign", "xattr", "spctl"] {
             // pgrep must report "not running"; the others just succeed.
