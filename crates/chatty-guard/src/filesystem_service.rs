@@ -1299,6 +1299,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_create_directory_rejects_dotdot_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        fs::create_dir(&ws).unwrap();
+        let service = FileSystemService::new(ws.to_str().unwrap()).await.unwrap();
+
+        let result = service.create_directory("zz/../../escaped/x").await;
+        assert!(result.is_err(), "escape was allowed: {result:?}");
+        assert!(!tmp.path().join("escaped").exists());
+        assert!(!ws.join("zz").exists());
+    }
+
+    #[tokio::test]
+    async fn test_create_directory_rejects_absolute_dotdot_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        fs::create_dir(&ws).unwrap();
+        let service = FileSystemService::new(ws.to_str().unwrap()).await.unwrap();
+
+        let path = ws.join("zz/../../escaped");
+        let result = service.create_directory(path.to_str().unwrap()).await;
+        assert!(result.is_err(), "escape was allowed: {result:?}");
+        assert!(!tmp.path().join("escaped").exists());
+        assert!(!ws.join("zz").exists());
+        assert_eq!(fs::read_dir(&ws).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
     async fn test_create_directory_already_exists() {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir(tmp.path().join("existing_dir")).unwrap();
