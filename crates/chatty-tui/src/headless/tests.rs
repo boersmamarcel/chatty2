@@ -1906,6 +1906,29 @@ mod runner {
         );
     }
 
+    /// The progress check stops a turn that is still waiting on the model:
+    /// the cancel must not end the run before the last pass is sent.
+    #[tokio::test]
+    async fn a_stopped_open_stream_still_gets_the_last_pass() {
+        use chatty_core::services::agent_loop_guard::PROGRESS_WINDOW_TOOL_CALLS;
+        let mut second = searching_turn(2, PROGRESS_WINDOW_TOOL_CALLS + 5);
+        second.items.pop();
+        second.items.push(ScriptedItem::WaitForCancel);
+        let (runner, event_rx, started, _workspace) = scripted_runner(vec![
+            searching_turn(1, PROGRESS_WINDOW_TOOL_CALLS + 5),
+            second,
+            answer_turn("Last pass answer."),
+            answer_turn("never reached"),
+        ])
+        .await;
+
+        run_headless(runner, event_rx, CODING_TASK.to_string())
+            .await
+            .expect("the run exits 0");
+
+        assert_eq!(*started.lock().unwrap(), 3, "the last pass is sent");
+    }
+
     /// An answer-file run still ends on final_answer once the file exists;
     /// no other run does, and no other tool does.
     #[tokio::test]

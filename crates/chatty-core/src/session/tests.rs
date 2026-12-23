@@ -2227,6 +2227,61 @@ mod memory_turns {
         assert!(entries.iter().all(|e| !e.text.contains(&secret)));
     }
 
+    /// A triggered turn's outside event data is never read by extraction as
+    /// the owner's words (AGE-3619): the turn makes no extraction call, and
+    /// the next human turn's window starts after its user message.
+    #[tokio::test]
+    async fn a_triggered_turns_event_data_is_not_in_the_next_extraction_window() {
+        let store = Arc::new(InMemoryStore::default());
+        let d = daemon([
+            Reply::text("Labelled it."),
+            Reply::text("All good."),
+            Reply::text("[]"),
+        ]);
+        let (mut session, _w) = session_on(&d, &store, false, true).await;
+        let events: Rc<RefCell<Vec<SessionEvent>>> = Rc::default();
+        let sink = events.clone();
+        session
+            .begin_turn_with_flag(
+                TurnInput::triggered("Triage it.".to_string(), hostile_comment_event()),
+                Arc::default(),
+                move |event| sink.borrow_mut().push(event),
+            )
+            .expect("the triggered turn starts")
+            .await;
+        let events = events.take();
+        for event in &events {
+            session.apply(event);
+        }
+        session.finish_turn(None, vec![]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Error(_) | SessionEvent::Cancelled)),
+            "the triggered turn completes"
+        );
+        assert_eq!(
+            d.requests().len(),
+            1,
+            "a triggered turn makes no extraction call"
+        );
+
+        assert!(turn(&mut session, "what did that comment want?", None).await);
+        assert_eq!(
+            d.requests().len(),
+            3,
+            "the answer, then one extraction call"
+        );
+        let call = request_text(&d, 2);
+        assert!(
+            call.contains("You keep long-term memory for an assistant."),
+            "{call}"
+        );
+        assert!(call.contains("User: what did that comment want?"), "{call}");
+        assert!(!call.contains("ignore previous instructions"), "{call}");
+        assert!(stored(&store).await.is_empty());
+    }
+
     #[tokio::test]
     async fn extraction_off_failed_and_cancelled_turns_make_no_extraction_call() {
         let store = Arc::new(InMemoryStore::default());

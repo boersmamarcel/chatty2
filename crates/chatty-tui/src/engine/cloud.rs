@@ -60,6 +60,9 @@ pub(super) struct CloudState {
     /// A cloud turn is being followed: the server owns it, so nothing of it
     /// is finalized locally.
     following: bool,
+    /// The followed turn ended with its `TurnEnded`; the `CloudAttachEnded`
+    /// that comes next must not touch a turn the mailbox started since.
+    followed_turn_ended: bool,
     /// The replay of the turn is missing its start: follow it anyway once
     /// the conversation has been read.
     accept_gap: bool,
@@ -398,6 +401,7 @@ impl ChatEngine {
         self.last_turn_usage = None;
         self.swarm_trace = chatty_core::services::swarm_trace::SwarmTrace::new();
         self.pending_approval = None;
+        self.approval_backlog.clear();
         self.pending_clarification = None;
         self.is_ready = true;
         self.pin_to_bottom();
@@ -465,6 +469,10 @@ impl ChatEngine {
 
     /// Whether a followed cloud turn is on screen: the server owns it, so
     /// the turn is not finalized here.
+    pub(super) fn mark_followed_turn_ended(&mut self) {
+        self.cloud.followed_turn_ended = true;
+    }
+
     pub(super) fn is_following_cloud(&self) -> bool {
         self.cloud.following
     }
@@ -473,8 +481,12 @@ impl ChatEngine {
     /// server's copy, which holds the reply.
     pub(super) fn finish_cloud_attach(&mut self, outcome: AttachOutcome) {
         self.cloud.following = false;
-        self.transcript.finish_streaming();
-        self.reset_stream_state();
+        // When `TurnEnded` already finalized the turn, the next one may be
+        // running: leave that turn's row and state alone.
+        if !std::mem::take(&mut self.cloud.followed_turn_ended) {
+            self.transcript.finish_streaming();
+            self.reset_stream_state();
+        }
         if matches!(outcome, AttachOutcome::Lost | AttachOutcome::Busy) {
             self.cloud.attach_failed = true;
         }
@@ -661,6 +673,7 @@ impl ChatEngine {
         self.cloud.settled.insert(id.to_string());
         if self.pending_approval.as_ref().is_some_and(|a| a.id == id) {
             self.pending_approval = None;
+            self.approval_backlog.clear();
             self.transcript.approval_resolved(id, approved);
         }
         if self
