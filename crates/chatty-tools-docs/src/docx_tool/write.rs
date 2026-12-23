@@ -191,9 +191,20 @@ fn build_docx(content: &str) -> Result<(Vec<u8>, usize), DocxToolError> {
     use docx_rs::*;
 
     let mut doc = Docx::new();
+    for (level, size) in [(1, 40), (2, 32), (3, 28), (4, 24), (5, 22)] {
+        let id = format!("Heading{level}");
+        doc = doc.add_style(
+            Style::new(&id, StyleType::Paragraph)
+                .name(format!("Heading {level}"))
+                .bold()
+                .size(size),
+        );
+    }
+    doc = doc.add_style(Style::new("ListParagraph", StyleType::Paragraph).name("List Paragraph"));
     let mut paragraphs_written = 0usize;
 
     for block in parse_blocks(content) {
+        let is_bullets = matches!(block, Block::Bullets(_));
         match block {
             Block::Heading(level, text) => {
                 let style = match level {
@@ -214,7 +225,9 @@ fn build_docx(content: &str) -> Result<(Vec<u8>, usize), DocxToolError> {
                 paragraphs_written += 1;
             }
             Block::Bullets(items) | Block::Numbered(items) => {
+                let bullets = is_bullets;
                 for text in items {
+                    let text = if bullets { format!("• {text}") } else { text };
                     let para = Paragraph::new()
                         .add_run(Run::new().add_text(text))
                         .style("ListParagraph");
@@ -383,11 +396,12 @@ fn parse_blocks(content: &str) -> Vec<Block> {
             last.push_str(line.trim());
             continue;
         }
-        flush_para(&mut para, &mut blocks);
         flush_list(&mut list, &mut blocks);
         if let Some((level, text)) = heading(line) {
+            flush_para(&mut para, &mut blocks);
             blocks.push(Block::Heading(level, text));
         } else if is_row(line) && i < lines.len() && is_row(lines[i]) {
+            flush_para(&mut para, &mut blocks);
             let mut rows = vec![split_row(line)];
             if is_separator(lines[i]) {
                 i += 1;
@@ -503,6 +517,55 @@ mod tests {
         assert!(parse_blocks("").is_empty());
         assert!(parse_blocks("\n  \n\n").is_empty());
         assert!(build_docx("").is_ok());
+    }
+
+    #[test]
+    fn wrapped_lines_join_into_one_paragraph() {
+        assert_eq!(
+            parse_blocks("one\ntwo\n\nthree"),
+            vec![
+                Block::Paragraph("one two".into()),
+                Block::Paragraph("three".into())
+            ]
+        );
+        assert_eq!(build_docx("one\ntwo").unwrap().1, 1);
+        assert!(matches!(
+            parse_blocks("para\n## H").as_slice(),
+            [Block::Paragraph(_), Block::Heading(2, _)]
+        ));
+        assert!(matches!(
+            parse_blocks("para\n- a").as_slice(),
+            [Block::Paragraph(_), Block::Bullets(_)]
+        ));
+    }
+
+    #[test]
+    fn styles_exist_and_bullets_have_marker() {
+        let (bytes, _) = build_docx("# T\n\n- a\n\n1. a").unwrap();
+        let docx = docx_rs::read_docx(&bytes).unwrap();
+        assert!(docx.styles.find_style_by_id("Heading1").is_some());
+        assert!(docx.styles.find_style_by_id("ListParagraph").is_some());
+        use docx_rs::{DocumentChild, ParagraphChild, RunChild};
+        let mut texts = Vec::new();
+        for child in &docx.document.children {
+            if let DocumentChild::Paragraph(p) = child {
+                let text: String = p
+                    .children
+                    .iter()
+                    .filter_map(|c| match c {
+                        ParagraphChild::Run(r) => Some(r),
+                        _ => None,
+                    })
+                    .flat_map(|r| r.children.iter())
+                    .filter_map(|c| match c {
+                        RunChild::Text(t) => Some(t.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                texts.push(text);
+            }
+        }
+        assert_eq!(texts, ["T", "• a", "1. a"]);
     }
 
     #[test]
