@@ -245,6 +245,7 @@ impl WorkerConnection {
                         },
                         Outbound::Ask { id, request } => ParticipantFrame::Ask { id, request },
                         Outbound::CancelAsk { id } => ParticipantFrame::CancelAsk { id },
+                        Outbound::CancelCall { id } => ParticipantFrame::CancelCall { id },
                     },
                     _ = &mut turn_over_rx => break,
                 };
@@ -813,5 +814,74 @@ mod tests {
                 "{agent}'s result reached {agent}'s call"
             );
         }
+    }
+
+    /// A worker that drops a call stream cancels the callee's task while
+    /// its own task keeps running.
+    #[tokio::test]
+    async fn a_dropped_call_stops_the_callee() {
+        let registry = ParticipantRegistry::new();
+        let calls = Arc::new(BrokerCalls::new(
+            registry.clone(),
+            Arc::new(BTreeMap::new()),
+            None,
+        ));
+        registry.install_calls(&calls);
+        let slow = callee(&registry, "slow", Duration::from_secs(30)).await;
+
+        let LocalConnection { name, worker_end } =
+            open_connection(&registry, "caller", None).unwrap();
+        worker_end.set_nonblocking(true).unwrap();
+        let worker = WorkerConnection::connect(
+            UnixStream::from_std(worker_end).unwrap(),
+            worker_card("test"),
+        )
+        .await
+        .unwrap();
+        let transport = worker.transport();
+        for _ in 0..500 {
+            if registry.is_registered(&name) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let (_task, _updates) = registry
+            .submit_task(&name, DelegatedTask::from_root("call one agent"))
+            .await
+            .expect("the caller is connected");
+
+        let (reg, callee_name, caller_name) = (registry.clone(), slow.clone(), name.clone());
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            worker.serve_one_task(move |_task, _sink, _inputs| async move {
+                let mut stream = transport.call(invoke(&callee_name)).await.unwrap();
+                loop {
+                    match stream.next().await {
+                        Some(Ok(CallEvent::Progress(
+                            chatty_fabric::wire::WireProgress::Admitted(_),
+                        ))) => break,
+                        Some(Ok(_)) => {}
+                        other => panic!("no Admitted progress: {other:?}"),
+                    }
+                }
+                drop(stream);
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    while reg.open_task_count(&callee_name) != 0 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("the callee's task is cancelled");
+                assert_eq!(
+                    reg.open_task_count(&caller_name),
+                    1,
+                    "the caller's task lives"
+                );
+                Ok(())
+            }),
+        )
+        .await
+        .expect("the task finishes")
+        .expect("the task ran");
     }
 }
