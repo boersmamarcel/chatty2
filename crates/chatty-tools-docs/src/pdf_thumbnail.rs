@@ -148,15 +148,53 @@ pub fn pdf_page_count(pdf_path: &Path) -> Result<u32, PdfThumbnailError> {
     Ok(document.pages().len() as u32)
 }
 
+/// File name of the cached preview PNG for `pdf_path`, `page_idx` and `width`.
+///
+/// Includes the PDF's modification time (milliseconds since the epoch) and
+/// length, so a file rewritten at the same path gets a new name instead of
+/// the stale PNG. Both are 0 when the metadata cannot be read.
+fn preview_cache_name(pdf_path: &Path, page_idx: u32, width: i32) -> String {
+    let (mtime_ms, len) = match std::fs::metadata(pdf_path) {
+        Ok(meta) => {
+            let mtime_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            (mtime_ms, meta.len())
+        }
+        Err(_) => (0, 0),
+    };
+    let hash = path_hash(pdf_path);
+    format!(
+        "preview_{}_{}_{}_{}_{}.png",
+        &hash[..12.min(hash.len())],
+        page_idx,
+        width,
+        mtime_ms,
+        len
+    )
+}
+
 /// Render one page to a PNG in the session temp directory.
 ///
-/// Files are named by path hash, page, and width so a later call for the same
-/// page is a cache hit.
+/// Files are named by path hash, page, width, and the PDF's modification time
+/// (ms) and length, so a later call for the same unchanged page is a cache hit
+/// (checked before pdfium is bound) while a PDF rewritten at the same path is
+/// rendered again. A miss writes to `<name>.tmp` and renames it into place.
 pub fn render_pdf_page(
     pdf_path: &Path,
     page_idx: u32,
     target_width: u32,
 ) -> Result<PathBuf, PdfThumbnailError> {
+    let width = target_width.max(64) as i32;
+    let preview_dir = get_thumbnail_dir()?;
+    let final_path = preview_dir.join(preview_cache_name(pdf_path, page_idx, width));
+    if final_path.exists() {
+        return Ok(final_path);
+    }
+
     let pdfium = bind_pdfium()?;
     let document = pdfium.load_pdf_from_file(pdf_path, None)?;
     let total = document.pages().len() as u32;
@@ -166,7 +204,6 @@ pub fn render_pdf_page(
         )));
     }
     let page = document.pages().get(page_idx as i32)?;
-    let width = target_width.max(64) as i32;
     let page_w = page.width().value;
     let aspect = if page_w > 0.0 {
         page.height().value / page_w
@@ -179,19 +216,18 @@ pub fn render_pdf_page(
         .set_maximum_height(height);
     let bitmap = page.render_with_config(&render_config)?;
     let image = bitmap.as_image()?;
-    let preview_dir = get_thumbnail_dir()?;
-    let hash = path_hash(pdf_path);
-    let temp_path = preview_dir.join(format!(
-        "preview_{}_{}_{}.png",
-        &hash[..12.min(hash.len())],
-        page_idx,
-        width
-    ));
-    if temp_path.exists() {
-        return Ok(temp_path);
+    let mut tmp_name = final_path.as_os_str().to_owned();
+    tmp_name.push(".tmp");
+    let tmp_path = PathBuf::from(tmp_name);
+    if let Err(e) = image.save_with_format(&tmp_path, image::ImageFormat::Png) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.into());
     }
-    image.save_with_format(&temp_path, image::ImageFormat::Png)?;
-    Ok(temp_path)
+    if let Err(e) = std::fs::rename(&tmp_path, &final_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
+    Ok(final_path)
 }
 
 /// Extract plain text from the first `max_pages` pages.
@@ -546,6 +582,78 @@ startxref
         // The fixture is a one-page PDF; extracted text may be empty if the
         // font is missing, but the call itself must succeed.
         let _ = text;
+
+        let _ = fs::remove_file(&pdf_path);
+        cleanup_thumbnails();
+    }
+
+    /// Writes a one-page PDF with the given MediaBox size and a correct xref.
+    fn write_sized_pdf(path: &PathBuf, width: u32, height: u32) -> std::io::Result<()> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] >>"),
+        ];
+        let mut out = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
+        }
+        let xref_at = out.len();
+        out.push_str(&format!("xref\n0 {}\n", objects.len() + 1));
+        out.push_str("0000000000 65535 f \n");
+        for off in offsets {
+            out.push_str(&format!("{off:010} 00000 n \n"));
+        }
+        out.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        fs::write(path, out)
+    }
+
+    #[test]
+    fn test_preview_rerenders_pdf_rewritten_at_same_path() {
+        let _serial = serialized();
+        let pdf_path = std::env::temp_dir().join("test_preview_rewrite.pdf");
+
+        write_sized_pdf(&pdf_path, 612, 792).expect("write portrait PDF");
+        let name_before = super::preview_cache_name(&pdf_path, 0, 720);
+        let first = render_pdf_page(&pdf_path, 0, 720).expect("first render");
+        let again = render_pdf_page(&pdf_path, 0, 720).expect("cached render");
+        assert_eq!(first, again, "unchanged PDF should reuse the cached PNG");
+
+        let old_mtime = fs::metadata(&pdf_path)
+            .and_then(|m| m.modified())
+            .expect("first mtime");
+        write_sized_pdf(&pdf_path, 792, 612).expect("write landscape PDF");
+        // Both fixtures have the same length; only the mtime tells them apart.
+        // Pin it past the old one so a coarse-mtime filesystem cannot collide.
+        fs::File::options()
+            .write(true)
+            .open(&pdf_path)
+            .and_then(|f| f.set_modified(old_mtime + std::time::Duration::from_secs(2)))
+            .expect("set mtime");
+        assert_ne!(
+            name_before,
+            super::preview_cache_name(&pdf_path, 0, 720),
+            "rewritten PDF should get a new cache name"
+        );
+        let second = render_pdf_page(&pdf_path, 0, 720).expect("second render");
+        assert_ne!(first, second, "rewritten PDF must not reuse the old PNG");
+
+        let (w, h) = image::image_dimensions(&second).expect("read second PNG");
+        assert!(w > h, "second PNG should be landscape, got {w}x{h}");
+
+        let dir = get_thumbnail_dir().expect("thumbnail dir");
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .expect("read thumbnail dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .map(|e| e.path())
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
 
         let _ = fs::remove_file(&pdf_path);
         cleanup_thumbnails();
