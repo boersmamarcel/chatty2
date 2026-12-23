@@ -2230,7 +2230,7 @@ fn a_plain_repository_sandbox_makes_dot_git_a_mount_point() {
     let args = ShellSession::bwrap_args(
         &Some(repo.to_string_lossy().into_owned()),
         false,
-        std::path::Path::new("/tmp/session"),
+        Some(std::path::Path::new("/tmp/session")),
     );
     let pos = |flag: &str, path: &std::path::Path| {
         let path = path.to_string_lossy();
@@ -2246,7 +2246,7 @@ fn a_plain_repository_sandbox_makes_dot_git_a_mount_point() {
     let args = ShellSession::bwrap_args(
         &Some(tree.to_string_lossy().into_owned()),
         false,
-        std::path::Path::new("/tmp/session"),
+        Some(std::path::Path::new("/tmp/session")),
     );
     let dot_git = tree.join(".git").to_string_lossy().into_owned();
     assert!(
