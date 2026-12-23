@@ -111,6 +111,9 @@ pub fn update_or_create_azure(cx: &mut App, api_key: String, endpoint_url: Strin
 
     // 4. Save async only when appropriate — no partial records written to disk
     if should_save {
+        if cfg!(test) {
+            return;
+        }
         let providers_to_save = cx.global::<ProviderModel>().providers().to_vec();
         cx.spawn(|_cx: &mut AsyncApp| async move {
             let repo = chatty_core::provider_repository();

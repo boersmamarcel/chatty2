@@ -226,6 +226,27 @@ impl ModelsModel {
         }
     }
 
+    /// Merge a provider-synced config into the store. A new id is added as is;
+    /// for an existing entry only the provider-owned fields (capabilities,
+    /// context window, costs) are refreshed, so the user's edits survive.
+    pub fn upsert_synced(&mut self, fresh: ModelConfig) {
+        match self.models.iter_mut().find(|m| m.id == fresh.id) {
+            Some(existing) => {
+                existing.supports_images = fresh.supports_images;
+                existing.supports_pdf = fresh.supports_pdf;
+                existing.supports_temperature = fresh.supports_temperature;
+                existing.max_context_window = fresh.max_context_window;
+                existing.cost_per_million_input_tokens = fresh.cost_per_million_input_tokens;
+                existing.cost_per_million_output_tokens = fresh.cost_per_million_output_tokens;
+                existing.cost_per_million_cache_read_tokens =
+                    fresh.cost_per_million_cache_read_tokens;
+                existing.cost_per_million_cache_write_tokens =
+                    fresh.cost_per_million_cache_write_tokens;
+            }
+            None => self.models.push(fresh),
+        }
+    }
+
     pub fn delete_model(&mut self, id: &str) -> bool {
         let initial_len = self.models.len();
         self.models.retain(|m| m.id != id);
@@ -355,6 +376,40 @@ pub fn ollama_think(model_config: &ModelConfig) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upsert_synced_keeps_user_edits_and_refreshes_provider_fields() {
+        let mut store = ModelsModel::new();
+        let mut old =
+            ModelConfig::new("m".into(), "M".into(), ProviderType::Ollama, "m".into()).synced();
+        old.preamble = "be brief".into();
+        old.temperature = 0.2;
+        old.max_tokens = Some(512);
+        old.is_favorite = true;
+        old.is_default = true;
+        store.add_model(old);
+        let mut fresh =
+            ModelConfig::new("m".into(), "M".into(), ProviderType::Ollama, "m".into()).synced();
+        fresh.supports_images = true;
+        fresh.max_context_window = Some(128000);
+        store.upsert_synced(fresh);
+        let m = store.get_model("m").unwrap();
+        assert_eq!(m.preamble, "be brief");
+        assert_eq!(m.temperature, 0.2);
+        assert_eq!(m.max_tokens, Some(512));
+        assert!(m.is_favorite && m.is_default);
+        assert!(m.supports_images);
+        assert_eq!(m.max_context_window, Some(128000));
+    }
+
+    #[test]
+    fn upsert_synced_adds_unknown_id() {
+        let mut store = ModelsModel::new();
+        let fresh =
+            ModelConfig::new("n".into(), "N".into(), ProviderType::Ollama, "n".into()).synced();
+        store.upsert_synced(fresh);
+        assert!(store.get_model("n").is_some());
+    }
     use std::collections::HashSet;
 
     #[test]

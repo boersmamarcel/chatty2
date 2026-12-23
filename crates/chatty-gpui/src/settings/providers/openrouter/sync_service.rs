@@ -1,6 +1,6 @@
 use anyhow::Result;
 use gpui::{AsyncApp, BorrowAppContext, Global};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use chatty_core::settings::providers::openrouter::discovery::{
     OpenRouterModel, discover_openrouter_models, model_cache_read_cost, model_cache_write_cost,
@@ -104,23 +104,9 @@ pub async fn sync_openrouter_models(cx: &mut AsyncApp) -> Result<usize> {
             }
 
             // --- 3b. Upsert each curated model ---
-            // The refreshed config carries live provider metadata but no user
-            // state, so favourite/default are carried over from the entry it
-            // replaces — otherwise every startup would clear them.
+            // Only provider-owned fields are refreshed; user edits are kept.
             for config in &new_configs {
-                match model.get_model(&config.id) {
-                    Some(existing) => {
-                        let mut refreshed = config.clone();
-                        refreshed.is_favorite = existing.is_favorite;
-                        refreshed.is_default = existing.is_default;
-                        model.update_model(refreshed);
-                        debug!(id = %config.id, "Updated existing OpenRouter model");
-                    }
-                    None => {
-                        model.add_model(config.clone());
-                        debug!(id = %config.id, "Added new OpenRouter model");
-                    }
-                }
+                model.upsert_synced(config.clone());
             }
         });
 
