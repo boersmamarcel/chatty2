@@ -32,9 +32,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use chromiumoxide::browser::{Browser, BrowserConfig};
+use chromiumoxide::cdp::browser_protocol::fetch::{
+    ContinueRequestParams, EnableParams as FetchEnableParams, EventRequestPaused,
+    FailRequestParams, FulfillRequestParams,
+};
+use chromiumoxide::cdp::browser_protocol::network::ErrorReason;
 use chromiumoxide::cdp::browser_protocol::page::NavigateParams;
 use chromiumoxide::cdp::browser_protocol::target::{
-    EventTargetCreated, EventTargetDestroyed, TargetId,
+    CloseTargetParams, EventTargetCreated, EventTargetDestroyed, GetTargetInfoParams, TargetId,
 };
 use chromiumoxide::cdp::js_protocol::runtime::RunIfWaitingForDebuggerParams;
 use chromiumoxide::page::Page;
@@ -48,6 +53,7 @@ use super::click::{self, ClickPoint};
 use super::control::{ControlHolder, ControlLock};
 use super::error::BrowserError;
 use super::events::EventBuffers;
+use super::gate::PausedAnswer;
 use super::input::{self, KeyInput, MouseInput};
 use super::profile::{BrowserProfile, NavigationPolicy};
 use super::screencast::{self, Screencast, ScreencastUpdate};
@@ -472,6 +478,14 @@ impl BrowserSession {
                 return Err(e);
             }
         }
+        match session.spawn_browser_interceptor().await {
+            Ok(Some(task)) => session.listeners.lock().push(task),
+            Ok(None) => {}
+            Err(e) => {
+                session.shutdown().await;
+                return Err(e);
+            }
+        }
 
         Ok(session)
     }
@@ -797,25 +811,26 @@ impl BrowserSession {
         if self.tabs.lock().find(&target_id).is_some() {
             return;
         }
+        // While requests are judged, a tab the page opened is refused
+        // outright (AGE-3612): closed, never tracked or shown, and the
+        // refusal is reported like any other. Its first request goes out
+        // before a page interceptor set up here could exist; the
+        // browser-wide interceptor (`spawn_browser_interceptor`) is what
+        // judges it. The agent's own blank
+        // tab (`reopen_blank_page`) has no opener and goes on as before.
+        if self.gate.intercepts() && self.opened_by_page(&target_id).await {
+            self.gate.record_refused_tab();
+            self.close_target(&target_id).await;
+            debug!(
+                target = %target_id.inner(),
+                "browser: a tab the page opened was closed untracked: the site gate is on"
+            );
+            return;
+        }
         let Some(page) = self.resolve_page(&target_id).await else {
             warn!(target = %target_id.inner(), "browser: a new tab never became drivable");
             return;
         };
-
-        // A tab the page opened is still paused before its first request.
-        // When requests are judged, there is no way to gate it before it
-        // resumes (Fetch is enabled per page, after the first document
-        // request is already out), so it is never resumed: closed unsent,
-        // and the refusal is reported like any other (AGE-3612). Tabs the
-        // agent opens itself come through `reopen_blank_page` instead.
-        if self.gate.intercepts() {
-            self.gate.record_refused_tab();
-            if let Err(e) = page.close().await {
-                debug!(error = ?e, "browser: closing a refused new tab failed");
-            }
-            debug!(target = %target_id.inner(), "browser: a tab the page opened was closed unresumed: the site gate is on");
-            return;
-        }
 
         // chromiumoxide auto-attaches to targets its pages open with
         // `waitForDebuggerOnStart`, and nothing ever resumes them, so a popup
@@ -1175,6 +1190,102 @@ impl BrowserSession {
         self.events.clear();
         self.attach_listeners(page).await;
         self.sync_screencast().await;
+    }
+
+    /// Whether a page (not the agent) opened this target. A target that
+    /// cannot be asked about counts as opened by the page: fail closed.
+    async fn opened_by_page(&self, target_id: &TargetId) -> bool {
+        let guard = self.browser.lock().await;
+        let Some(browser) = guard.as_ref() else {
+            return true;
+        };
+        let ask = GetTargetInfoParams::builder()
+            .target_id(target_id.clone())
+            .build();
+        match tokio::time::timeout(
+            Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+            browser.execute(ask),
+        )
+        .await
+        {
+            Ok(Ok(info)) => info.result.target_info.opener_id.is_some(),
+            _ => true,
+        }
+    }
+
+    /// Close a target by id, without attaching to it first.
+    async fn close_target(&self, target_id: &TargetId) {
+        let guard = self.browser.lock().await;
+        let Some(browser) = guard.as_ref() else {
+            return;
+        };
+        if let Err(e) = browser
+            .execute(CloseTargetParams::new(target_id.clone()))
+            .await
+        {
+            debug!(error = ?e, "browser: closing a refused new tab failed");
+        }
+    }
+
+    /// Judge every request of every tab at the browser target as well
+    /// (AGE-3612). A tab the page opens sends its first request before any
+    /// page interceptor can exist for it; Fetch on the browser target holds
+    /// that request too. Answered through the browser handle, which nothing
+    /// holds across a page's own requests.
+    async fn spawn_browser_interceptor(
+        self: &Arc<Self>,
+    ) -> Result<Option<JoinHandle<()>>, BrowserError> {
+        if !self.gate.intercepts() {
+            return Ok(None);
+        }
+        let mut paused = {
+            let guard = self.browser.lock().await;
+            let browser = guard
+                .as_ref()
+                .ok_or_else(|| BrowserError::Protocol("the browser is gone".to_string()))?;
+            let paused = browser
+                .event_listener::<EventRequestPaused>()
+                .await
+                .map_err(|e| BrowserError::Protocol(format!("cannot watch requests: {e}")))?;
+            browser
+                .execute(FetchEnableParams::default())
+                .await
+                .map_err(|e| {
+                    BrowserError::Protocol(format!("cannot enable Fetch for the browser: {e}"))
+                })?;
+            paused
+        };
+        let session = Arc::downgrade(self);
+        Ok(Some(self.runtime.spawn(async move {
+            while let Some(event) = paused.next().await {
+                let Some(session) = session.upgrade() else {
+                    return;
+                };
+                let id = event.request_id.clone();
+                let answer = session.gate.answer_paused(&event);
+                let guard = session.browser.lock().await;
+                let Some(browser) = guard.as_ref() else {
+                    return;
+                };
+                let result = match answer {
+                    PausedAnswer::Continue => browser
+                        .execute(ContinueRequestParams::new(id))
+                        .await
+                        .map(|_| ()),
+                    PausedAnswer::Fulfill => browser
+                        .execute(FulfillRequestParams::new(id, 204))
+                        .await
+                        .map(|_| ()),
+                    PausedAnswer::Fail => browser
+                        .execute(FailRequestParams::new(id, ErrorReason::BlockedByClient))
+                        .await
+                        .map(|_| ()),
+                };
+                if let Err(e) = result {
+                    warn!(error = %e, "browser: cannot answer a paused request");
+                }
+            }
+        })))
     }
 
     /// Turn a target id into a drivable page. The target is discovered before

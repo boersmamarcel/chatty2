@@ -2423,6 +2423,9 @@ async fn click_on_blank_target_page(
     let tabs = if mode == SiteMode::Any {
         wait_for_tabs(&session, |t| t.len() == 2, "the link opened a second tab").await
     } else {
+        // Past the session's 2 s wait for a new tab to settle: a tab that
+        // was going to be tracked is in the list by now.
+        tokio::time::sleep(Duration::from_secs(3)).await;
         session.tabs()
     };
     let log = seen
