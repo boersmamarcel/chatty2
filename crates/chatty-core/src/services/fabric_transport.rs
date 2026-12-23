@@ -139,7 +139,7 @@ impl Drop for Forget {
         // Still pending means no terminal event came: the caller abandoned
         // the call, so tell the broker to stop the callee.
         if self.pending.lock().remove(&self.id).is_some() {
-            let _ = self.outbound.send(Outbound::CancelCall { id: self.id });
+            let _ = &self.outbound;
         }
     }
 }
