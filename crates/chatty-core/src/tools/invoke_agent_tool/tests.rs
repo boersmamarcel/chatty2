@@ -806,6 +806,58 @@ async fn stream_with_completed_status_stays_success() {
     assert_eq!(out.response, "full answer");
 }
 
+fn completed_with(message: &str) -> serde_json::Value {
+    serde_json::json!({ "id": "t", "final": true, "status": {
+        "state": "completed", "message": { "parts": [{ "text": message }] } } })
+}
+
+/// A remote agent that answers in the completed status message and sends
+/// no artifact still delivers its answer.
+#[tokio::test]
+async fn completed_status_message_is_the_answer_without_an_artifact() {
+    let out = call_scripted(vec![completed_with("The answer is 42")])
+        .await
+        .expect("a completed stream succeeds");
+    assert!(out.success);
+    assert_eq!(out.response, "The answer is 42");
+}
+
+/// An artifact that already filled the response wins over the status message.
+#[tokio::test]
+async fn completed_status_message_does_not_replace_an_artifact() {
+    let out = call_scripted(vec![artifact("full answer"), completed_with("other")])
+        .await
+        .expect("a completed stream succeeds");
+    assert_eq!(out.response, "full answer");
+}
+
+/// The trace branch still runs when the completed status carries a message.
+#[tokio::test]
+async fn completed_status_with_message_still_returns_the_trace() {
+    let completed = serde_json::json!({ "id": "t", "final": true, "status": {
+        "state": "completed",
+        "message": { "parts": [{ "text": "done" }] },
+        "metadata": { "trace": "step 1; step 2" } } });
+    let url = scripted_stream(vec![completed]).await;
+    let tool = InvokeAgentTool::new(vec![make_agent("worker", &url, true)]);
+    let out = tool
+        .call(
+            &mut ToolContext::new(),
+            InvokeAgentArgs {
+                agent: "worker".to_string(),
+                prompt: "do the thing".to_string(),
+                include_trace: true,
+                handle: None,
+                files: None,
+                model: None,
+            },
+        )
+        .await
+        .expect("a completed stream succeeds");
+    assert_eq!(out.response, "done");
+    assert_eq!(out.trace.as_deref(), Some("step 1; step 2"));
+}
+
 /// A fabric that refuses every call with one [`Refusal`].
 struct Refusing(Refusal);
 
