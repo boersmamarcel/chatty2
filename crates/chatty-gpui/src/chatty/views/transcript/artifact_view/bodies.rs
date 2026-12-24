@@ -817,7 +817,12 @@ pub(super) fn is_save_keystroke(keystroke: &Keystroke) -> bool {
 /// Anything the Source editor can hold and Save can write back: not a
 /// binary the panel renders from disk.
 pub(super) fn is_text_artifact_path(path: &Path) -> bool {
-    !is_pdf_path(path) && !is_pptx_path(path) && !is_image_path(path)
+    !is_pdf_path(path)
+        && !is_pptx_path(path)
+        && !is_image_path(path)
+        && !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("parquet"))
 }
 
 pub(super) fn artifact_source_input(editor: &Entity<InputState>) -> AnyElement {
@@ -898,6 +903,15 @@ mod pptx_pager_tests {
 mod pdf_raster_width_tests {
     use super::{PDF_RASTER_MAX_WIDTH, PDF_RASTER_STEP, pdf_raster_width_for};
     use chatty_tools_docs::pdf_thumbnail::PREVIEW_WIDTH;
+
+    /// Parquet is binary: never an editable text artifact.
+    #[test]
+    fn parquet_is_not_a_text_artifact() {
+        assert!(!super::is_text_artifact_path(std::path::Path::new(
+            "x.parquet"
+        )));
+        assert!(super::is_text_artifact_path(std::path::Path::new("x.txt")));
+    }
 
     #[test]
     fn narrow_panels_keep_the_preview_raster() {
