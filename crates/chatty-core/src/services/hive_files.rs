@@ -156,7 +156,7 @@ pub struct HttpHiveFilesApi {
 impl HttpHiveFilesApi {
     pub fn new(server_url: &str, auth: Option<Arc<HiveSession>>) -> Self {
         Self::with_client(
-            reqwest::Client::new(),
+            crate::services::hive_sync::hive_http_client(),
             server_url,
             auth,
         )
