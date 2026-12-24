@@ -183,12 +183,15 @@ log "App has exited, proceeding with installation"
 # Mount the DMG — skip hdiutil verification since we already validated the
 # signed SHA-256 checksum; the code signature is checked right after mounting
 log "Mounting DMG..."
-MOUNT_OUTPUT=$(hdiutil attach -nobrowse -noverify -plist "$DMG_PATH" 2>&1)
-HDIUTIL_EXIT=$?
+MOUNT_OUTPUT=$(hdiutil attach -nobrowse -noverify -plist "$DMG_PATH" 2>&1) && HDIUTIL_EXIT=0 || HDIUTIL_EXIT=$?
 
 if [ $HDIUTIL_EXIT -ne 0 ]; then
     log "ERROR: hdiutil failed with exit code $HDIUTIL_EXIT"
     log "Output: $MOUNT_OUTPUT"
+    if [ "$RELAUNCH" = "true" ] && [ -d "$APP_BUNDLE" ]; then
+        log "Relaunching the current, unchanged app"
+        open -n "$APP_BUNDLE" >> "$LOG_FILE" 2>&1 || true
+    fi
     exit 1
 fi
 
@@ -293,7 +296,7 @@ fi
 
 # Replace the current installation with the new bundle
 log "Replacing app bundle with rsync..."
-if ! rsync -a --delete "$APP_IN_DMG/" "$APP_BUNDLE/" 2>&1 | tee -a "$LOG_FILE"; then
+if ! rsync -a --delete "$APP_IN_DMG/" "$APP_BUNDLE/" >> "$LOG_FILE" 2>&1; then
     log "ERROR: rsync failed"
     hdiutil detach -force "$MOUNT_POINT" 2>&1 | tee -a "$LOG_FILE" || true
     exit 1
@@ -366,8 +369,7 @@ if [ "$RELAUNCH" = "true" ]; then
         LAUNCH_METHOD="direct"
     else
         log "Binary not found at $APP_BINARY, falling back to 'open' command"
-        OPEN_OUTPUT=$(open -n "$APP_BUNDLE" 2>&1)
-        OPEN_EXIT=$?
+        OPEN_OUTPUT=$(open -n "$APP_BUNDLE" 2>&1) && OPEN_EXIT=0 || OPEN_EXIT=$?
 
         if [ $OPEN_EXIT -ne 0 ]; then
             log "ERROR: open command failed with exit code $OPEN_EXIT"
@@ -744,6 +746,170 @@ Sealed Resources version=2 rules=13 files=42";
                 String::from_utf8_lossy(&out.stderr)
             );
         }
+    }
+
+    /// What one run of the rendered helper left behind.
+    struct HelperRun {
+        success: bool,
+        code: Option<i32>,
+        log: String,
+        open_calls: Vec<String>,
+        _dir: tempfile::TempDir,
+    }
+
+    /// Render the helper and run it under bash with stub commands first on
+    /// `PATH` and `HOME` in a temp dir. `rsync_exit`, `hdiutil_attach_exit` and
+    /// `open_exit` are the stubs' exit codes; `with_binary` puts an executable at
+    /// `Contents/MacOS/Chatty` so the relaunch takes the direct-binary path.
+    fn run_helper(
+        relaunch: bool,
+        rsync_exit: i32,
+        hdiutil_attach_exit: i32,
+        open_exit: i32,
+        with_binary: bool,
+    ) -> HelperRun {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let bin = root.join("bin");
+        let home = root.join("home");
+        let mount = root.join("mnt");
+        let bundle = root.join("Chatty.app");
+        let frameworks = mount.join("Chatty.app/Contents/Frameworks");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(home.join("Library/Logs")).unwrap();
+        std::fs::create_dir_all(&frameworks).unwrap();
+        std::fs::write(frameworks.join("libpdfium.dylib"), "x").unwrap();
+        std::fs::create_dir_all(bundle.join("Contents/Frameworks")).unwrap();
+        std::fs::write(bundle.join("Contents/Frameworks/libpdfium.dylib"), "x").unwrap();
+        if with_binary {
+            std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+            let exe = bundle.join("Contents/MacOS/Chatty");
+            std::fs::write(&exe, "#!/bin/bash\nexit 0\n").unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let open_log = root.join("open_calls.txt");
+        stub(&bin, "rsync", &format!("exit {rsync_exit}"));
+        stub(
+            &bin,
+            "hdiutil",
+            &format!(
+                "if [ \"$1\" = attach ]; then\n\
+                 if [ {hdiutil_attach_exit} -ne 0 ]; then echo 'attach failed' >&2; exit {hdiutil_attach_exit}; fi\n\
+                 printf '<key>mount-point</key>\\n<string>{}</string>\\n'\n\
+                 fi\nexit 0",
+                mount.display()
+            ),
+        );
+        stub(
+            &bin,
+            "open",
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'\nexit {open_exit}",
+                open_log.display()
+            ),
+        );
+        for name in ["pgrep", "codesign", "xattr", "spctl"] {
+            // pgrep must report "not running"; the others just succeed.
+            stub(
+                &bin,
+                name,
+                if name == "pgrep" { "exit 1" } else { "exit 0" },
+            );
+        }
+
+        let script_path = root.join("helper.sh");
+        std::fs::write(
+            &script_path,
+            render_macos_install_script(
+                "/tmp/chatty.dmg",
+                &bundle.display().to_string(),
+                relaunch,
+                "",
+            ),
+        )
+        .unwrap();
+
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = std::process::Command::new("bash")
+            .arg(&script_path)
+            .env("PATH", path)
+            .env("HOME", &home)
+            .output()
+            .expect("run helper");
+
+        HelperRun {
+            success: out.status.success(),
+            code: out.status.code(),
+            log: std::fs::read_to_string(home.join("Library/Logs/chatty_update.log"))
+                .unwrap_or_default(),
+            open_calls: std::fs::read_to_string(&open_log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect(),
+            _dir: dir,
+        }
+    }
+
+    #[test]
+    fn a_failed_rsync_aborts_the_install() {
+        let run = run_helper(false, 23, 0, 0, true);
+        assert!(!run.success, "log:\n{}", run.log);
+        assert!(run.log.contains("ERROR: rsync failed"), "log:\n{}", run.log);
+        assert!(!run.log.contains("Completed Successfully"), "{}", run.log);
+        assert!(!run.log.contains("replaced successfully"), "{}", run.log);
+    }
+
+    #[test]
+    fn a_successful_install_completes() {
+        let run = run_helper(false, 0, 0, 0, true);
+        assert!(run.success, "log:\n{}", run.log);
+        assert!(run.log.contains("Completed Successfully"), "{}", run.log);
+    }
+
+    #[test]
+    fn a_failed_mount_is_logged_and_exits_one() {
+        let run = run_helper(false, 0, 1, 0, true);
+        assert_eq!(run.code, Some(1), "log:\n{}", run.log);
+        assert!(
+            run.log.contains("ERROR: hdiutil failed with exit code 1"),
+            "log:\n{}",
+            run.log
+        );
+    }
+
+    #[test]
+    fn a_failed_mount_relaunches_the_unchanged_app() {
+        let run = run_helper(true, 0, 1, 0, true);
+        assert_eq!(run.code, Some(1), "log:\n{}", run.log);
+        assert_eq!(run.open_calls.len(), 1, "log:\n{}", run.log);
+        assert!(
+            run.open_calls[0].starts_with("-n ") && run.open_calls[0].ends_with("Chatty.app"),
+            "{:?}",
+            run.open_calls
+        );
+    }
+
+    #[test]
+    fn a_failed_mount_does_not_relaunch_in_install_on_quit_mode() {
+        let run = run_helper(false, 0, 1, 0, true);
+        assert!(run.open_calls.is_empty(), "{:?}", run.open_calls);
+    }
+
+    #[test]
+    fn a_failing_open_fallback_is_logged() {
+        let run = run_helper(true, 0, 0, 1, false);
+        assert!(!run.success, "log:\n{}", run.log);
+        assert!(
+            run.log.contains("ERROR: open command failed"),
+            "log:\n{}",
+            run.log
+        );
     }
 
     #[test]
