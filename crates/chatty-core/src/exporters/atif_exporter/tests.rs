@@ -171,6 +171,7 @@ fn build_extra_regenerations() {
         original_text: "old response".to_string(),
         original_timestamp: 1700000000,
         regeneration_timestamp: 1700000010,
+        turn_user_index: None,
     }];
     let extra = build_extra(&[], &regen);
     assert_eq!(extra.regenerations.len(), 1);
@@ -868,6 +869,7 @@ fn regeneration_records_in_extra() {
             original_text: "Old response".to_string(),
             original_timestamp: 1700000000,
             regeneration_timestamp: 1700000010,
+            turn_user_index: None,
         }],
     );
     let result = conversation_to_atif(&conv, None).unwrap();
@@ -1024,6 +1026,7 @@ fn snapshot_full_conversation() {
             original_text: "Previous answer".to_string(),
             original_timestamp: 1700000003,
             regeneration_timestamp: 1700000005,
+            turn_user_index: None,
         }],
     );
 

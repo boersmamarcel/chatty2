@@ -51,6 +51,13 @@ pub struct RegenerationRecord {
     pub original_timestamp: i64,
     /// Unix timestamp (seconds) when the regeneration was requested
     pub regeneration_timestamp: i64,
+    /// History index of the user text message that started the regenerated
+    /// turn. Regenerate removes the whole turn, tool round-trips included, so
+    /// the replacement answer need not land at `message_index`; the DPO
+    /// export reads the turn after this message instead. `None` on records
+    /// written before it existed, which keep the `message_index` reading.
+    #[serde(default)]
+    pub turn_user_index: Option<usize>,
 }
 
 /// Per-message metadata stored alongside the rig `Message`.

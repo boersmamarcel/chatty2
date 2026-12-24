@@ -88,12 +88,19 @@ impl Conversation {
         original_timestamp: i64,
     ) {
         let now = unix_seconds(SystemTime::now());
+        // The turn was already removed, so the last user text message left is
+        // the one that started the regenerated turn.
+        let turn_user_index = self
+            .entries
+            .iter()
+            .rposition(|e| is_user_text_message(&e.message));
 
         self.regeneration_records.push(RegenerationRecord {
             message_index,
             original_text,
             original_timestamp,
             regeneration_timestamp: now,
+            turn_user_index,
         });
         self.updated_at = SystemTime::now();
     }

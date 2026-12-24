@@ -36,6 +36,7 @@ fn populated_snapshot() -> ConversationSnapshot {
             original_text: "before".to_string(),
             original_timestamp: 1_700_000_050,
             regeneration_timestamp: 1_700_000_060,
+            turn_user_index: None,
         }],
         created_at: UNIX_EPOCH + Duration::from_secs(1_699_999_000),
         working_dir: Some(PathBuf::from("/tmp/workspace")),
@@ -228,6 +229,7 @@ fn test_regeneration_record_serialize_roundtrip() {
         original_text: "The original response text".to_string(),
         original_timestamp: 1700000000,
         regeneration_timestamp: 1700001000,
+        turn_user_index: None,
     };
 
     let json = serde_json::to_string(&record).unwrap();
@@ -244,18 +246,21 @@ fn test_regeneration_records_vec_serialize_roundtrip() {
             original_text: "First original".to_string(),
             original_timestamp: 1700000000,
             regeneration_timestamp: 1700001000,
+            turn_user_index: None,
         },
         RegenerationRecord {
             message_index: 1,
             original_text: "Second original (same message re-regenerated)".to_string(),
             original_timestamp: 1700001000,
             regeneration_timestamp: 1700002000,
+            turn_user_index: None,
         },
         RegenerationRecord {
             message_index: 5,
             original_text: "Different message regenerated".to_string(),
             original_timestamp: 1700003000,
             regeneration_timestamp: 1700004000,
+            turn_user_index: None,
         },
     ];
 
@@ -280,12 +285,14 @@ fn test_multiple_regenerations_same_message() {
             original_text: "Attempt 1".to_string(),
             original_timestamp: 1700000000,
             regeneration_timestamp: 1700001000,
+            turn_user_index: None,
         },
         RegenerationRecord {
             message_index: 3,
             original_text: "Attempt 2".to_string(),
             original_timestamp: 1700001000,
             regeneration_timestamp: 1700002000,
+            turn_user_index: None,
         },
     ];
 

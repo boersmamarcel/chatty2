@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use rig_core::completion::Message;
@@ -9,7 +11,9 @@ use rig_core::completion::message::UserContent;
 use crate::models::conversation::RegenerationRecord;
 use crate::models::message_types::{SystemTrace, TraceItem};
 use crate::repositories::ConversationData;
-use crate::services::{extract_user_text_lines, is_persisted_tool_round_trip};
+use crate::services::{
+    extract_user_text_lines, is_persisted_tool_round_trip, is_tool_result_message,
+};
 use crate::settings::models::models_store::ModelConfig;
 
 /// Configuration options for SFT JSONL export
@@ -210,20 +214,32 @@ pub fn conversation_to_dpo_jsonl(
     let mut results = Vec::with_capacity(regeneration_records.len());
 
     for record in &regeneration_records {
-        // Build prompt: all messages before the regenerated message
-        let prompt = messages_to_chatml_prefix(&history, record.message_index, model_config);
-
-        // Chosen: the current (replacement) text at history[message_index]
-        let chosen = history
-            .get(record.message_index)
-            .map(|msg| match msg {
-                Message::Assistant(rig_core::message::AssistantMessage { content, .. }) => {
-                    extract_assistant_text(content)
-                }
-                Message::User { content } => extract_user_text_lines(content),
-                Message::System { content } => content.clone(),
-            })
-            .unwrap_or_default();
+        let (prompt, chosen) = match record.turn_user_index {
+            Some(u) if history.get(u).is_some_and(is_user_text) => {
+                // Prompt: the history up to and including the user message
+                // that started the regenerated turn.
+                let prompt = messages_to_chatml_prefix(&history, u + 1, model_config);
+                // Chosen: the turn's final answer, the last assistant text
+                // before the next user text message. A turn that produced no
+                // text (a failed or stopped regeneration) gives no pair.
+                let turn_end = history[u + 1..]
+                    .iter()
+                    .position(is_user_text)
+                    .map_or(history.len(), |i| u + 1 + i);
+                let Some(chosen) = history[u + 1..turn_end].iter().rev().find_map(|msg| {
+                    match msg {
+                        Message::Assistant(rig_core::message::AssistantMessage {
+                            content, ..
+                        }) => Some(extract_assistant_text(content)).filter(|t| !t.is_empty()),
+                        _ => None,
+                    }
+                }) else {
+                    continue;
+                };
+                (prompt, chosen)
+            }
+            _ => legacy_dpo_prompt_and_chosen(&history, record, model_config),
+        };
 
         // Rejected: the original text before regeneration
         let rejected = &record.original_text;
@@ -237,6 +253,34 @@ pub fn conversation_to_dpo_jsonl(
     }
 
     Ok(results)
+}
+
+/// The pair of a record written before `turn_user_index` existed: the
+/// prompt is everything before `message_index`, chosen is whatever sits there
+/// now.
+fn legacy_dpo_prompt_and_chosen(
+    history: &[Message],
+    record: &RegenerationRecord,
+    model_config: Option<&ModelConfig>,
+) -> (Vec<serde_json::Value>, String) {
+    let prompt = messages_to_chatml_prefix(history, record.message_index, model_config);
+    let chosen = history
+        .get(record.message_index)
+        .map(|msg| match msg {
+            Message::Assistant(rig_core::message::AssistantMessage { content, .. }) => {
+                extract_assistant_text(content)
+            }
+            Message::User { content } => extract_user_text_lines(content),
+            Message::System { content } => content.clone(),
+        })
+        .unwrap_or_default();
+    (prompt, chosen)
+}
+
+/// A user message a person wrote, not a tool result: the same test as the
+/// conversation model's `is_user_text_message`.
+fn is_user_text(message: &Message) -> bool {
+    matches!(message, Message::User { .. }) && !is_tool_result_message(message)
 }
 
 /// Extract text-only content from assistant message, stripping tool calls.
@@ -326,6 +370,14 @@ fn parse_trace_outputs(trace_json: serde_json::Value) -> HashMap<String, String>
     outputs
 }
 
+/// Serializes every [`append_jsonl_with_dedup`] in the process: each save
+/// spawns a detached task that rewrites the same files, and a read-filter-write
+/// that overlaps another loses its update or mixes their lines.
+static APPEND_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// Gives each temp file of [`append_jsonl_with_dedup`] its own name.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 /// Append JSONL lines to a file, replacing any existing lines with the same `_conversation_id`.
 ///
 /// Strategy:
@@ -338,6 +390,10 @@ pub async fn append_jsonl_with_dedup(
     new_lines: &[serde_json::Value],
     conversation_id: &str,
 ) -> anyhow::Result<()> {
+    // Held until after the rename, so no other call reads the file between
+    // this call's read and its write.
+    let _guard = APPEND_LOCK.lock().await;
+
     // Read existing content
     let existing = match tokio::fs::read_to_string(path).await {
         Ok(content) => content,
@@ -368,7 +424,11 @@ pub async fn append_jsonl_with_dedup(
     }
 
     // Write atomically
-    let temp_path = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
+    let temp_path = path.with_extension(format!(
+        "jsonl.{}.{}.tmp",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     let content = if output_lines.is_empty() {
         String::new()
     } else {
@@ -708,6 +768,7 @@ mod tests {
                 original_text: "Old".to_string(),
                 original_timestamp: 1700000000,
                 regeneration_timestamp: 1700000010,
+                turn_user_index: None,
             }],
         );
 
@@ -778,6 +839,7 @@ mod tests {
                 original_text: "Old response".to_string(),
                 original_timestamp: 1700000000,
                 regeneration_timestamp: 1700000010,
+                turn_user_index: None,
             }],
         );
         let result = conversation_to_dpo_jsonl(&conv, None).unwrap();
@@ -807,6 +869,7 @@ mod tests {
                 original_text: "Old response".to_string(),
                 original_timestamp: 1700000000,
                 regeneration_timestamp: 1700000010,
+                turn_user_index: None,
             }],
         );
         let cfg = make_model_config("Be helpful.");
@@ -839,12 +902,14 @@ mod tests {
                     original_text: "Response v1".to_string(),
                     original_timestamp: 1700000000,
                     regeneration_timestamp: 1700000010,
+                    turn_user_index: None,
                 },
                 RegenerationRecord {
                     message_index: 1,
                     original_text: "Response v2".to_string(),
                     original_timestamp: 1700000010,
                     regeneration_timestamp: 1700000020,
+                    turn_user_index: None,
                 },
             ],
         );
@@ -869,6 +934,7 @@ mod tests {
                 original_text: "Old".to_string(),
                 original_timestamp: 1700000000,
                 regeneration_timestamp: 1700000010,
+                turn_user_index: None,
             }],
         );
         let result = conversation_to_dpo_jsonl(&conv, None).unwrap();
