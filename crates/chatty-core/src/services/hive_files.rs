@@ -155,7 +155,22 @@ pub struct HttpHiveFilesApi {
 
 impl HttpHiveFilesApi {
     pub fn new(server_url: &str, auth: Option<Arc<HiveSession>>) -> Self {
-        Self::with_client(reqwest::Client::new(), server_url, auth)
+        Self::with_client(
+            crate::services::hive_sync::hive_http_client(),
+            server_url,
+            auth,
+        )
+    }
+
+    /// Shorter connect and read limits, so a test need not wait for the real ones.
+    #[cfg(test)]
+    pub(crate) fn with_timeouts(
+        mut self,
+        connect: std::time::Duration,
+        read: std::time::Duration,
+    ) -> Self {
+        self.http = crate::services::hive_sync::hive_http_client_with(connect, read);
+        self
     }
 
     pub fn with_client(
@@ -930,6 +945,33 @@ mod tests {
         let error = download_files(&api, "r-1", &cache).await.unwrap_err();
         assert!(matches!(error, FilesError::UnsafePath { .. }), "{error:?}");
         assert!(!elsewhere.join("report.md").exists());
+    }
+
+    /// AGE-3595: a files route that never answers ends in an error.
+    #[tokio::test]
+    async fn a_download_the_server_never_answers_is_an_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/conversations/r-1/files"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([]))
+                    .set_delay(std::time::Duration::from_secs(30)),
+            )
+            .mount(&server)
+            .await;
+        let api = HttpHiveFilesApi::new(&server.uri(), Some(signed_in(&server))).with_timeouts(
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_millis(200),
+        );
+        let cache = tempfile::tempdir().unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            download_files(&api, "r-1", cache.path()),
+        )
+        .await
+        .expect("the read ended at the time limit");
+        assert!(result.is_err(), "{result:?}");
     }
 
     #[test]

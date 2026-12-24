@@ -325,7 +325,9 @@ impl ConversationDetail {
                 .triggered
                 .clone()
                 .and_then(|mark| serde_json::from_value::<TriggeredMark>(mark).ok())
-                .filter(|mark| crate::session::Trust::parse(&mark.trust).is_some())
+                .filter(|mark| {
+                    mark.trust.is_empty() || crate::session::Trust::parse(&mark.trust).is_some()
+                })
                 .and_then(|mark| serde_json::to_value(mark).ok())
                 && let Some(object) = value.as_object_mut()
             {
