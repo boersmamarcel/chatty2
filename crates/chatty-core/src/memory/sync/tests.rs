@@ -978,7 +978,7 @@ async fn stopping_mid_cycle_saves_the_changes_made_meanwhile() {
     let dir = tempfile::tempdir().unwrap();
     let path = SyncState::sidecar_path(dir.path());
     let api = Holdable::default();
-    let mut initial = SyncState::load(&path).unwrap();
+    let initial = SyncState::load(&path).unwrap();
     initial.save().unwrap();
     let service = MemorySyncService::from_parts(
         InMemoryStore::new(),

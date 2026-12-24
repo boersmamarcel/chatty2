@@ -7,7 +7,9 @@ use super::fake::FakeHiveMemory;
 use super::import::{ImportError, import_id, plan, run};
 use super::state::{ImportChoice, SyncState};
 use super::wire::{ChangesPage, NewMemoryBody};
-use crate::memory::{InMemoryStore, MemoryEntry, MemoryId, Provenance, Scope, SyncableStore};
+use crate::memory::{
+    InMemoryStore, MemoryEntry, MemoryId, MemoryStore, Provenance, Scope, SyncableStore,
+};
 use crate::repositories::conversation_repository::BoxFuture;
 
 fn entry(id: &str, text: &str) -> MemoryEntry {
