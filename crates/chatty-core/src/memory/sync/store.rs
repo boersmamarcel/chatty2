@@ -124,6 +124,13 @@ impl<S: SyncableStore> SyncedMemoryStore<S> {
         result
     }
 
+    /// Move the inbox into the state and save it, whatever moved. For a
+    /// stop that may have dropped a sync half way.
+    pub async fn save_pending(&self) {
+        let mut state = self.state.lock().await;
+        self.take_inbox(&mut state, true);
+    }
+
     /// Move the inbox into `state` and save when anything moved, or always
     /// when `save_anyway` (a sync that failed may hold moved changes it did
     /// not save).
