@@ -202,7 +202,8 @@ examples.
   of silence; `--headless` auto-resumes a stalled turn itself, up to
   `HEADLESS_STALL_RESUME_ATTEMPTS` (2) times, before failing the run. A
   delegated worker's unrendered model output (reasoning, tool-call
-  deltas) reaches its caller as a rate-limited
+  deltas), and each watchdog tick while a tool call runs in silence
+  (`on_tool_wait`, AGE-3598), reaches its caller as a rate-limited
   `InvokeAgentProgress::Heartbeat` (at most one per `HEARTBEAT_INTERVAL`
   = 30s) that counts as activity and nothing else (AGE-932).
   See [`docs/stream-manager.md`](docs/stream-manager.md).
