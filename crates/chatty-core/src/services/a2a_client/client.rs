@@ -352,8 +352,8 @@ impl A2aClient {
                     ));
                     return;
                 }
-                buffer.extend_from_slice(&bytes);
-                normalize_newlines(&mut buffer);
+                let piece = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+                buffer.extend_from_slice(piece.as_bytes());
 
                 // SSE events are separated by double newlines.
                 while let Some(pos) = buffer.windows(2).position(|w| w == b"\n\n") {
