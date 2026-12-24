@@ -226,14 +226,18 @@ pub fn conversation_to_dpo_jsonl(
                     .iter()
                     .position(is_user_text)
                     .map_or(history.len(), |i| u + 1 + i);
-                let Some(chosen) = history[u + 1..turn_end].iter().rev().find_map(|msg| {
-                    match msg {
-                        Message::Assistant(rig_core::message::AssistantMessage {
-                            content, ..
-                        }) => Some(extract_assistant_text(content)).filter(|t| !t.is_empty()),
-                        _ => None,
-                    }
-                }) else {
+                let Some(chosen) =
+                    history[u + 1..turn_end]
+                        .iter()
+                        .rev()
+                        .find_map(|msg| match msg {
+                            Message::Assistant(rig_core::message::AssistantMessage {
+                                content,
+                                ..
+                            }) => Some(extract_assistant_text(content)).filter(|t| !t.is_empty()),
+                            _ => None,
+                        })
+                else {
                     continue;
                 };
                 (prompt, chosen)
@@ -373,7 +377,8 @@ fn parse_trace_outputs(trace_json: serde_json::Value) -> HashMap<String, String>
 /// Serializes every [`append_jsonl_with_dedup`] in the process: each save
 /// spawns a detached task that rewrites the same files, and a read-filter-write
 /// that overlaps another loses its update or mixes their lines.
-static APPEND_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+static APPEND_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 /// Gives each temp file of [`append_jsonl_with_dedup`] its own name.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
