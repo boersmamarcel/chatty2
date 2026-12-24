@@ -1193,12 +1193,12 @@ fn rejected_task_is_a_failure_with_the_agents_reason() {
 fn artifact_text_joins_all_text_parts() {
     let two =
         json!({"result": {"id": "t", "artifact": {"parts": [{"text": "ab"}, {"text": "cd"}]}}});
-    match parse_sse_json(&two) {
+    match parse_sse_event(&format!("data:{two}")) {
         Some(A2aStreamEvent::ArtifactUpdate { text, .. }) => assert_eq!(text, "abcd"),
         other => panic!("{other:?}"),
     }
     let one = json!({"result": {"id": "t", "artifact": {"parts": [{"text": "ab"}]}}});
-    match parse_sse_json(&one) {
+    match parse_sse_event(&format!("data:{one}")) {
         Some(A2aStreamEvent::ArtifactUpdate { text, .. }) => assert_eq!(text, "ab"),
         other => panic!("{other:?}"),
     }
