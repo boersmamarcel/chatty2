@@ -67,7 +67,7 @@ impl SecretScanner {
             shapes: vec![
                 shape(SecretKind::CloudKey, r"AKIA[A-Z0-9]{16}"),
                 shape(SecretKind::ApiToken, r"gh[pousr]_[A-Za-z0-9]{36,}"),
-                shape(SecretKind::ApiToken, r"sk-[A-Za-z0-9_-]{20,}"),
+                shape(SecretKind::ApiToken, r"\bsk-[A-Za-z0-9_-]{20,}"),
                 shape(SecretKind::ApiToken, r"xox[baprs]-[A-Za-z0-9-]{10,}"),
                 shape(
                     SecretKind::ApiToken,
