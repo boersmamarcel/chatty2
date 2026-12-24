@@ -607,9 +607,21 @@ impl HandleTicket {
 
     /// Keep `handle` as what the next task resumes from, unless the handle
     /// ended meanwhile; then the conversation's longest-idle handles end
-    /// until its saved conversations fit the cap. `false` when it had ended.
+    /// until its saved conversations fit the cap. `false` when it had ended,
+    /// and also when the conversation alone is over the cap: such a handle
+    /// could never be resumed, so it ends and no other handle does.
     pub fn save(&self, handle: Handle) -> bool {
         let mut inner = self.store.lock();
+        if handle.conversation.bytes > MAX_SAVED_BYTES_PER_CONVERSATION {
+            if inner
+                .live
+                .get(&self.key)
+                .is_some_and(|entry| entry.id == self.id)
+            {
+                inner.end(&self.key);
+            }
+            return false;
+        }
         match inner.live.get_mut(&self.key) {
             Some(entry) if entry.id == self.id => entry.saved = Some(handle),
             _ => return false,
