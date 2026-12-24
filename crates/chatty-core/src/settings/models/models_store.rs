@@ -606,4 +606,29 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn resolve_model_query_prefers_exact_identifier_over_substring() {
+        let mk = |id: &str, ident: &str| {
+            ModelConfig::new(
+                id.into(),
+                format!("n-{id}"),
+                ProviderType::Ollama,
+                ident.into(),
+            )
+        };
+        let mut models = vec![mk("a", "qwen3:4b-fp16"), mk("b", "qwen3:4b")];
+        assert_eq!(
+            resolve_model_query(&models, Some("qwen3:4b")).unwrap().id,
+            "b"
+        );
+        assert_eq!(
+            resolve_model_query(&models, Some("qwen3:4b-f")).unwrap().id,
+            "a"
+        );
+        assert!(resolve_model_query(&models, Some("")).is_none());
+        assert!(resolve_model_query(&models, Some("  ")).is_none());
+        models[1].is_default = true;
+        assert_eq!(resolve_model_query(&models, None).unwrap().id, "b");
+    }
 }
