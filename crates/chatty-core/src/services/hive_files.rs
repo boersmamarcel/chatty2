@@ -1133,8 +1133,26 @@ mod tests {
         );
         assert_eq!(FileMap::load(&cache).replaced, vec!["v-1".to_string()]);
 
+        // Both versions of r.xlsx are ours and never fetched; the output and
+        // the other attachment's input are not, and are.
+        for (file, version, times) in [
+            ("f-1", "v-1", 0),
+            ("f-2", "v-2", 0),
+            ("f-3", "v-3", 1),
+            ("f-4", "v-4", 1),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/api/files/{file}/versions/{version}/content"
+                )))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(b"xyz".to_vec()))
+                .expect(times)
+                .mount(&server)
+                .await;
+        }
         let fetched = download_files(&api, "r-1", &cache).await.unwrap();
-        assert!(fetched.is_empty(), "{fetched:?}");
+        let names: Vec<&str> = fetched.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["o.txt", "s.csv"], "{fetched:?}");
     }
 
     #[tokio::test]
