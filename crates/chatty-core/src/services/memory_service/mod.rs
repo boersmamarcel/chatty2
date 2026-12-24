@@ -122,6 +122,13 @@ enum MemoryCommand {
         frame_id: u64,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Delete the frame at `frame_id` only if its live text still contains
+    /// `expected_text`; checked and rewritten in one step on the memory thread.
+    DeleteChecked {
+        frame_id: u64,
+        expected_text: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
     /// Delete the entry tagged `chatty.id = id`, resolved and rewritten in one
     /// step on the memory thread. The reply is `false` for an unknown id.
     DeleteByEntryId {
@@ -307,11 +314,34 @@ impl MemoryService {
     }
 
     /// Delete a single memory entry by frame ID.
+    ///
+    /// Unsafe against shifted ids: frame ids change on every delete, so a
+    /// stale id removes a different entry. Prefer [`Self::delete_checked`] or
+    /// [`Self::delete_by_entry_id`].
     pub async fn delete(&self, frame_id: u64) -> Result<()> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(MemoryCommand::Delete {
                 frame_id,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("Memory thread stopped"))?;
+
+        reply_rx
+            .await
+            .context("Memory thread dropped reply channel")?
+    }
+
+    /// Delete the entry at `frame_id` only if its text still contains
+    /// `expected_text` (trimmed of spaces, `…` and `.`). Errors when the frame
+    /// is gone, differs, or `expected_text` is empty; nothing is rewritten then.
+    pub async fn delete_checked(&self, frame_id: u64, expected_text: &str) -> Result<()> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(MemoryCommand::DeleteChecked {
+                frame_id,
+                expected_text: expected_text.to_string(),
                 reply: reply_tx,
             })
             .await

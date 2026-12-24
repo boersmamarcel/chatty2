@@ -180,6 +180,14 @@ pub struct CodeSearchService {
     workspace_root: PathBuf,
 }
 
+/// Upper bound on the matches one `search_code` call returns.
+pub const MAX_SEARCH_RESULTS: usize = 1000;
+
+/// Keep a model-supplied result limit within `1..=MAX_SEARCH_RESULTS`.
+fn clamp_max_results(n: usize) -> usize {
+    n.clamp(1, MAX_SEARCH_RESULTS)
+}
+
 impl CodeSearchService {
     /// Create a new CodeSearchService with the given workspace root.
     pub fn new(workspace_root: &str) -> Result<Self> {
@@ -201,8 +209,9 @@ impl CodeSearchService {
         file_type: Option<&str>,
         max_results: usize,
     ) -> Result<SearchResult> {
-        // One extra match is enough to know the list was cut. `max_results`
-        // comes from the model, so the addition saturates.
+        // `max_results` comes from the model: bound it (AGE-3598).
+        let max_results = clamp_max_results(max_results);
+        // One extra match is enough to know the list was cut.
         let rg_limit = max_results.saturating_add(1);
         // The pattern and file type come from the model. Every model-supplied
         // value is bound to its flag (`--type=`, `-e`) and the path follows
@@ -1112,13 +1121,42 @@ type UserId = string;
         let result = service.search_code("hit", false, None, 10).await.unwrap();
         assert_eq!(result.count, 10);
         assert!(result.truncated);
-        // A limit the model sets to the maximum does not panic.
+        // A limit the model sets to the maximum does not panic; it is capped.
         let all = service
             .search_code("hit", false, None, usize::MAX)
             .await
             .unwrap();
-        assert_eq!(all.count, 2500);
-        assert!(!all.truncated);
+        assert_eq!(all.count, 1000);
+        assert!(all.truncated);
+    }
+
+    #[test]
+    fn test_clamp_max_results() {
+        assert_eq!(clamp_max_results(100000), 1000);
+        assert_eq!(clamp_max_results(0), 1);
+        assert_eq!(clamp_max_results(5), 5);
+    }
+
+    #[tokio::test]
+    async fn test_search_code_caps_huge_limits() {
+        if !have_rg() {
+            eprintln!("skipping: rg (ripgrep) is not installed");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        for f in 0..300 {
+            fs::write(tmp.path().join(format!("f{f}.txt")), "match\n".repeat(200)).unwrap();
+        }
+        let service = CodeSearchService::new(tmp.path().to_str().unwrap()).unwrap();
+        let small = service.search_code("match", false, None, 5).await.unwrap();
+        assert_eq!(small.count, 5);
+        assert!(small.truncated);
+        let big = service
+            .search_code("match", false, None, 100000)
+            .await
+            .unwrap();
+        assert_eq!(big.count, 1000);
+        assert!(big.truncated);
     }
 
     #[tokio::test]

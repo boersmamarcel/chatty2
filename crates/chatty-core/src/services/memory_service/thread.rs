@@ -139,6 +139,29 @@ pub(super) fn run_memory_thread(
                     None => break,
                 }
             }
+            MemoryCommand::DeleteChecked {
+                frame_id,
+                expected_text,
+                reply,
+            } => {
+                let needle = expected_text.trim_matches(|c: char| c == '…' || c == '.' || c == ' ');
+                let matches = !needle.is_empty()
+                    && read_live_frame(&mut memvid, frame_id)
+                        .is_some_and(|f| f.text.contains(needle));
+                if !matches {
+                    let _ = reply.send(Err(anyhow::anyhow!(
+                        "Memory changed since it was listed; reload and try again"
+                    )));
+                } else {
+                    let (store, result) =
+                        rewrite_store(memvid, &path, Rewrite::Without(frame_id), &mut vec_state);
+                    let _ = reply.send(result);
+                    match store {
+                        Some(m) => memvid = m,
+                        None => break,
+                    }
+                }
+            }
             MemoryCommand::DeleteByEntryId { id, reply } => {
                 match handle_find_by_tag(&mut memvid, ID_TAG, &id) {
                     Err(e) => {

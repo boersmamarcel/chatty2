@@ -76,7 +76,7 @@ pub fn toggle_entry(index: usize, cx: &mut App) {
 }
 
 /// Delete a single memory entry by frame ID, then refresh the list.
-pub fn delete_entry(frame_id: u64, cx: &mut App) {
+pub fn delete_entry(frame_id: u64, text: String, cx: &mut App) {
     let memory_service = cx.try_global::<MemoryService>().cloned();
     let Some(service) = memory_service else {
         return;
@@ -89,12 +89,12 @@ pub fn delete_entry(frame_id: u64, cx: &mut App) {
         .unwrap_or_default();
 
     cx.spawn(async move |cx| {
-        if let Err(e) = service.delete(frame_id).await {
+        if let Err(e) = service.delete_checked(frame_id, &text).await {
+            // Still reload below: the ids on the page are stale.
             error!(error = ?e, frame_id = frame_id, "Failed to delete memory entry");
-            return;
         }
 
-        // Reload the list and stats after successful deletion
+        // Reload the list and stats after the deletion attempt
         cx.update(|cx| {
             load_memories(query, cx);
             load_stats(cx);

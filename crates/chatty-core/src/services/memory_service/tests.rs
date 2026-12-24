@@ -793,3 +793,54 @@ async fn delete_time_with_10000_entries() {
     assert!(svc.find_frame_by_id_tag("id-5000").await.unwrap().is_none());
     assert!(svc.find_frame_by_id_tag("id-9999").await.unwrap().is_some());
 }
+
+/// AGE-3598: a delete with a stale frame id must not remove another entry.
+#[tokio::test]
+async fn test_delete_checked_rejects_stale_id() {
+    let _guard = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open_or_create(dir.path()).await.unwrap();
+    for t in ["alpha entry", "bravo entry", "charlie entry"] {
+        svc.remember(t, None, &[]).await.unwrap();
+    }
+    let listed = svc.list_frames(0, 10).await.unwrap();
+    let find = |frames: &[MemoryFrame], word: &str| {
+        frames
+            .iter()
+            .find(|f| f.text.contains(word))
+            .unwrap()
+            .clone()
+    };
+    let a = find(&listed, "alpha");
+    let b = find(&listed, "bravo");
+    svc.delete_checked(a.frame_id, &a.text).await.unwrap();
+    let err = svc.delete_checked(b.frame_id, &b.text).await.unwrap_err();
+    assert!(err.to_string().contains("Memory changed"), "{err}");
+    let now = svc.list_frames(0, 10).await.unwrap();
+    assert_eq!(now.len(), 2);
+    assert!(now.iter().any(|f| f.text.contains("charlie")));
+    let b_new = find(&now, "bravo");
+    svc.delete_checked(b_new.frame_id, &b_new.text)
+        .await
+        .unwrap();
+    let rest = svc.list_frames(0, 10).await.unwrap();
+    assert_eq!(rest.len(), 1);
+    assert!(rest[0].text.contains("charlie"));
+}
+
+#[tokio::test]
+async fn test_delete_checked_rejects_empty_text_and_missing_frame() {
+    let _guard = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open_or_create(dir.path()).await.unwrap();
+    svc.remember("only entry", None, &[]).await.unwrap();
+    let f = svc.list_frames(0, 10).await.unwrap().remove(0);
+    for empty in ["", "  …. "] {
+        assert!(svc.delete_checked(f.frame_id, empty).await.is_err());
+    }
+    assert!(svc.delete_checked(9_999, "only entry").await.is_err());
+    assert_eq!(svc.list_frames(0, 10).await.unwrap().len(), 1);
+    // A truncated display text ("only…") still matches.
+    svc.delete_checked(f.frame_id, "only…").await.unwrap();
+    assert!(svc.list_frames(0, 10).await.unwrap().is_empty());
+}
