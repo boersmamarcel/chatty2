@@ -170,10 +170,8 @@ use snapshot::{
     serialize_attachment_paths_of, serialize_history_of, serialize_message_feedback_of,
     serialize_message_timestamps_of, serialize_traces_of,
 };
-#[cfg(test)]
-use state::is_user_text_message;
 use state::{
     append_delegation_progress_state, append_trace_item_state, finalize_delegation_progress_state,
-    finalize_failed_turn_state, finalize_response_state, finalize_turn_state,
+    finalize_failed_turn_state, finalize_response_state, finalize_turn_state, is_user_text_message,
     remove_last_turn_state, replace_history_state, same_message, start_delegation_progress_state,
 };
