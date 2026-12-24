@@ -20,7 +20,7 @@ use super::generic_json_repository::SaveTicket;
 use super::provider_repository::{BoxFuture, RepositoryError, RepositoryResult};
 use crate::settings::secret_store::{SecretStore, SecretStoreError};
 
-/// Single-object secret files whose last load failed, with the reason. A file
+/// Secret files (single-object and list files) whose last load failed, with the reason. A file
 /// that did not load must not be saved over: the caller would write defaults,
 /// and the save would delete the secrets the file still references (a Hive
 /// login, after an upgrade left a removed field in `hive_settings.json`).
@@ -183,7 +183,15 @@ fn externalize(
 }
 
 /// Resolve every reference back into its plain field.
-fn resolve(root: &mut Value, fields: &[SecretField], store: &dyn SecretStore) {
+///
+/// A store that cannot be read fails the load: loading it as "no key" would
+/// let the next save delete the secret. A key the store does not hold
+/// (`Ok(None)`) still loads as no key.
+fn resolve(
+    root: &mut Value,
+    fields: &[SecretField],
+    store: &dyn SecretStore,
+) -> RepositoryResult<()> {
     for object in objects_mut(root) {
         for field in fields {
             let reference = object.remove(&field.ref_field());
@@ -198,10 +206,16 @@ fn resolve(root: &mut Value, fields: &[SecretField], store: &dyn SecretStore) {
                     "secret {key} is missing from the {}; enter it again in Settings",
                     store.describe()
                 ),
-                Err(e) => tracing::warn!("cannot read secret {key}: {e}"),
+                Err(e) => {
+                    return Err(RepositoryError::IoError(format!(
+                        "cannot read secret {key} from the {}: {e}",
+                        store.describe()
+                    )));
+                }
             }
         }
     }
+    Ok(())
 }
 
 /// A JSON settings file with secret fields; the typed repositories below
@@ -230,11 +244,11 @@ impl SecretJsonFile {
         let fields = self.fields;
         let value = tokio::task::spawn_blocking(move || {
             let mut value = value;
-            resolve(&mut value, fields, store.as_ref());
-            value
+            resolve(&mut value, fields, store.as_ref())?;
+            Ok::<_, RepositoryError>(value)
         })
         .await
-        .map_err(|e| RepositoryError::IoError(e.to_string()))?;
+        .map_err(|e| RepositoryError::IoError(e.to_string()))??;
         Ok(Some(value))
     }
 
@@ -398,11 +412,32 @@ where
     pub fn load_all(&self) -> BoxFuture<'static, RepositoryResult<Vec<T>>> {
         let file = self.file.clone_handle();
         Box::pin(async move {
-            match file.load().await? {
-                Some(value) => serde_json::from_value(value).map_err(|e| {
-                    RepositoryError::SerializationError(format!("{}: {e}", file.path.display()))
-                }),
-                None => Ok(Vec::new()),
+            let loaded = match file.load().await {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    mark_unloaded(&file.path, Some(e.to_string()));
+                    return Err(e);
+                }
+            };
+            match loaded {
+                Some(value) => match serde_json::from_value(value) {
+                    Ok(items) => {
+                        mark_unloaded(&file.path, None);
+                        Ok(items)
+                    }
+                    Err(e) => {
+                        let e = RepositoryError::SerializationError(format!(
+                            "{}: {e}",
+                            file.path.display()
+                        ));
+                        mark_unloaded(&file.path, Some(e.to_string()));
+                        Err(e)
+                    }
+                },
+                None => {
+                    mark_unloaded(&file.path, None);
+                    Ok(Vec::new())
+                }
             }
         })
     }

@@ -657,29 +657,17 @@ impl ChatEngine {
     pub fn prepare_model_switch(&mut self, query: &str) -> Result<()> {
         let all_models = self.models.models();
 
-        // Try exact match on id first
-        let new_model = all_models
-            .iter()
-            .find(|m| m.id == query)
-            // Then case-insensitive name match
-            .or_else(|| {
-                all_models
-                    .iter()
-                    .find(|m| m.name.to_lowercase() == query.to_lowercase())
-            })
-            // Then partial match on model identifier
-            .or_else(|| {
-                all_models
-                    .iter()
-                    .find(|m| m.model_identifier.contains(query))
-            })
-            .cloned()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Model '{}' not found. Type /model to see available models.",
-                    query
-                )
-            })?;
+        let new_model = chatty_core::settings::models::models_store::resolve_model_query(
+            all_models,
+            Some(query),
+        )
+        .cloned()
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Model '{}' not found. Type /model to see available models.",
+                query
+            )
+        })?;
 
         let new_provider = self
             .providers
