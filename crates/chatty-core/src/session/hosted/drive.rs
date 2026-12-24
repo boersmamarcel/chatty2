@@ -33,6 +33,9 @@ pub(super) async fn upload_for_turn(
         })
 }
 
+/// How often a silent turn stream looks at the cancel flag.
+const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// POST the turn and drain its SSE body into `emit`.
 ///
 /// Errors returned here become one `Error` event; `TurnEnded` is the caller's
@@ -52,6 +55,7 @@ pub(super) async fn drive_turn<F: FnMut(SessionEvent)>(
     cancel_flag: &Arc<AtomicBool>,
     emit: &mut F,
     frame_sink: &FrameSink,
+    is_follow_up: bool,
 ) -> std::result::Result<(), StreamError> {
     // The wait bounds the request only: `RequestBuilder::timeout` would run
     // until the body is done and cut off a long answer.
@@ -103,10 +107,21 @@ pub(super) async fn drive_turn<F: FnMut(SessionEvent)>(
     let mut frames = SseFrames::default();
     let mut body = response.bytes_stream();
     let mut turn_ended = false;
-    while let Some(chunk) = body.next().await {
+    let mut frames_seen = 0usize;
+    loop {
         if cancel_flag.load(Ordering::Relaxed) {
             // The cancel POST has already gone out; stop draining rather than
             // replaying a turn the owner has finalized.
+            break;
+        }
+        // Wake up to look at the flag: a connection that died without a
+        // close never returns from `next()` on its own.
+        let chunk = match tokio::time::timeout(CANCEL_POLL, body.next()).await {
+            Err(_) => continue,
+            Ok(None) => break,
+            Ok(Some(chunk)) => chunk,
+        };
+        if cancel_flag.load(Ordering::Relaxed) {
             break;
         }
         let chunk = chunk.map_err(|error| {
@@ -120,6 +135,7 @@ pub(super) async fn drive_turn<F: FnMut(SessionEvent)>(
             StreamError::new(StreamErrorKind::Other, error.to_string())
         })?;
         for (name, data) in parsed {
+            frames_seen += 1;
             match decode_frame(&name, &data) {
                 Ok(HostedFrame::Session(event)) => {
                     turn_ended |= matches!(event, SessionEvent::TurnEnded);
@@ -139,6 +155,11 @@ pub(super) async fn drive_turn<F: FnMut(SessionEvent)>(
     }
     // A stream that closed cleanly before the server ended the turn is half
     // an answer, not a finished one. A cancelled turn stops on purpose.
+    // The server answers an echoed protocol follow-up it already ran with an
+    // empty stream, on purpose: that is not a lost connection.
+    if is_follow_up && frames_seen == 0 {
+        return Ok(());
+    }
     if !turn_ended && !cancel_flag.load(Ordering::Relaxed) {
         return Err(StreamError::new(
             StreamErrorKind::Transport,

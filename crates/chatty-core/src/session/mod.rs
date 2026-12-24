@@ -400,6 +400,10 @@ pub struct AgentSession {
     /// before. The note is a fixed sentence: the error's own text, which
     /// can carry a raw provider body or a URL, is never persisted.
     kept_failed_turn_note: Option<&'static str>,
+    /// The turn in flight saw an `Error` or `Cancelled` event.
+    turn_ended_badly: bool,
+    /// A `TurnMessages` record arrived for the turn in flight.
+    turn_messages_arrived: bool,
     /// What this turn's delegated agents spent, one line per model per
     /// delegation (AGE-415, AGE-682), and what its plugins spent, one line
     /// per plugin (PL-U2): recorded on the conversation by `finish_turn`
@@ -449,6 +453,8 @@ impl AgentSession {
             turn_task_controller: None,
             last_turn_usage: None,
             kept_failed_turn_note: None,
+            turn_ended_badly: false,
+            turn_messages_arrived: false,
             side_usages: Vec::new(),
             price_book: PriceBook::default(),
             recovery_attempts: HashMap::new(),
@@ -736,6 +742,8 @@ impl AgentSession {
         self.cancel_flag = Some(cancel_flag);
         self.pending_tool_names.clear();
         self.kept_failed_turn_note = None;
+        self.turn_ended_badly = false;
+        self.turn_messages_arrived = false;
         Ok(())
     }
 }

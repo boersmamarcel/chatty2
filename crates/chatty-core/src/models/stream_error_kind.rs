@@ -68,10 +68,17 @@ pub fn kept_failed_turn_note(kind: StreamErrorKind) -> Option<&'static str> {
     }
 }
 
-/// Whether `text` is one of the [`kept_failed_turn_note`] replies.
+/// The reply a turn keeps when its model call was cut off before it gave an
+/// answer and the task goes on in a follow-up. Not a stream error kind, so
+/// it is not part of [`kept_failed_turn_note`].
+pub const CUT_OFF_TURN_NOTE: &str = "[This response was cut off before it gave an answer.]";
+
+/// Whether `text` is one of the [`kept_failed_turn_note`] replies, or the
+/// [`CUT_OFF_TURN_NOTE`].
 pub fn is_kept_failed_turn_note(text: &str) -> bool {
-    [StreamErrorKind::Stalled, StreamErrorKind::Transport]
-        .into_iter()
-        .filter_map(kept_failed_turn_note)
-        .any(|note| note == text)
+    text == CUT_OFF_TURN_NOTE
+        || [StreamErrorKind::Stalled, StreamErrorKind::Transport]
+            .into_iter()
+            .filter_map(kept_failed_turn_note)
+            .any(|note| note == text)
 }

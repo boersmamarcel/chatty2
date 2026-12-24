@@ -37,6 +37,7 @@ impl AgentSession {
             SessionEvent::PluginUsage(usage) => self.note_plugin_usage(usage.clone()),
             SessionEvent::SwarmEvent(batch) => self.note_swarm_event(batch),
             SessionEvent::Error(error) => self.note_turn_error(error),
+            SessionEvent::Cancelled => self.note_turn_cancelled(),
             _ => {}
         }
         None
@@ -48,7 +49,16 @@ impl AgentSession {
     /// finalized under the empty-turn rule, as before.
     pub fn note_turn_error(&mut self, error: &StreamError) {
         if self.is_turn_active() {
+            self.turn_ended_badly = true;
             self.kept_failed_turn_note = kept_failed_turn_note(error.kind);
+        }
+    }
+
+    /// `SessionEvent::Cancelled`: the turn in flight was cancelled, so an
+    /// empty turn is rolled back, never kept as a cut-off.
+    pub fn note_turn_cancelled(&mut self) {
+        if self.is_turn_active() {
+            self.turn_ended_badly = true;
         }
     }
 
@@ -314,6 +324,7 @@ impl AgentSession {
     /// `SessionEvent::TurnMessages`: keep rig's record of the turn until
     /// `finish_turn` persists it (AGE-247).
     pub fn set_turn_messages(&mut self, messages: Vec<Message>) {
+        self.turn_messages_arrived = true;
         if let Some(conversation) = self.conversation.as_mut() {
             conversation.set_streaming_turn_messages(Some(messages));
         }
@@ -396,10 +407,23 @@ impl AgentSession {
                     .count() as u32
             })
             .unwrap_or(0);
+        // A cut-off first call has no text, no error and no round-trip, only
+        // an (empty) `TurnMessages` record: the task goes on in a follow-up,
+        // so the user message stays.
+        let cut_off =
+            !self.turn_ended_badly && self.turn_messages_arrived && response.trim().is_empty();
         let outcome = match self.kept_failed_turn_note.take() {
             Some(note) => conversation.finalize_failed_turn(response, artifacts, trace, note),
+            None if cut_off => conversation.finalize_failed_turn(
+                response,
+                artifacts,
+                trace,
+                crate::models::stream_error_kind::CUT_OFF_TURN_NOTE,
+            ),
             None => conversation.finalize_turn(response, artifacts, trace),
         };
+        self.turn_ended_badly = false;
+        self.turn_messages_arrived = false;
         conversation.set_streaming_message(None);
         conversation.set_streaming_trace(None);
         conversation.clear_streaming_delegation_traces();

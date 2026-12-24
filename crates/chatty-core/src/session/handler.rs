@@ -495,6 +495,21 @@ impl<F: FnMut(SessionEvent)> SessionStreamHandler<F> {
             (self.emit)(SessionEvent::TurnMessages(messages));
         }
     }
+
+    /// As [`Self::emit_seen_round_trips`], but a `TurnMessages` goes out
+    /// even when the turn made no round-trip (an empty list). A cut-off
+    /// first call has none, and this event is the owner's signal that the
+    /// turn was a recoverable cut-off whose task must stay in the history.
+    /// rig's own record wins when it already arrived.
+    fn emit_seen_round_trips_always(&mut self) {
+        let seen = std::mem::take(&mut self.seen);
+        if !self.turn_messages_seen {
+            self.turn_messages_seen = true;
+            (self.emit)(SessionEvent::TurnMessages(
+                seen.finish().unwrap_or_default(),
+            ));
+        }
+    }
 }
 
 impl<F: FnMut(SessionEvent)> StreamChunkHandler for SessionStreamHandler<F> {
@@ -670,6 +685,7 @@ impl<F: FnMut(SessionEvent)> StreamChunkHandler for SessionStreamHandler<F> {
                     "Model ran out of output before answering, after the in-turn retries; \
                      continuing the task in a follow-up"
                 );
+                self.emit_seen_round_trips_always();
                 self.emit_calls_usage();
                 // As in the `Done` arm: a follow-up already queued (a
                 // loop-guard pivot, which always wins) is not overwritten.

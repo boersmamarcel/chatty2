@@ -225,6 +225,7 @@ impl HostedSession {
             Some((dir, input.attachments.clone()))
         };
 
+        let is_follow_up = input.kind == TurnKind::ProtocolFollowUp;
         let body = turn_body(&text, &input.kind);
         let url = format!(
             "{}/api/conversations/{}/turns",
@@ -280,6 +281,7 @@ impl HostedSession {
                             &cancel_flag,
                             &mut forward,
                             &frame_sink,
+                            is_follow_up,
                         )
                         .await
                     }
