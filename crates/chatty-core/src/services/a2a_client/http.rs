@@ -149,7 +149,7 @@ pub(super) fn task_outcome(value: &Value) -> Result<String> {
         .and_then(|v| v.as_str())
         .unwrap_or_default();
 
-    if matches!(state, "failed" | "canceled") {
+    if matches!(state, "failed" | "canceled" | "rejected") {
         let reason = value
             .pointer("/result/status/message/parts/0/text")
             .and_then(|v| v.as_str())

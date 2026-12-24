@@ -1063,3 +1063,143 @@ async fn sse_error_block_without_result_is_an_err() {
         .expect("the error block must surface as an Err");
     assert!(format!("{err:#}").contains("boom"), "{err:#}");
 }
+
+/// Like `raw_sse_server`, but the chunks are raw bytes (so one can end inside
+/// a multi-byte character) and each is sent alone, a moment apart.
+async fn raw_sse_server_bytes(chunks: Vec<Vec<u8>>) -> String {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        read_request(&mut socket).await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+            .await;
+        for chunk in chunks {
+            let mut framed = format!("{:x}\r\n", chunk.len()).into_bytes();
+            framed.extend_from_slice(&chunk);
+            framed.extend_from_slice(b"\r\n");
+            if socket.write_all(&framed).await.is_err() || socket.flush().await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let _ = socket.write_all(b"0\r\n\r\n").await;
+        let _ = socket.shutdown().await;
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+async fn collect_events(client: &A2aClient, url: &str) -> Vec<A2aStreamEvent> {
+    use futures::StreamExt;
+    let mut stream = client
+        .send_message_stream(&agent(url), "do the thing")
+        .await
+        .expect("the stream opens");
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event.expect("no stream error"));
+    }
+    events
+}
+
+fn artifact_texts(events: &[A2aStreamEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            A2aStreamEvent::ArtifactUpdate { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const DONE: &str = "data:{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"id\":\"t\",\"status\":{\"state\":\"completed\"},\"final\":true}}\n\n";
+
+#[tokio::test]
+async fn text_split_over_network_pieces_arrives_unchanged() {
+    let event = "data:{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"id\":\"t\",\"artifact\":{\"parts\":[{\"text\":\"héllo €\"}]}}}\n\n"
+        .as_bytes()
+        .to_vec();
+    let e_acute = event.windows(2).position(|w| w == "é".as_bytes()).unwrap();
+    let euro = event.windows(3).position(|w| w == "€".as_bytes()).unwrap();
+    let chunks = vec![
+        event[..e_acute + 1].to_vec(),
+        event[e_acute + 1..euro + 1].to_vec(),
+        event[euro + 1..euro + 2].to_vec(),
+        event[euro + 2..].to_vec(),
+        DONE.as_bytes().to_vec(),
+    ];
+    let url = raw_sse_server_bytes(chunks).await;
+    let events = collect_events(&A2aClient::new(), &url).await;
+    assert_eq!(artifact_texts(&events), vec!["héllo €".to_string()]);
+}
+
+#[tokio::test]
+async fn crlf_separator_split_across_pieces_keeps_both_events() {
+    let first = "data:{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"id\":\"t\",\"artifact\":{\"parts\":[{\"text\":\"one\"}]}}}";
+    let second = "data:{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"id\":\"t\",\"artifact\":{\"parts\":[{\"text\":\"two\"}]}}}";
+    let chunks = vec![
+        format!("{first}\r\n\r").into_bytes(),
+        format!("\n{second}\r\n\r\n").into_bytes(),
+        DONE.replace('\n', "\r\n").into_bytes(),
+    ];
+    let url = raw_sse_server_bytes(chunks).await;
+    let events = collect_events(&A2aClient::new(), &url).await;
+    assert_eq!(
+        artifact_texts(&events),
+        vec!["one".to_string(), "two".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn stream_fallback_reads_every_reply_shape() {
+    let bodies = [
+        r#"{"result":{"output":"hello"}}"#,
+        r#"{"result":"hello"}"#,
+        r#"{"result":{"artifacts":[{"parts":["hello"]}]}}"#,
+    ];
+    for body in bodies {
+        let (port, _server) = http_server(vec![json_response(body)]).await;
+        let events = collect_events(&A2aClient::new(), &format!("http://127.0.0.1:{port}")).await;
+        assert_eq!(artifact_texts(&events), vec!["hello".to_string()], "{body}");
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                A2aStreamEvent::StatusUpdate { state, .. } if state == "completed"
+            )),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn rejected_task_is_a_failure_with_the_agents_reason() {
+    let reply = json!({
+        "result": { "status": { "state": "rejected",
+            "message": { "parts": [{ "type": "text", "text": "no budget" }] } } }
+    });
+    let error = task_outcome(&reply).expect_err("a rejected task is a failure");
+    assert!(format!("{error:#}").contains("no budget"));
+
+    let bare = json!({ "result": { "status": { "state": "rejected" } } });
+    let error = task_outcome(&bare).expect_err("still a failure");
+    assert!(format!("{error:#}").contains("the agent gave no reason"));
+}
+
+#[test]
+fn artifact_text_joins_all_text_parts() {
+    let two =
+        json!({"result": {"id": "t", "artifact": {"parts": [{"text": "ab"}, {"text": "cd"}]}}});
+    match parse_sse_json(&two) {
+        Some(A2aStreamEvent::ArtifactUpdate { text, .. }) => assert_eq!(text, "abcd"),
+        other => panic!("{other:?}"),
+    }
+    let one = json!({"result": {"id": "t", "artifact": {"parts": [{"text": "ab"}]}}});
+    match parse_sse_json(&one) {
+        Some(A2aStreamEvent::ArtifactUpdate { text, .. }) => assert_eq!(text, "ab"),
+        other => panic!("{other:?}"),
+    }
+}

@@ -63,11 +63,16 @@ fn parse_sse_json(json: &Value) -> Option<A2aStreamEvent> {
 
     // Artifact update?
     if let Some(artifact) = result.get("artifact") {
-        let text = artifact
-            .pointer("/parts/0/text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let text: String = artifact
+            .get("parts")
+            .and_then(|v| v.as_array())
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|part| part.get("text").and_then(|t| t.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let last_chunk = artifact
             .get("lastChunk")
             .and_then(|v| v.as_bool())

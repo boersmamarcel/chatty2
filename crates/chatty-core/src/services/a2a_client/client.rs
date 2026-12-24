@@ -284,6 +284,7 @@ impl A2aClient {
                 ),
                 None => task_outcome(&value).err().map(|e| e.to_string()),
             };
+            let text = task_outcome(&value).unwrap_or_default();
             if let Some(reason) = failure {
                 let stream = futures::stream::iter(vec![Ok(A2aStreamEvent::StatusUpdate {
                     task_id: tid,
@@ -294,12 +295,6 @@ impl A2aClient {
                 })]);
                 return Ok(Box::pin(stream));
             }
-
-            let text = value
-                .pointer("/result/artifacts/0/parts/0/text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
 
             let stream = futures::stream::iter(vec![
                 Ok(A2aStreamEvent::StatusUpdate {
@@ -326,7 +321,7 @@ impl A2aClient {
         let event_stream = async_stream::stream! {
             use futures::StreamExt;
 
-            let mut buffer = String::new();
+            let mut buffer: Vec<u8> = Vec::new();
             let mut stream = byte_stream;
             let mut total = 0usize;
 
@@ -357,16 +352,17 @@ impl A2aClient {
                     ));
                     return;
                 }
-                buffer.push_str(&String::from_utf8_lossy(&bytes).replace("\r\n", "\n"));
+                buffer.extend_from_slice(&bytes);
+                normalize_newlines(&mut buffer);
 
                 // SSE events are separated by double newlines.
-                while let Some(pos) = buffer.find("\n\n") {
+                while let Some(pos) = buffer.windows(2).position(|w| w == b"\n\n") {
                     if pos > limits.max_event_bytes {
                         yield Err(event_over_cap(&url, limits.max_event_bytes));
                         return;
                     }
-                    let event_block = buffer[..pos].to_string();
-                    buffer = buffer[pos + 2..].to_string();
+                    let event_block = String::from_utf8_lossy(&buffer[..pos]).into_owned();
+                    buffer.drain(..pos + 2);
 
                     if let Some(msg) = parse_sse_error(&event_block) {
                         yield Err(anyhow::anyhow!("A2A agent returned an error: {msg}"));
@@ -389,10 +385,11 @@ impl A2aClient {
             }
 
             // Process any remaining data in the buffer.
-            if !buffer.trim().is_empty() {
-                if let Some(msg) = parse_sse_error(&buffer) {
+            let rest = String::from_utf8_lossy(&buffer).replace('\r', "\n");
+            if !rest.trim().is_empty() {
+                if let Some(msg) = parse_sse_error(&rest) {
                     yield Err(anyhow::anyhow!("A2A agent returned an error: {msg}"));
-                } else if let Some(evt) = parse_sse_event(&buffer) {
+                } else if let Some(evt) = parse_sse_event(&rest) {
                     yield Ok(evt);
                 }
             }
@@ -467,4 +464,26 @@ impl Default for A2aClient {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Turn CRLF and lone CR into LF over the whole buffer, so a separator cut
+/// across network pieces is still found. A trailing CR stays as it is: the
+/// next piece may start with the LF that completes it.
+fn normalize_newlines(buffer: &mut Vec<u8>) {
+    let mut out = Vec::with_capacity(buffer.len());
+    let mut i = 0;
+    while i < buffer.len() {
+        match buffer[i] {
+            b'\r' if i + 1 == buffer.len() => out.push(b'\r'),
+            b'\r' => {
+                out.push(b'\n');
+                if buffer[i + 1] == b'\n' {
+                    i += 1;
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    *buffer = out;
 }
