@@ -979,3 +979,49 @@ fn replace_history_state_clamps_a_tail_start_past_the_end() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].timestamp, None);
 }
+
+/// A conversation with no real agent behind it, for the model's own state.
+fn bare_conversation(entries: Vec<MessageEntry>) -> Conversation {
+    let config = ModelConfig::new(
+        "m".to_string(),
+        "M".to_string(),
+        crate::settings::models::providers_store::ProviderType::OpenRouter,
+        "m".to_string(),
+    );
+    let mut conv = Conversation::new_with_agent(
+        "conv-1".to_string(),
+        "Test".to_string(),
+        &config,
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        None,
+        ErasedAgent {
+            agent: Arc::new(()),
+            shell_session: None,
+            invoke_agent_progress_slot: Arc::new(()),
+        },
+    );
+    conv.entries = entries;
+    conv
+}
+
+#[test]
+fn record_regeneration_stores_the_turn_user_index() {
+    let mut entries = vec![
+        entry(Message::user("first"), None),
+        entry(Message::assistant("1"), None),
+        entry(Message::user("read both"), None),
+    ];
+    finalize(&mut entries, Some(two_tool_turn()));
+    let mut conv = bare_conversation(entries);
+
+    let message_index = conv.entries.len() - 1;
+    let (text, timestamp) = conv
+        .remove_last_assistant_message()
+        .expect("an answer to remove");
+    conv.record_regeneration(message_index, text, timestamp.unwrap_or(0));
+
+    let record = &conv.regeneration_records()[0];
+    assert_eq!(record.message_index, 7);
+    assert_eq!(record.turn_user_index, Some(2));
+    assert!(is_user_text_message(&conv.entries[2].message));
+}

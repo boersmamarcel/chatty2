@@ -969,4 +969,158 @@ mod tests {
         assert!(conversation_to_sft_jsonl(&conv, None, &opts).is_err());
         assert!(conversation_to_dpo_jsonl(&conv, None).is_err());
     }
+
+    // -------------------------------------------------------------------
+    // DPO pairs read the regenerated turn, not a fixed index (AGE-3591)
+    // -------------------------------------------------------------------
+
+    fn tool_call_message(id: &str) -> Message {
+        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            AssistantContent::tool_call(
+                id,
+                crate::testing::tool_name("read_file"),
+                serde_json::json!({}),
+            ),
+        ]))
+    }
+
+    fn tool_result_message(id: &str) -> Message {
+        Message::tool_result(
+            rig_core::message::CallId::from_wire(id),
+            crate::testing::tool_name("read_file"),
+            "file contents",
+        )
+    }
+
+    fn turn_record(message_index: usize, turn_user_index: Option<usize>) -> RegenerationRecord {
+        RegenerationRecord {
+            message_index,
+            original_text: "old".to_string(),
+            original_timestamp: 1700000000,
+            regeneration_timestamp: 1700000010,
+            turn_user_index,
+        }
+    }
+
+    fn dpo_of(history: Vec<Message>, record: RegenerationRecord) -> Vec<serde_json::Value> {
+        let n = history.len();
+        let conv = make_conversation_data(
+            "conv-1",
+            "m",
+            history,
+            vec![None; n],
+            vec![None; n],
+            vec![record],
+        );
+        conversation_to_dpo_jsonl(&conv, None).unwrap()
+    }
+
+    #[test]
+    fn dpo_chosen_is_the_turn_answer_after_tool_round_trips() {
+        let history = vec![
+            user_message("Question"),
+            tool_call_message("call-1"),
+            tool_result_message("call-1"),
+            assistant_message("new"),
+            user_message("thanks"),
+            assistant_message("welcome"),
+        ];
+        let rows = dpo_of(history, turn_record(1, Some(0)));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["chosen"], "new");
+        assert_eq!(rows[0]["rejected"], "old");
+        let prompt = rows[0]["prompt"].as_array().unwrap();
+        let last = prompt.last().unwrap();
+        assert_eq!(last["role"], "user");
+        assert_eq!(last["content"], "Question");
+        assert!(!serde_json::to_string(prompt).unwrap().contains("new"));
+    }
+
+    #[test]
+    fn dpo_chosen_is_not_a_later_turn_when_the_new_turn_is_shorter() {
+        // The old turn had a tool round-trip (record index 3); the new one
+        // answered directly, and the user went on.
+        let history = vec![
+            user_message("Question"),
+            assistant_message("new"),
+            user_message("thanks"),
+            assistant_message("welcome"),
+        ];
+        let rows = dpo_of(history, turn_record(3, Some(0)));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["chosen"], "new");
+        let prompt = rows[0]["prompt"].as_array().unwrap();
+        assert_eq!(prompt.len(), 1);
+        assert_eq!(prompt[0]["content"], "Question");
+    }
+
+    #[test]
+    fn dpo_turn_without_assistant_text_gives_no_row() {
+        // A stopped or failed regeneration: nothing after the user message.
+        let rows = dpo_of(vec![user_message("Question")], turn_record(1, Some(0)));
+        assert!(rows.is_empty());
+
+        // Only an empty answer before the next user message.
+        let rows = dpo_of(
+            vec![
+                user_message("Question"),
+                assistant_message(""),
+                user_message("hello?"),
+                assistant_message("hi"),
+            ],
+            turn_record(1, Some(0)),
+        );
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn dpo_record_without_turn_user_index_exports_as_before() {
+        let json = r#"[{"message_index":1,"original_text":"old","original_timestamp":1700000000,"regeneration_timestamp":1700000010}]"#;
+        let records: Vec<RegenerationRecord> = serde_json::from_str(json).unwrap();
+        assert_eq!(records[0].turn_user_index, None);
+
+        let rows = dpo_of(
+            vec![user_message("Question"), assistant_message("new")],
+            records[0].clone(),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["chosen"], "new");
+        assert_eq!(rows[0]["rejected"], "old");
+        assert_eq!(rows[0]["prompt"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_appends_keep_every_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sft.jsonl");
+        let payload = "x".repeat(1024 * 1024);
+
+        let calls = (0..50).map(|i| {
+            let path = path.clone();
+            let payload = payload.clone();
+            tokio::spawn(async move {
+                let id = format!("conv-{i}");
+                let line = serde_json::json!({ "_conversation_id": id, "payload": payload });
+                append_jsonl_with_dedup(&path, &[line], &id).await
+            })
+        });
+        for result in futures::future::join_all(calls).await {
+            result.unwrap().unwrap();
+        }
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 50);
+        let mut ids: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                let val: serde_json::Value = serde_json::from_str(line).unwrap();
+                val["_conversation_id"].as_str().unwrap().to_string()
+            })
+            .collect();
+        ids.sort();
+        let mut expected: Vec<String> = (0..50).map(|i| format!("conv-{i}")).collect();
+        expected.sort();
+        assert_eq!(ids, expected);
+    }
 }
