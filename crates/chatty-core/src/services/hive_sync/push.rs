@@ -432,7 +432,7 @@ where
         .await
         .map_err(|error| PushError::Offline(error.to_string()))?;
     let held_here = matches!(
-        &detail.placement,
+        detail.current_placement(),
         Some(Placement::Device { device_id }) if device_id == this_device
     );
     let Some(version) = detail.version.filter(|_| held_here) else {
@@ -753,6 +753,54 @@ mod tests {
         .await
         .unwrap();
         assert!(none.is_none(), "another device holds it now");
+        assert!(history.calls.lock().unwrap().is_empty());
+    }
+
+    /// AGE-3595: the server names the device in `placement_device`, so the
+    /// raw `placement` has an empty id; the holder is still found.
+    #[tokio::test]
+    async fn after_a_412_the_holder_is_read_from_placement_device() {
+        let detail = |device: &str| {
+            OneDetail(
+                serde_json::from_value(serde_json::json!({
+                    "id": "r-1", "title": "Renamed", "version": 10,
+                    "placement": "device", "placement_device": {"id": device},
+                }))
+                .unwrap(),
+            )
+        };
+        let history = Scripted::new(vec![accepted(11)]);
+        let updated = sync_after_stale(
+            &history,
+            &detail("tui-1"),
+            "https://hive.example",
+            "tui-1",
+            "local-1",
+            &synced_here(9),
+            body("old title"),
+        )
+        .await
+        .unwrap()
+        .expect("pushed again");
+        assert_eq!(
+            *history.calls.lock().unwrap(),
+            vec![("r-1".to_string(), 10)]
+        );
+        assert_eq!(updated.synced().unwrap().version, 11);
+
+        let history = Scripted::new(vec![]);
+        let none = sync_after_stale(
+            &history,
+            &detail("other"),
+            "https://hive.example",
+            "tui-1",
+            "local-1",
+            &synced_here(9),
+            body("old title"),
+        )
+        .await
+        .unwrap();
+        assert!(none.is_none());
         assert!(history.calls.lock().unwrap().is_empty());
     }
 
