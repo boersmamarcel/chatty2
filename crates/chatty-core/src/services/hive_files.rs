@@ -143,6 +143,14 @@ pub trait HiveFilesApi: Send + Sync {
         file: &str,
         version: &str,
     ) -> BoxFuture<'static, Result<Vec<u8>, FilesError>>;
+
+    /// Take `version` out of the conversation's inputs, so the agent no longer
+    /// gets it next to the newer upload that replaced it.
+    fn detach_input(
+        &self,
+        remote_id: &str,
+        version: &str,
+    ) -> BoxFuture<'static, Result<(), FilesError>>;
 }
 
 /// [`HiveFilesApi`] over HTTP.
@@ -237,6 +245,40 @@ impl HiveFilesApi for HttpHiveFilesApi {
                 .json::<Vec<ConversationFile>>()
                 .await
                 .map_err(|error| anyhow::anyhow!("unexpected reply from {url}: {error}").into())
+        })
+    }
+
+    fn detach_input(
+        &self,
+        remote_id: &str,
+        version: &str,
+    ) -> BoxFuture<'static, Result<(), FilesError>> {
+        let url = format!("{}/api/conversations/{remote_id}/files", self.server_url);
+        let (http, auth) = (self.http.clone(), self.auth.clone());
+        let version = version.to_string();
+        Box::pin(async move {
+            let response = send_to_server(auth.as_deref(), &url, || http.get(&url)).await?;
+            if !response.status().is_success() {
+                let (status, _) = refused_body("a file request", &url, response).await;
+                return Err(status_error(status, &url));
+            }
+            let entries = response
+                .json::<Vec<ConversationFile>>()
+                .await
+                .map_err(|error| anyhow::anyhow!("unexpected reply from {url}: {error}"))?;
+            let versions: Vec<String> = entries
+                .into_iter()
+                .filter(|entry| entry.role == FileRole::Input && entry.version != version)
+                .map(|entry| entry.version)
+                .collect();
+            let body = serde_json::json!({ "versions": versions });
+            let response =
+                send_to_server(auth.as_deref(), &url, || http.put(&url).json(&body)).await?;
+            if !response.status().is_success() {
+                let (status, _) = refused_body("a file request", &url, response).await;
+                return Err(status_error(status, &url));
+            }
+            Ok(())
         })
     }
 
@@ -435,9 +477,17 @@ pub async fn upload_attachments<A: HiveFilesApi + ?Sized>(
             Ok(file) => {
                 if let Some(old) = map.uploaded.insert(path.clone(), file.clone())
                     && old.version != file.version
-                    && !map.replaced.contains(&old.version)
                 {
-                    map.replaced.push(old.version);
+                    if let Err(error) = api.detach_input(remote_id, &old.version).await {
+                        tracing::warn!(
+                            %error,
+                            version = %old.version,
+                            "could not detach the replaced attachment version"
+                        );
+                    }
+                    if !map.replaced.contains(&old.version) {
+                        map.replaced.push(old.version);
+                    }
                 }
                 map.hashes.insert(path.clone(), hash);
                 done.push(Uploaded {
@@ -999,10 +1049,14 @@ mod tests {
     }
 
     async fn mount_upload(server: &MockServer, version: &str, times: u64) {
+        mount_upload_as(server, "f-1", version, times).await;
+    }
+
+    async fn mount_upload_as(server: &MockServer, file: &str, version: &str, times: u64) {
         Mock::given(method("POST"))
             .and(path("/api/files"))
             .respond_with(
-                ResponseTemplate::new(201).set_body_json(file_json("f-1", version, "r.xlsx")),
+                ResponseTemplate::new(201).set_body_json(file_json(file, version, "r.xlsx")),
             )
             .up_to_n_times(1)
             .expect(times)
@@ -1010,17 +1064,42 @@ mod tests {
             .await;
     }
 
-    #[tokio::test]
-    async fn a_changed_file_is_sent_again_and_both_versions_stay_ours() {
-        let server = MockServer::start().await;
-        mount_upload(&server, "v-1", 1).await;
-        mount_upload(&server, "v-2", 1).await;
+    /// The conversation's files as the server lists them: both versions of
+    /// r.xlsx, an output, and another attachment's input.
+    async fn mount_listing(server: &MockServer) {
         Mock::given(method("GET"))
             .and(path("/api/conversations/r-1/files"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
                 {"file": "f-1", "version": "v-1", "name": "r.xlsx", "role": "input"},
-                {"file": "f-1", "version": "v-2", "name": "r.xlsx", "role": "input"}
+                {"file": "f-2", "version": "v-2", "name": "r.xlsx", "role": "input"},
+                {"file": "f-3", "version": "v-3", "name": "o.txt", "role": "output"},
+                {"file": "f-4", "version": "v-4", "name": "s.csv", "role": "input"}
             ])))
+            .mount(server)
+            .await;
+    }
+
+    async fn puts(server: &MockServer) -> Vec<serde_json::Value> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == "PUT")
+            .map(|request| request.body_json().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_is_sent_again_and_both_versions_stay_ours() {
+        let server = MockServer::start().await;
+        mount_upload_as(&server, "f-1", "v-1", 1).await;
+        mount_upload_as(&server, "f-2", "v-2", 1).await;
+        mount_listing(&server).await;
+        Mock::given(method("PUT"))
+            .and(path("/api/conversations/r-1/files"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
             .mount(&server)
             .await;
         let api = HttpHiveFilesApi::new(&server.uri(), Some(signed_in(&server)));
@@ -1034,22 +1113,89 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first[0].file.version, "v-1");
+        assert!(puts(&server).await.is_empty(), "nothing to detach yet");
+        // Unchanged: no upload, no PUT.
+        upload_attachments(&api, "r-1", paths, &cache)
+            .await
+            .unwrap();
+        assert!(puts(&server).await.is_empty());
+
         std::fs::write(&file, b"bbbb").unwrap();
         let second = upload_attachments(&api, "r-1", paths, &cache)
             .await
             .unwrap();
         assert!(second[0].sent);
         assert_eq!(second[0].file.version, "v-2");
-        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        assert_eq!(second[0].file.file, "f-2");
+        assert_eq!(
+            puts(&server).await,
+            vec![serde_json::json!({"versions": ["v-2", "v-4"]})]
+        );
+        assert_eq!(FileMap::load(&cache).replaced, vec!["v-1".to_string()]);
 
+        // Both versions of r.xlsx are ours and never fetched; the output and
+        // the other attachment's input are not, and are.
+        for (file, version, times) in [
+            ("f-1", "v-1", 0),
+            ("f-2", "v-2", 0),
+            ("f-3", "v-3", 1),
+            ("f-4", "v-4", 1),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/api/files/{file}/versions/{version}/content"
+                )))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(b"xyz".to_vec()))
+                .expect(times)
+                .mount(&server)
+                .await;
+        }
         let fetched = download_files(&api, "r-1", &cache).await.unwrap();
-        assert!(fetched.is_empty(), "{fetched:?}");
+        let names: Vec<&str> = fetched.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["o.txt", "s.csv"], "{fetched:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failing_detach_does_not_fail_the_upload() {
+        let server = MockServer::start().await;
+        mount_upload_as(&server, "f-1", "v-1", 1).await;
+        mount_upload_as(&server, "f-2", "v-2", 1).await;
+        mount_listing(&server).await;
+        Mock::given(method("PUT"))
+            .and(path("/api/conversations/r-1/files"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let api = HttpHiveFilesApi::new(&server.uri(), Some(signed_in(&server)));
+        let work = tempfile::tempdir().unwrap();
+        let file = work.path().join("r.xlsx");
+        let cache = work.path().join("cache");
+        std::fs::write(&file, b"aaaa").unwrap();
+        let paths = std::slice::from_ref(&file);
+        upload_attachments(&api, "r-1", paths, &cache)
+            .await
+            .unwrap();
+        std::fs::write(&file, b"bbbb").unwrap();
+        let second = upload_attachments(&api, "r-1", paths, &cache)
+            .await
+            .unwrap();
+        assert_eq!(second[0].file.version, "v-2");
+        let map = FileMap::load(&cache);
+        assert_eq!(map.uploaded[&file].version, "v-2");
+        assert_eq!(map.replaced, vec!["v-1".to_string()]);
     }
 
     #[tokio::test]
     async fn an_old_map_without_hashes_loads_and_leads_to_one_new_upload() {
         let server = MockServer::start().await;
-        mount_upload(&server, "v-9", 1).await;
+        mount_upload_as(&server, "f-2", "v-9", 1).await;
+        mount_listing(&server).await;
+        Mock::given(method("PUT"))
+            .and(path("/api/conversations/r-1/files"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
         let api = HttpHiveFilesApi::new(&server.uri(), Some(signed_in(&server)));
         let work = tempfile::tempdir().unwrap();
         let file = work.path().join("r.xlsx");
@@ -1071,6 +1217,10 @@ mod tests {
         assert!(done[0].sent);
         assert_eq!(done[0].file.version, "v-9");
         assert_eq!(FileMap::load(&cache).replaced, vec!["v-1".to_string()]);
+        assert_eq!(
+            puts(&server).await,
+            vec![serde_json::json!({"versions": ["v-2", "v-4"]})]
+        );
     }
 
     #[tokio::test]

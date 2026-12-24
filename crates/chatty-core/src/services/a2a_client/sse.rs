@@ -1,3 +1,4 @@
+use super::http::parts_text;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -63,11 +64,7 @@ fn parse_sse_json(json: &Value) -> Option<A2aStreamEvent> {
 
     // Artifact update?
     if let Some(artifact) = result.get("artifact") {
-        let text = artifact
-            .pointer("/parts/0/text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let text = artifact.get("parts").map(parts_text).unwrap_or_default();
         let last_chunk = artifact
             .get("lastChunk")
             .and_then(|v| v.as_bool())
@@ -87,9 +84,23 @@ fn parse_sse_json(json: &Value) -> Option<A2aStreamEvent> {
             .unwrap_or("unknown")
             .to_string();
         let message = status
-            .pointer("/message/parts/0/text")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+            .pointer("/message/parts")
+            .map(parts_text)
+            .filter(|s| !s.is_empty());
+        if matches!(state.as_str(), "rejected" | "canceled") {
+            let reason = message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("the agent gave no reason");
+            return Some(A2aStreamEvent::StatusUpdate {
+                task_id,
+                message: Some(format!("the agent's task {state}: {reason}")),
+                state: "failed".to_string(),
+                is_final: true,
+                metadata: status.get("metadata").cloned(),
+            });
+        }
         let metadata = status.get("metadata").cloned();
         return Some(A2aStreamEvent::StatusUpdate {
             task_id,

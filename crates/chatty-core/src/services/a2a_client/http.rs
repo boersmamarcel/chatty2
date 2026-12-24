@@ -149,22 +149,56 @@ pub(super) fn task_outcome(value: &Value) -> Result<String> {
         .and_then(|v| v.as_str())
         .unwrap_or_default();
 
-    if matches!(state, "failed" | "canceled") {
+    if matches!(state, "failed" | "canceled" | "rejected") {
         let reason = value
-            .pointer("/result/status/message/parts/0/text")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
+            .pointer("/result/status/message/parts")
+            .map(parts_text)
+            .unwrap_or_default();
+        let reason = Some(reason.trim())
             .filter(|text| !text.is_empty())
             .unwrap_or("the agent gave no reason");
         bail!("the agent's task {state}: {reason}");
     }
 
+    let text = value.get("result").map(artifacts_text).unwrap_or_default();
+    if !text.is_empty() {
+        return Ok(text);
+    }
     Ok(value
-        .pointer("/result/artifacts/0/parts/0/text")
-        .or_else(|| value.pointer("/result/artifacts/0/parts/0"))
+        .pointer("/result/artifacts/0/parts/0")
         .and_then(|v| v.as_str())
         .or_else(|| value.pointer("/result/output").and_then(|v| v.as_str()))
         .or_else(|| value.pointer("/result").and_then(|v| v.as_str()))
         .unwrap_or("")
         .to_string())
+}
+
+/// The `text` of every part that has one, in order, joined without a separator.
+pub(super) fn parts_text(parts: &Value) -> String {
+    parts
+        .as_array()
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| part.get("text").and_then(|t| t.as_str()))
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+}
+
+/// The text of each artifact of a task result, the non-empty ones joined by a
+/// newline.
+pub(super) fn artifacts_text(result: &Value) -> String {
+    result
+        .get("artifacts")
+        .and_then(|a| a.as_array())
+        .map(|artifacts| {
+            artifacts
+                .iter()
+                .filter_map(|artifact| artifact.get("parts").map(parts_text))
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
