@@ -996,14 +996,7 @@ async fn stopping_mid_cycle_saves_the_changes_made_meanwhile() {
         .await
         .unwrap();
     service.synced().drain().await.unwrap();
-    let remote = service
-        .synced()
-        .state()
-        .await
-        .links
-        .get(&old.0)
-        .cloned()
-        .expect("old is linked");
+    let remote = service.synced().state().await.remote_id(&old.0).to_string();
 
     let held = api.arm(Call::Changes);
     service.start();
