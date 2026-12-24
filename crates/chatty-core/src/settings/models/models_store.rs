@@ -333,8 +333,9 @@ impl Default for ModelsModel {
 }
 
 /// The model a `chatty-tui` process runs for `query`, which is what its
-/// `--model` flag carries: an exact id, then a case-insensitive name, then a
-/// substring of the model identifier. Without a query, the model marked
+/// `--model` flag carries: an exact id, then a case-insensitive name, then an
+/// exact model identifier, then a substring of the model identifier. An empty
+/// or whitespace-only query matches nothing. Without a query, the model marked
 /// default, else the roster's first. `None` only when the query matches
 /// nothing (or the roster is empty).
 ///
@@ -346,6 +347,7 @@ pub fn resolve_model_query<'a>(
     query: Option<&str>,
 ) -> Option<&'a ModelConfig> {
     match query {
+        Some(query) if query.trim().is_empty() => None,
         Some(query) => models
             .iter()
             .find(|m| m.id == query)
@@ -354,6 +356,7 @@ pub fn resolve_model_query<'a>(
                     .iter()
                     .find(|m| m.name.to_lowercase() == query.to_lowercase())
             })
+            .or_else(|| models.iter().find(|m| m.model_identifier == query))
             .or_else(|| models.iter().find(|m| m.model_identifier.contains(query))),
         None => models.iter().find(|m| m.is_default).or(models.first()),
     }
@@ -602,5 +605,30 @@ mod tests {
                 .cost_per_million_input_tokens,
             None
         );
+    }
+
+    #[test]
+    fn resolve_model_query_prefers_exact_identifier_over_substring() {
+        let mk = |id: &str, ident: &str| {
+            ModelConfig::new(
+                id.into(),
+                format!("n-{id}"),
+                ProviderType::Ollama,
+                ident.into(),
+            )
+        };
+        let mut models = vec![mk("a", "qwen3:4b-fp16"), mk("b", "qwen3:4b")];
+        assert_eq!(
+            resolve_model_query(&models, Some("qwen3:4b")).unwrap().id,
+            "b"
+        );
+        assert_eq!(
+            resolve_model_query(&models, Some("qwen3:4b-f")).unwrap().id,
+            "a"
+        );
+        assert!(resolve_model_query(&models, Some("")).is_none());
+        assert!(resolve_model_query(&models, Some("  ")).is_none());
+        models[1].is_default = true;
+        assert_eq!(resolve_model_query(&models, None).unwrap().id, "b");
     }
 }
