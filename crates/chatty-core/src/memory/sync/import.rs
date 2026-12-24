@@ -171,7 +171,6 @@ pub async fn run<S: MemoryStore + ?Sized>(
             // `Stale` cannot happen on a create; the entry is there anyway.
             Ok(PutResult::Stored { version }) => {
                 state.links.insert(entry.id.0.clone(), remote.clone());
-                state.versions.insert(remote.clone(), version);
                 state.import_uploaded.insert(remote);
                 state.save().map_err(ImportError::State)?;
                 report.done += 1;

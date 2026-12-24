@@ -234,7 +234,6 @@ impl<S: SyncableStore + 'static> MemorySyncService<S> {
         if let Some(running) = running {
             self.stop.notify_one();
             let _ = running.handle.await;
-            self.synced.save_pending().await;
         }
     }
 }
