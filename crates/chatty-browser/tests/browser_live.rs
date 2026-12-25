@@ -2212,7 +2212,8 @@ use chatty_browser::browser::LaunchOptions;
 use chatty_tool_api::execution_types::{ActOnSite, SiteMode};
 
 /// A loopback server that records `METHOD path` and the `Cookie` header of
-/// every request, and serves one page with a Save and a Delete button.
+/// every request, and serves one page with a Save and a Delete button (plus
+/// the `target=_blank` pages of AGE-3612).
 async fn site_server() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -2243,6 +2244,17 @@ async fn site_server() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<(String, Str
                     "<!doctype html><title>Orders</title>\
                      <form method=post action=/save><button>Save</button></form>\
                      <button onclick=\"fetch('/orders/1',{method:'DELETE'})\">Delete</button>"
+                } else if line == "GET /blank-save" {
+                    "<!doctype html><title>Blank save</title>\
+                     <form method=post action=/save target=_blank><button>Save</button></form>"
+                } else if line == "GET /blank-refund" {
+                    "<!doctype html><title>Blank refund</title>\
+                     <form method=post action=/orders/1/refund target=_blank><button>Save</button></form>"
+                } else if line == "GET /blank-link" {
+                    "<!doctype html><title>Blank link</title>\
+                     <a href=/next target=_blank>Next</a>"
+                } else if line == "GET /next" {
+                    "<!doctype html><title>Next</title><p>next</p>"
                 } else {
                     "ok"
                 };
@@ -2366,6 +2378,111 @@ async fn site_modes_gate_clicks_and_requests() {
         }
         manager.shutdown().await;
     }
+}
+
+/// Open `page` on a fresh `site_server` in `mode` and click its first
+/// control (`role`, `name`); return the click's result and the server log
+/// 500 ms later (AGE-3612).
+async fn click_on_blank_target_page(
+    mode: SiteMode,
+    page: &str,
+    role: &str,
+    name: &str,
+) -> (
+    Result<chatty_browser::browser_tools::ClickOutput, chatty_tool_api::tool_error::ToolError>,
+    Vec<String>,
+    Vec<BrowserTab>,
+) {
+    let (port, seen) = site_server().await;
+    let origin = format!("http://127.0.0.1:{port}");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = site_manager(&dir, &origin, mode, Vec::new());
+    let (navigate, snapshot, .., click, _, _) =
+        build_browser_tools(manager.clone(), artifacts(), None);
+    let cx = &mut ToolContext::new();
+    navigate
+        .call(
+            cx,
+            NavigateArgs {
+                url: format!("{origin}{page}"),
+            },
+        )
+        .await
+        .expect("page loads");
+    let tree = snapshot.call(cx, NoArgs {}).await.expect("snapshot").tree;
+    let result = click
+        .call(
+            cx,
+            ClickArgs {
+                r#ref: ref_of(&tree, role, name),
+            },
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let session = manager.session().await.expect("a live session");
+    let tabs = if mode == SiteMode::Any {
+        wait_for_tabs(&session, |t| t.len() == 2, "the link opened a second tab").await
+    } else {
+        // Past the session's 2 s wait for a new tab to settle: a tab that
+        // was going to be tracked is in the list by now.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        session.tabs()
+    };
+    let log = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(l, _)| l.clone())
+        .collect();
+    manager.shutdown().await;
+    (result, log, tabs)
+}
+
+#[tokio::test]
+#[ignore = "launches a real browser; may download ~190MB on first run"]
+async fn a_target_blank_post_on_a_look_site_is_never_sent() {
+    let (save, log, tabs) =
+        click_on_blank_target_page(SiteMode::Look, "/blank-save", "button", "Save").await;
+    let save = save.expect("the click runs");
+    assert!(
+        !log.iter().any(|l| l.starts_with("POST /save")),
+        "look sends no POST from a new tab: {log:?}"
+    );
+    assert!(
+        save.note.contains("look only: the site was not changed"),
+        "{}",
+        save.note
+    );
+    assert_eq!(tabs.len(), 1, "the refused tab is not tracked: {tabs:#?}");
+}
+
+#[tokio::test]
+#[ignore = "launches a real browser; may download ~190MB on first run"]
+async fn a_target_blank_post_on_an_unattended_ask_risky_site_needs_approval() {
+    let (refund, log, tabs) =
+        click_on_blank_target_page(SiteMode::AskRisky, "/blank-refund", "button", "Save").await;
+    let err = refund
+        .expect_err("an unattended risky click from a new tab")
+        .to_string();
+    assert!(err.contains("needs_approval"), "{err}");
+    assert!(
+        !log.iter().any(|l| l.starts_with("POST")),
+        "nothing was sent: {log:?}"
+    );
+    assert_eq!(tabs.len(), 1, "the refused tab is not tracked: {tabs:#?}");
+}
+
+#[tokio::test]
+#[ignore = "launches a real browser; may download ~190MB on first run"]
+async fn a_target_blank_link_still_opens_a_tab_when_no_gate_is_needed() {
+    let (next, log, tabs) =
+        click_on_blank_target_page(SiteMode::Any, "/blank-link", "link", "Next").await;
+    next.expect("the click runs");
+    assert!(log.iter().any(|l| l == "GET /next"), "{log:?}");
+    assert!(
+        tabs.iter().any(|t| t.url.ends_with("/next")),
+        "the new tab is tracked: {tabs:#?}"
+    );
 }
 
 #[tokio::test]

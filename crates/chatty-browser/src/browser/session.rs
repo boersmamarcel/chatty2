@@ -32,9 +32,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use chromiumoxide::browser::{Browser, BrowserConfig};
+use chromiumoxide::cdp::browser_protocol::fetch::{
+    ContinueRequestParams, EnableParams as FetchEnableParams, EventRequestPaused,
+    FailRequestParams, FulfillRequestParams,
+};
+use chromiumoxide::cdp::browser_protocol::network::ErrorReason;
 use chromiumoxide::cdp::browser_protocol::page::NavigateParams;
 use chromiumoxide::cdp::browser_protocol::target::{
-    EventTargetCreated, EventTargetDestroyed, TargetId,
+    CloseTargetParams, EventTargetCreated, EventTargetDestroyed, GetTargetInfoParams, TargetId,
 };
 use chromiumoxide::cdp::js_protocol::runtime::RunIfWaitingForDebuggerParams;
 use chromiumoxide::page::Page;
@@ -48,6 +53,7 @@ use super::click::{self, ClickPoint};
 use super::control::{ControlHolder, ControlLock};
 use super::error::BrowserError;
 use super::events::EventBuffers;
+use super::gate::PausedAnswer;
 use super::input::{self, KeyInput, MouseInput};
 use super::profile::{BrowserProfile, NavigationPolicy};
 use super::screencast::{self, Screencast, ScreencastUpdate};
@@ -69,6 +75,22 @@ const NEW_TAB_SETTLE_SECS: u64 = 2;
 /// whether it did. Long enough for a same-process handler to call
 /// `location.assign`; not a page-load wait.
 const CLICK_SETTLE_MS: u64 = 300;
+
+/// What to do with a new tab once its site gate was (or was not) set up.
+enum NewTabGate {
+    /// Gated (or no gate needed): track it, keeping the interceptor task.
+    Track(Option<JoinHandle<()>>),
+    /// The gate could not be set up: close the tab, never track it.
+    Close(BrowserError),
+}
+
+/// A gate failure on a new tab fails closed (AGE-3612).
+fn gate_new_tab(gate: Result<Option<JoinHandle<()>>, BrowserError>) -> NewTabGate {
+    match gate {
+        Ok(task) => NewTabGate::Track(task),
+        Err(e) => NewTabGate::Close(e),
+    }
+}
 
 /// The URL a newly opened tab settles on.
 ///
@@ -456,6 +478,14 @@ impl BrowserSession {
                 return Err(e);
             }
         }
+        match session.spawn_browser_interceptor().await {
+            Ok(Some(task)) => session.listeners.lock().push(task),
+            Ok(None) => {}
+            Err(e) => {
+                session.shutdown().await;
+                return Err(e);
+            }
+        }
 
         Ok(session)
     }
@@ -781,6 +811,22 @@ impl BrowserSession {
         if self.tabs.lock().find(&target_id).is_some() {
             return;
         }
+        // While requests are judged, a tab the page opened is refused
+        // outright (AGE-3612): closed, never tracked or shown, and the
+        // refusal is reported like any other. Its first request goes out
+        // before a page interceptor set up here could exist; the
+        // browser-wide interceptor (`spawn_browser_interceptor`) is what
+        // judges it. The agent's own blank
+        // tab (`reopen_blank_page`) has no opener and goes on as before.
+        if self.gate.intercepts() && self.opened_by_page(&target_id).await {
+            self.gate.record_refused_tab();
+            self.close_target(&target_id).await;
+            debug!(
+                target = %target_id.inner(),
+                "browser: a tab the page opened was closed untracked: the site gate is on"
+            );
+            return;
+        }
         let Some(page) = self.resolve_page(&target_id).await else {
             warn!(target = %target_id.inner(), "browser: a new tab never became drivable");
             return;
@@ -820,10 +866,19 @@ impl BrowserSession {
         };
         // A new tab gets the same site gate and saved storage (AGE-1915).
         self.gate.load_local_storage(page).await;
-        match self.gate.spawn_interceptor(&self.runtime, page).await {
-            Ok(Some(task)) => self.listeners.lock().push(task),
-            Ok(None) => {}
-            Err(e) => warn!(error = %e, "browser: cannot gate the new tab's requests"),
+        match gate_new_tab(self.gate.spawn_interceptor(&self.runtime, page).await) {
+            NewTabGate::Track(Some(task)) => self.listeners.lock().push(task),
+            NewTabGate::Track(None) => {}
+            // A tab whose requests cannot be gated is never tracked or made
+            // active: it would send whatever it likes (AGE-3612).
+            NewTabGate::Close(e) => {
+                warn!(error = %e, "browser: cannot gate the new tab's requests; closing it");
+                guard.abort();
+                if let Err(e) = page.clone().close().await {
+                    debug!(error = ?e, "browser: closing an ungated new tab failed");
+                }
+                return;
+            }
         }
         {
             let mut tabs = self.tabs.lock();
@@ -1137,6 +1192,102 @@ impl BrowserSession {
         self.sync_screencast().await;
     }
 
+    /// Whether a page (not the agent) opened this target. A target that
+    /// cannot be asked about counts as opened by the page: fail closed.
+    async fn opened_by_page(&self, target_id: &TargetId) -> bool {
+        let guard = self.browser.lock().await;
+        let Some(browser) = guard.as_ref() else {
+            return true;
+        };
+        let ask = GetTargetInfoParams::builder()
+            .target_id(target_id.clone())
+            .build();
+        match tokio::time::timeout(
+            Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+            browser.execute(ask),
+        )
+        .await
+        {
+            Ok(Ok(info)) => info.result.target_info.opener_id.is_some(),
+            _ => true,
+        }
+    }
+
+    /// Close a target by id, without attaching to it first.
+    async fn close_target(&self, target_id: &TargetId) {
+        let guard = self.browser.lock().await;
+        let Some(browser) = guard.as_ref() else {
+            return;
+        };
+        if let Err(e) = browser
+            .execute(CloseTargetParams::new(target_id.clone()))
+            .await
+        {
+            debug!(error = ?e, "browser: closing a refused new tab failed");
+        }
+    }
+
+    /// Judge every request of every tab at the browser target as well
+    /// (AGE-3612). A tab the page opens sends its first request before any
+    /// page interceptor can exist for it; Fetch on the browser target holds
+    /// that request too. Answered through the browser handle, which nothing
+    /// holds across a page's own requests.
+    async fn spawn_browser_interceptor(
+        self: &Arc<Self>,
+    ) -> Result<Option<JoinHandle<()>>, BrowserError> {
+        if !self.gate.intercepts() {
+            return Ok(None);
+        }
+        let mut paused = {
+            let guard = self.browser.lock().await;
+            let browser = guard
+                .as_ref()
+                .ok_or_else(|| BrowserError::Protocol("the browser is gone".to_string()))?;
+            let paused = browser
+                .event_listener::<EventRequestPaused>()
+                .await
+                .map_err(|e| BrowserError::Protocol(format!("cannot watch requests: {e}")))?;
+            browser
+                .execute(FetchEnableParams::default())
+                .await
+                .map_err(|e| {
+                    BrowserError::Protocol(format!("cannot enable Fetch for the browser: {e}"))
+                })?;
+            paused
+        };
+        let session = Arc::downgrade(self);
+        Ok(Some(self.runtime.spawn(async move {
+            while let Some(event) = paused.next().await {
+                let Some(session) = session.upgrade() else {
+                    return;
+                };
+                let id = event.request_id.clone();
+                let answer = session.gate.answer_paused(&event);
+                let guard = session.browser.lock().await;
+                let Some(browser) = guard.as_ref() else {
+                    return;
+                };
+                let result = match answer {
+                    PausedAnswer::Continue => browser
+                        .execute(ContinueRequestParams::new(id))
+                        .await
+                        .map(|_| ()),
+                    PausedAnswer::Fulfill => browser
+                        .execute(FulfillRequestParams::new(id, 204))
+                        .await
+                        .map(|_| ()),
+                    PausedAnswer::Fail => browser
+                        .execute(FailRequestParams::new(id, ErrorReason::BlockedByClient))
+                        .await
+                        .map(|_| ()),
+                };
+                if let Err(e) = result {
+                    warn!(error = %e, "browser: cannot answer a paused request");
+                }
+            }
+        })))
+    }
+
     /// Turn a target id into a drivable page. The target is discovered before
     /// it is attached, so `get_page` has nothing to hand back for a moment.
     async fn resolve_page(&self, target_id: &TargetId) -> Option<Page> {
@@ -1412,5 +1563,21 @@ impl Drop for BrowserSession {
         {
             screencast.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod new_tab_gate_tests {
+    use super::*;
+
+    #[test]
+    fn a_gate_failure_closes_the_new_tab() {
+        let decision = gate_new_tab(Err(BrowserError::Protocol("Fetch.enable failed".into())));
+        assert!(matches!(decision, NewTabGate::Close(_)));
+    }
+
+    #[test]
+    fn a_gated_or_ungated_tab_is_tracked() {
+        assert!(matches!(gate_new_tab(Ok(None)), NewTabGate::Track(None)));
     }
 }
