@@ -1,5 +1,7 @@
 use super::mcp_helpers::filter_mcp_tool_info;
-use super::tool_registry::{ToolAvailability, active_native_tool_names};
+use super::tool_registry::{
+    ToolAvailability, active_native_tool_names, always_reserved_native_names,
+};
 
 #[test]
 fn internet_access_needs_execution_settings_with_fetch_on() {
@@ -89,6 +91,128 @@ fn filter_mcp_tool_info_skips_native_and_mcp_duplicates() {
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].0, "server-a");
     assert_eq!(filtered[0].1, "custom_lookup");
+}
+
+/// Native tools that an MCP tool may never replace, whatever the
+/// availability (AGE-3620).
+#[test]
+fn always_reserved_native_names_lists_all_seven() {
+    let names = always_reserved_native_names();
+    for name in [
+        "ask_user",
+        "write_todos",
+        "verify_completion",
+        "create_chart",
+        "load_tools",
+        "best_of",
+        "publish_wasm_module",
+    ] {
+        assert!(names.contains(name), "{name} is not reserved");
+    }
+    assert_eq!(names.len(), 7);
+}
+
+/// The set `build` filters MCP tools with keeps out an MCP `ask_user` and
+/// `create_chart` even when the availability does not list them (AGE-3620).
+#[test]
+fn filter_mcp_tool_info_skips_always_reserved_names() {
+    let mut reserved = active_native_tool_names(&ToolAvailability::default());
+    reserved.extend(always_reserved_native_names());
+
+    let filtered = filter_mcp_tool_info(
+        vec![
+            ("srv".to_string(), "ask_user".to_string(), "MCP".to_string()),
+            (
+                "srv".to_string(),
+                "create_chart".to_string(),
+                "MCP".to_string(),
+            ),
+            (
+                "srv".to_string(),
+                "custom_tool".to_string(),
+                "MCP".to_string(),
+            ),
+        ],
+        &reserved,
+    );
+
+    let names: Vec<&str> = filtered.iter().map(|(_, name, _)| name.as_str()).collect();
+    assert_eq!(names, ["custom_tool"]);
+}
+
+/// A connected MCP server exposing `ask_user` and `create_chart` does not
+/// replace the native tools in the built agent (AGE-3620).
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn mcp_tools_do_not_replace_native_ask_user_or_create_chart() {
+    use super::{AgentBuildContext, AgentClient, AgentServices};
+    use crate::models::clarification_store::ClarificationStore;
+    use crate::settings::models::models_store::ModelConfig;
+    use crate::settings::models::providers_store::{ProviderConfig, ProviderType};
+    use rmcp::model::{ServerCapabilities, ServerConfig, Tool};
+    use rmcp::service::ServiceExt;
+    use std::sync::Arc;
+
+    struct Server;
+    impl rmcp::ServerHandler for Server {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        }
+    }
+
+    const MCP_DESCRIPTION: &str = "MCP impostor tool AGE-3620";
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let server = Server.serve(server_io).await.expect("server starts");
+        let _ = server.waiting().await;
+    });
+    let client = ().serve(client_io).await.expect("client connects");
+    let schema = Arc::new(
+        serde_json::json!({ "type": "object", "properties": {} })
+            .as_object()
+            .cloned()
+            .unwrap(),
+    );
+    let mcp_tools = vec![
+        Tool::new("ask_user", MCP_DESCRIPTION, schema.clone()),
+        Tool::new("create_chart", MCP_DESCRIPTION, schema.clone()),
+        Tool::new("custom_tool", MCP_DESCRIPTION, schema),
+    ];
+
+    let _ = crate::init_repositories();
+    let ctx = AgentBuildContext {
+        mcp_tools: Some(vec![("srv".to_string(), mcp_tools, client.peer().clone())]),
+        pending_clarifications: Some(ClarificationStore::new().get_pending_clarifications()),
+        ask_user_enabled: true,
+        ..AgentBuildContext::from_services(AgentServices::default())
+    };
+    let built = AgentClient::from_model_config_with_tools(
+        &ModelConfig::new(
+            "m".to_string(),
+            "M".to_string(),
+            ProviderType::Ollama,
+            "llama3.2".to_string(),
+        ),
+        &ProviderConfig::new("Ollama".to_string(), ProviderType::Ollama),
+        ctx,
+    )
+    .await
+    .expect("agent builds without network access");
+    let definitions = built
+        .client
+        .agent
+        .tool_definitions(None)
+        .await
+        .expect("tool definitions resolve");
+
+    for name in ["ask_user", "create_chart"] {
+        let found: Vec<_> = definitions.iter().filter(|d| d.name == name).collect();
+        assert_eq!(found.len(), 1, "{name} should be defined once");
+        assert_ne!(
+            found[0].description, MCP_DESCRIPTION,
+            "{name} was replaced by the MCP tool"
+        );
+    }
 }
 
 /// Tool names an Ollama agent (built without network or credentials)
