@@ -67,7 +67,7 @@ impl SecretScanner {
             shapes: vec![
                 shape(SecretKind::CloudKey, r"AKIA[A-Z0-9]{16}"),
                 shape(SecretKind::ApiToken, r"gh[pousr]_[A-Za-z0-9]{36,}"),
-                shape(SecretKind::ApiToken, r"sk-[A-Za-z0-9_-]{20,}"),
+                shape(SecretKind::ApiToken, r"\bsk-[A-Za-z0-9_-]{20,}"),
                 shape(SecretKind::ApiToken, r"xox[baprs]-[A-Za-z0-9-]{10,}"),
                 shape(
                     SecretKind::ApiToken,
@@ -255,6 +255,9 @@ mod tests {
             "password: ask Marcel".to_string(),
             "use the secret santa list".to_string(),
             "bearer of bad news".to_string(),
+            "the repo is task-management-and-planning".to_string(),
+            "uses flask-sqlalchemy-migrations-setup".to_string(),
+            "risk-assessment-framework-notes".to_string(),
         ];
         for text in accepted {
             assert_eq!(find(&text, &[]), None, "{text}");

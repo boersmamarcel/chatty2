@@ -169,7 +169,14 @@ pub async fn run<S: MemoryStore + ?Sized>(
         let remote = import_id(entry).to_string();
         match api.put(&remote, &body_for(entry), None).await {
             // `Stale` cannot happen on a create; the entry is there anyway.
-            Ok(PutResult::Stored { .. } | PutResult::Stale { .. } | PutResult::Gone) => {
+            Ok(PutResult::Stored { version }) => {
+                state.links.insert(entry.id.0.clone(), remote.clone());
+                state.versions.insert(remote.clone(), version);
+                state.import_uploaded.insert(remote);
+                state.save().map_err(ImportError::State)?;
+                report.done += 1;
+            }
+            Ok(PutResult::Stale { .. } | PutResult::Gone) => {
                 state.links.insert(entry.id.0.clone(), remote.clone());
                 state.import_uploaded.insert(remote);
                 state.save().map_err(ImportError::State)?;

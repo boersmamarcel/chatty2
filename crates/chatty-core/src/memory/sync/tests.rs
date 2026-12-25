@@ -971,3 +971,58 @@ async fn a_memory_call_the_server_never_answers_is_an_error() {
     .expect("the call ended at the time limit");
     assert!(matches!(result, Err(ApiError::Other(_))), "{result:?}");
 }
+
+#[tokio::test]
+async fn stopping_mid_cycle_saves_the_changes_made_meanwhile() {
+    use super::service::{MemorySyncService, SyncIntervals};
+    let dir = tempfile::tempdir().unwrap();
+    let path = SyncState::sidecar_path(dir.path());
+    let api = Holdable::default();
+    let initial = SyncState::load(&path).unwrap();
+    initial.save().unwrap();
+    let service = MemorySyncService::from_parts(
+        InMemoryStore::new(),
+        Some(Arc::new(api.clone())),
+        initial,
+        SyncIntervals {
+            base: std::time::Duration::from_millis(10),
+            after_write: std::time::Duration::from_millis(2),
+            max: std::time::Duration::from_millis(80),
+        },
+    );
+    let old = service
+        .store()
+        .remember(NewMemory::new("an old note"))
+        .await
+        .unwrap();
+    service.synced().drain().await.unwrap();
+    let remote = service.synced().state().await.remote_id(&old.0).to_string();
+
+    let held = api.arm(Call::Changes);
+    service.start();
+    held.arrived().await;
+    let new = tokio::time::timeout(
+        AT_ONCE,
+        service.store().remember(NewMemory::new("made during")),
+    )
+    .await
+    .expect("remember waited")
+    .unwrap();
+    tokio::time::timeout(AT_ONCE, service.store().delete(&old))
+        .await
+        .expect("delete waited")
+        .unwrap();
+    service.stop().await;
+
+    let saved = SyncState::load(&path).unwrap();
+    assert!(
+        saved.queue.contains(&QueueItem::Put(new.0.clone())),
+        "{:?}",
+        saved.queue
+    );
+    assert!(
+        saved.queue.contains(&QueueItem::Delete(remote)),
+        "{:?}",
+        saved.queue
+    );
+}

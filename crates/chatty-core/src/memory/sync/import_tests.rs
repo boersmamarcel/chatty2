@@ -7,7 +7,9 @@ use super::fake::FakeHiveMemory;
 use super::import::{ImportError, import_id, plan, run};
 use super::state::{ImportChoice, SyncState};
 use super::wire::{ChangesPage, NewMemoryBody};
-use crate::memory::{InMemoryStore, MemoryEntry, MemoryId, Provenance, Scope, SyncableStore};
+use crate::memory::{
+    InMemoryStore, MemoryEntry, MemoryId, MemoryStore, Provenance, Scope, SyncableStore,
+};
 use crate::repositories::conversation_repository::BoxFuture;
 
 fn entry(id: &str, text: &str) -> MemoryEntry {
@@ -208,4 +210,47 @@ fn reset_forgets_the_upload_but_not_the_server() {
     state.reset();
     assert_eq!(state.import_choice, ImportChoice::Undecided);
     assert!(state.import_uploaded.is_empty());
+}
+
+#[tokio::test]
+async fn a_pull_after_the_upload_leaves_every_entry_as_it_was() {
+    use chrono::{TimeZone, Utc};
+    let fake = FakeHiveMemory::new();
+    let mut entries = Vec::new();
+    for (i, text) in ["alpha", "beta", "gamma"].into_iter().enumerate() {
+        let mut e = entry(&format!("id{i}"), text);
+        e.provenance.author = format!("author-{i}");
+        e.provenance.created_at = Some(
+            Utc.with_ymd_and_hms(2024, 1, 2 + i as u32, 3, 4, 5)
+                .unwrap(),
+        );
+        e.provenance.source_conversation = Some(format!("conv-{i}"));
+        entries.push(e);
+    }
+    let store = store_of(entries.clone()).await;
+    let mut state = SyncState::in_memory();
+    run(&fake, &store, &mut state, None, |_| {}).await.unwrap();
+    for e in &entries {
+        let remote = state.links.get(&e.id.0).expect("linked");
+        assert!(state.versions.contains_key(remote), "version for {remote}");
+    }
+    let report = super::engine::pull(&fake, &store, &mut state)
+        .await
+        .unwrap();
+    assert_eq!(report.upserted, 0);
+    for e in &entries {
+        let now = store
+            .export()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == e.id)
+            .expect("still there");
+        assert_eq!(now.provenance.author, e.provenance.author);
+        assert_eq!(now.provenance.created_at, e.provenance.created_at);
+        assert_eq!(
+            now.provenance.source_conversation,
+            e.provenance.source_conversation
+        );
+    }
 }
