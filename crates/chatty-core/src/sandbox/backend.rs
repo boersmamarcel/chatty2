@@ -66,7 +66,7 @@ impl BoundedBuf {
     }
 
     pub(crate) fn push(&mut self, chunk: &[u8]) {
-        let take = self.cap.saturating_sub(self.buf.len()).min(chunk.len());
+        let take = chunk.len();
         self.buf.extend_from_slice(&chunk[..take]);
         self.dropped += (chunk.len() - take) as u64;
     }
