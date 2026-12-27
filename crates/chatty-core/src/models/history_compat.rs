@@ -41,8 +41,16 @@ const NEITHER_SHAPE: &str =
 /// Parse a persisted `Vec<Message>` history, accepting legacy untagged text
 /// content blocks and rig 0.42's shapes alongside today's.
 pub fn parse_history(json: &str) -> Result<Vec<Message>> {
+    parse_history_with_removed(json).map(|(history, _)| history)
+}
+
+/// [`parse_history`], also returning the indices (ascending, into the
+/// original array) of the messages the upgrade removed, so per-message
+/// metadata kept beside the history can be shortened the same way. Empty
+/// when nothing was removed or the history is already current.
+pub fn parse_history_with_removed(json: &str) -> Result<(Vec<Message>, Vec<usize>)> {
     let tagged_error = match serde_json::from_str::<Vec<Message>>(json) {
-        Ok(history) => return Ok(history),
+        Ok(history) => return Ok((history, Vec::new())),
         Err(error) => error,
     };
 
@@ -62,22 +70,29 @@ pub fn parse_history_value(value: Value) -> Result<Vec<Message>> {
         Ok(history) => return Ok(history),
         Err(error) => error,
     };
-    upgrade(value).ok_or(current_error).context(NEITHER_SHAPE)?
+    upgrade(value)
+        .ok_or(current_error)
+        .context(NEITHER_SHAPE)?
+        .map(|(history, _)| history)
 }
 
 /// The history `value` holds once its legacy shapes are upgraded, or `None`
 /// when it holds none, so the caller reports its own parse error.
-fn upgrade(mut value: Value) -> Option<Result<Vec<Message>>> {
+fn upgrade(mut value: Value) -> Option<Result<(Vec<Message>, Vec<usize>)>> {
     let tagged = tag_untagged_text_blocks(&mut value);
-    let upgraded = upgrade_rig_042(&mut value);
-    (tagged || upgraded).then(|| serde_json::from_value(value).context(NEITHER_SHAPE))
+    let (upgraded, removed) = upgrade_rig_042(&mut value);
+    (tagged || upgraded).then(|| {
+        let history = serde_json::from_value(value).context(NEITHER_SHAPE)?;
+        Ok((history, removed))
+    })
 }
 
 /// Rewrite rig 0.42's tool-call ids and drop its reasoning blocks (module
-/// docs). Returns whether anything changed.
-fn upgrade_rig_042(value: &mut Value) -> bool {
+/// docs). Returns whether anything changed, and the ascending original
+/// indices of the messages removed.
+fn upgrade_rig_042(value: &mut Value) -> (bool, Vec<usize>) {
     let Some(messages) = value.as_array_mut() else {
-        return false;
+        return (false, Vec::new());
     };
     let mut changed = false;
     let mut emptied = Vec::new();
@@ -105,10 +120,10 @@ fn upgrade_rig_042(value: &mut Value) -> bool {
             }
         }
     }
-    for index in emptied.into_iter().rev() {
+    for &index in emptied.iter().rev() {
         messages.remove(index);
     }
-    changed
+    (changed, emptied)
 }
 
 /// Whether `block` is a rig 0.42 reasoning block: `{"type": "reasoning",
@@ -387,5 +402,18 @@ mod tests {
 
         assert_eq!(assistant_text(&history[0]), "legacy");
         assert_eq!(assistant_text(&history[1]), "current");
+    }
+
+    #[test]
+    fn removed_indices_name_the_reasoning_only_turn() {
+        let (history, removed) =
+            parse_history_with_removed(RIG_042_FIXTURE).expect("the fixture loads");
+        assert_eq!(removed, vec![5]);
+        assert_eq!(history.len(), 7);
+
+        let current = serde_json::to_string(&history).expect("it serializes");
+        let (again, removed) = parse_history_with_removed(&current).expect("and reloads");
+        assert!(removed.is_empty());
+        assert_eq!(again.len(), history.len());
     }
 }

@@ -972,3 +972,77 @@ fn replace_history_state_clamps_a_tail_start_past_the_end() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].timestamp, None);
 }
+
+const RIG_042_HISTORY: &str = include_str!("../snapshots/rig042_history.json");
+
+/// A row holding the rig 0.42 fixture, with one distinct marker per original
+/// message in each metadata array.
+fn rig_042_row() -> ConversationData {
+    let mut data = populated_snapshot().to_data().expect("the row serializes");
+    data.message_history = RIG_042_HISTORY.to_string();
+    let n = 8;
+    let traces: Vec<Option<serde_json::Value>> = (0..n)
+        .map(|i| Some(serde_json::json!({ "marker": i })))
+        .collect();
+    let attachments: Vec<Vec<PathBuf>> = (0..n)
+        .map(|i| vec![PathBuf::from(format!("/tmp/att{i}.png"))])
+        .collect();
+    let timestamps: Vec<Option<i64>> = (0..n).map(|i| Some(1_000 + i as i64)).collect();
+    let feedback: Vec<Option<MessageFeedback>> = (0..n)
+        .map(|i| (i == 6).then_some(MessageFeedback::ThumbsUp))
+        .collect();
+    data.system_traces = serde_json::to_string(&traces).unwrap();
+    data.attachment_paths = serde_json::to_string(&attachments).unwrap();
+    data.message_timestamps = serde_json::to_string(&timestamps).unwrap();
+    data.message_feedback = serde_json::to_string(&feedback).unwrap();
+    data
+}
+
+#[test]
+fn an_upgraded_history_keeps_each_messages_own_metadata() {
+    let entries = snapshot::entries_of(&rig_042_row()).expect("the row loads");
+    assert_eq!(entries.len(), 7, "the reasoning-only turn is gone");
+
+    // Surviving messages carry the marker of their original index.
+    let originals = [0, 1, 2, 3, 4, 6, 7];
+    for (entry, original) in entries.iter().zip(originals) {
+        assert_eq!(
+            entry.system_trace,
+            Some(serde_json::json!({ "marker": original }))
+        );
+        assert_eq!(entry.timestamp, Some(1_000 + original as i64));
+        assert_eq!(
+            entry.attachment_paths,
+            vec![PathBuf::from(format!("/tmp/att{original}.png"))]
+        );
+    }
+
+    let answer = &entries[5];
+    assert!(
+        serde_json::to_string(&answer.message)
+            .unwrap()
+            .contains("The file says hello.")
+    );
+    assert_eq!(
+        answer.system_trace,
+        Some(serde_json::json!({ "marker": 6 }))
+    );
+    assert_eq!(answer.timestamp, Some(1_006));
+    assert_eq!(answer.feedback, Some(MessageFeedback::ThumbsUp));
+    assert!(entries.iter().filter(|e| e.feedback.is_some()).count() == 1);
+}
+
+#[test]
+fn an_upgraded_row_with_empty_metadata_still_loads() {
+    let mut data = rig_042_row();
+    data.system_traces = "[]".into();
+    data.attachment_paths = "[]".into();
+    data.message_timestamps = "[]".into();
+    data.message_feedback = "[]".into();
+    let entries = snapshot::entries_of(&data).expect("the row loads");
+    assert_eq!(entries.len(), 7);
+    assert!(entries.iter().all(|e| e.system_trace.is_none()
+        && e.attachment_paths.is_empty()
+        && e.timestamp.is_none()
+        && e.feedback.is_none()));
+}
