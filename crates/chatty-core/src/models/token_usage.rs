@@ -95,7 +95,7 @@ impl ApiCallUsage {
     /// Share of the prompt served from cache, or `None` for an empty prompt.
     pub fn cache_hit_rate(&self) -> Option<f64> {
         let prompt = self.prompt_tokens();
-        (prompt > 0).then(|| self.cache_read_tokens as f64 / prompt as f64)
+        (prompt > 0).then_some(self.cache_read_tokens as f64 / prompt as f64)
     }
 }
 
@@ -389,7 +389,7 @@ impl TokenUsage {
     /// there was no prompt.
     pub fn cache_hit_rate(&self) -> Option<f64> {
         let prompt = self.prompt_tokens();
-        (prompt > 0).then(|| self.cache_read_tokens as f64 / prompt as f64)
+        (prompt > 0).then_some(self.cache_read_tokens as f64 / prompt as f64)
     }
 
     /// The last request's usage, which is the one whose prompt size reflects

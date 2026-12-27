@@ -436,80 +436,6 @@ pub struct ListParams {
     pub sort: Option<String>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn chunks(
-        sizes: &[usize],
-    ) -> impl futures_util::Stream<Item = Result<bytes::Bytes, crate::ClientError>> + Unpin {
-        futures_util::stream::iter(
-            sizes
-                .iter()
-                .map(|&n| Ok(bytes::Bytes::from(vec![0u8; n])))
-                .collect::<Vec<_>>(),
-        )
-    }
-
-    /// AGE-2157: `GET /api/version` as chatty-server's `VersionInfo` sends it
-    /// (`min_client` is always there, `0.0.0` when unset).
-    #[test]
-    fn min_client_from_chatty_server_is_compared_with_the_client() {
-        let version: ServerVersion = serde_json::from_value(serde_json::json!({
-            "server": "0.4.0",
-            "chatty2_rev": "5c9f25bf6da7ffe77cce96eba89e27eb6848f602",
-            "wire": "3f1a",
-            "min_client": "0.0.0"
-        }))
-        .unwrap();
-        assert_eq!(version.client_too_old("0.9.0"), None);
-
-        let version = ServerVersion {
-            min_client: Some("0.10.0".into()),
-            ..version
-        };
-        assert!(version.client_too_old("0.9.0").is_some());
-        assert_eq!(version.client_too_old("0.10.0"), None);
-        assert_eq!(version.client_too_old("not a version"), None);
-        let unreadable = ServerVersion {
-            min_client: Some("soon".into()),
-            ..version
-        };
-        assert_eq!(unreadable.client_too_old("0.9.0"), None);
-    }
-
-    /// A body with no `Content-Length` is cut at the first chunk that would
-    /// cross the cap; the chunks after it are never pulled.
-    #[tokio::test]
-    async fn read_capped_stops_at_the_cap_without_a_declared_length() {
-        let mut stream = chunks(&[4, 4, 4, 4]);
-        let mut seen = Vec::new();
-        let result = read_capped(&mut stream, 0, 10, |n| seen.push(n)).await;
-        assert!(
-            matches!(result, Err(crate::ClientError::TooLarge { limit: 10 })),
-            "{result:?}"
-        );
-        assert_eq!(seen, vec![4, 8], "the third chunk would cross the cap");
-        let rest = futures_util::StreamExt::count(stream).await;
-        assert_eq!(rest, 1, "the last chunk was never read");
-    }
-
-    #[tokio::test]
-    async fn read_capped_refuses_a_declared_length_over_the_cap_before_reading() {
-        let mut stream = chunks(&[1]);
-        let result = read_capped(&mut stream, 11, 10, |_| {}).await;
-        assert!(matches!(result, Err(crate::ClientError::TooLarge { .. })));
-        assert_eq!(futures_util::StreamExt::count(stream).await, 1);
-    }
-
-    #[tokio::test]
-    async fn read_capped_accepts_exactly_the_cap() {
-        let mut stream = chunks(&[5, 5]);
-        let body = read_capped(&mut stream, 10, 10, |_| {}).await.unwrap();
-        assert_eq!(body.len(), 10);
-    }
-}
-
 // ── Step-up (CX-0) ──────────────────────────────────────────────────────────
 
 /// An action that needs a step-up assertion (hive-registry's
@@ -676,4 +602,78 @@ pub struct PublishedSpec {
     pub version: String,
     pub author_username: String,
     pub signed: crate::verify::SpecChain,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunks(
+        sizes: &[usize],
+    ) -> impl futures_util::Stream<Item = Result<bytes::Bytes, crate::ClientError>> + Unpin {
+        futures_util::stream::iter(
+            sizes
+                .iter()
+                .map(|&n| Ok(bytes::Bytes::from(vec![0u8; n])))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// AGE-2157: `GET /api/version` as chatty-server's `VersionInfo` sends it
+    /// (`min_client` is always there, `0.0.0` when unset).
+    #[test]
+    fn min_client_from_chatty_server_is_compared_with_the_client() {
+        let version: ServerVersion = serde_json::from_value(serde_json::json!({
+            "server": "0.4.0",
+            "chatty2_rev": "5c9f25bf6da7ffe77cce96eba89e27eb6848f602",
+            "wire": "3f1a",
+            "min_client": "0.0.0"
+        }))
+        .unwrap();
+        assert_eq!(version.client_too_old("0.9.0"), None);
+
+        let version = ServerVersion {
+            min_client: Some("0.10.0".into()),
+            ..version
+        };
+        assert!(version.client_too_old("0.9.0").is_some());
+        assert_eq!(version.client_too_old("0.10.0"), None);
+        assert_eq!(version.client_too_old("not a version"), None);
+        let unreadable = ServerVersion {
+            min_client: Some("soon".into()),
+            ..version
+        };
+        assert_eq!(unreadable.client_too_old("0.9.0"), None);
+    }
+
+    /// A body with no `Content-Length` is cut at the first chunk that would
+    /// cross the cap; the chunks after it are never pulled.
+    #[tokio::test]
+    async fn read_capped_stops_at_the_cap_without_a_declared_length() {
+        let mut stream = chunks(&[4, 4, 4, 4]);
+        let mut seen = Vec::new();
+        let result = read_capped(&mut stream, 0, 10, |n| seen.push(n)).await;
+        assert!(
+            matches!(result, Err(crate::ClientError::TooLarge { limit: 10 })),
+            "{result:?}"
+        );
+        assert_eq!(seen, vec![4, 8], "the third chunk would cross the cap");
+        let rest = futures_util::StreamExt::count(stream).await;
+        assert_eq!(rest, 1, "the last chunk was never read");
+    }
+
+    #[tokio::test]
+    async fn read_capped_refuses_a_declared_length_over_the_cap_before_reading() {
+        let mut stream = chunks(&[1]);
+        let result = read_capped(&mut stream, 11, 10, |_| {}).await;
+        assert!(matches!(result, Err(crate::ClientError::TooLarge { .. })));
+        assert_eq!(futures_util::StreamExt::count(stream).await, 1);
+    }
+
+    #[tokio::test]
+    async fn read_capped_accepts_exactly_the_cap() {
+        let mut stream = chunks(&[5, 5]);
+        let body = read_capped(&mut stream, 10, 10, |_| {}).await.unwrap();
+        assert_eq!(body.len(), 10);
+    }
 }
