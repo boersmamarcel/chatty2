@@ -202,6 +202,86 @@ impl Default for SandboxConfig {
     }
 }
 
+/// Supported programming languages for sandbox execution.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Language {
+    Python,
+    JavaScript,
+    TypeScript,
+    Rust,
+    Bash,
+}
+
+impl Language {
+    /// Docker image to use for this language.
+    pub fn docker_image(&self) -> &'static str {
+        match self {
+            Language::Python => "python:3.12-slim",
+            Language::JavaScript => "node:20-slim",
+            Language::TypeScript => "node:20-slim",
+            Language::Rust => "rust:1.76-slim",
+            Language::Bash => "ubuntu:22.04",
+        }
+    }
+
+    /// File extension for source files in this language.
+    pub fn file_extension(&self) -> &'static str {
+        match self {
+            Language::Python => "py",
+            Language::JavaScript => "js",
+            Language::TypeScript => "ts",
+            Language::Rust => "rs",
+            Language::Bash => "sh",
+        }
+    }
+
+    /// Shell command to run a source file in this language.
+    pub fn run_command(&self, filename: &str) -> Vec<String> {
+        match self {
+            Language::Python => vec!["python3".into(), filename.into()],
+            Language::JavaScript => vec!["node".into(), filename.into()],
+            Language::TypeScript => vec!["npx".into(), "ts-node".into(), filename.into()],
+            Language::Rust => vec![
+                "sh".into(),
+                "-c".into(),
+                format!("rustc {} -o /tmp/out && /tmp/out", filename),
+            ],
+            Language::Bash => vec!["bash".into(), filename.into()],
+        }
+    }
+
+    /// Parse a language name string into a Language variant.
+    pub fn parse(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "python" | "py" => Language::Python,
+            "javascript" | "js" => Language::JavaScript,
+            "typescript" | "ts" => Language::TypeScript,
+            "rust" | "rs" => Language::Rust,
+            "bash" | "sh" | "shell" => Language::Bash,
+            _ => Language::Python,
+        }
+    }
+}
+
+/// Trait abstracting sandbox backends (Docker, gVisor, E2B, etc.)
+#[async_trait]
+pub trait SandboxBackend: Send + Sync {
+    /// Execute code in the sandbox. State (installed packages, defined variables)
+    /// is preserved within a single conversation.
+    async fn execute(&self, code: &str, language: &Language) -> Result<ExecutionResult>;
+
+    /// Destroy the sandbox and remove its container.
+    async fn destroy(self: Box<Self>) -> Result<()>;
+
+    /// Returns true if the given container port is published to the host.
+    fn has_port_exposed(&self, port: u16) -> bool;
+
+    /// Health check — is the backend available?
+    async fn is_available(docker_host: Option<&str>) -> Result<bool>
+    where
+        Self: Sized;
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -296,84 +376,4 @@ mod tests {
         assert!(result.stdout.contains("[stdout truncated"));
         assert!(result.stderr.contains("[stderr truncated"));
     }
-}
-
-/// Supported programming languages for sandbox execution.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Language {
-    Python,
-    JavaScript,
-    TypeScript,
-    Rust,
-    Bash,
-}
-
-impl Language {
-    /// Docker image to use for this language.
-    pub fn docker_image(&self) -> &'static str {
-        match self {
-            Language::Python => "python:3.12-slim",
-            Language::JavaScript => "node:20-slim",
-            Language::TypeScript => "node:20-slim",
-            Language::Rust => "rust:1.76-slim",
-            Language::Bash => "ubuntu:22.04",
-        }
-    }
-
-    /// File extension for source files in this language.
-    pub fn file_extension(&self) -> &'static str {
-        match self {
-            Language::Python => "py",
-            Language::JavaScript => "js",
-            Language::TypeScript => "ts",
-            Language::Rust => "rs",
-            Language::Bash => "sh",
-        }
-    }
-
-    /// Shell command to run a source file in this language.
-    pub fn run_command(&self, filename: &str) -> Vec<String> {
-        match self {
-            Language::Python => vec!["python3".into(), filename.into()],
-            Language::JavaScript => vec!["node".into(), filename.into()],
-            Language::TypeScript => vec!["npx".into(), "ts-node".into(), filename.into()],
-            Language::Rust => vec![
-                "sh".into(),
-                "-c".into(),
-                format!("rustc {} -o /tmp/out && /tmp/out", filename),
-            ],
-            Language::Bash => vec!["bash".into(), filename.into()],
-        }
-    }
-
-    /// Parse a language name string into a Language variant.
-    pub fn parse(s: &str) -> Self {
-        match s.to_lowercase().as_str() {
-            "python" | "py" => Language::Python,
-            "javascript" | "js" => Language::JavaScript,
-            "typescript" | "ts" => Language::TypeScript,
-            "rust" | "rs" => Language::Rust,
-            "bash" | "sh" | "shell" => Language::Bash,
-            _ => Language::Python,
-        }
-    }
-}
-
-/// Trait abstracting sandbox backends (Docker, gVisor, E2B, etc.)
-#[async_trait]
-pub trait SandboxBackend: Send + Sync {
-    /// Execute code in the sandbox. State (installed packages, defined variables)
-    /// is preserved within a single conversation.
-    async fn execute(&self, code: &str, language: &Language) -> Result<ExecutionResult>;
-
-    /// Destroy the sandbox and remove its container.
-    async fn destroy(self: Box<Self>) -> Result<()>;
-
-    /// Returns true if the given container port is published to the host.
-    fn has_port_exposed(&self, port: u16) -> bool;
-
-    /// Health check — is the backend available?
-    async fn is_available(docker_host: Option<&str>) -> Result<bool>
-    where
-        Self: Sized;
 }
