@@ -2243,6 +2243,10 @@ async fn site_server() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<(String, Str
                     "<!doctype html><title>Orders</title>\
                      <form method=post action=/save><button>Save</button></form>\
                      <button onclick=\"fetch('/orders/1',{method:'DELETE'})\">Delete</button>"
+                } else if line == "GET /profile" {
+                    "<!doctype html><title>Profile</title>\
+                     <button onclick=\"fetch('/api/users/4',{method:'PUT'})\">Save</button>\
+                     <input aria-label=\"Nick\" oninput=\"fetch('/api/users/4',{method:'PUT'})\">"
                 } else {
                     "ok"
                 };
@@ -2364,6 +2368,142 @@ async fn site_modes_gate_clicks_and_requests() {
                 assert_eq!(deleted, mode == SiteMode::Any, "{:?}", seen.lock().unwrap());
             }
         }
+        manager.shutdown().await;
+    }
+}
+
+/// A manager like `site_manager`, holding one approval a person gave.
+fn approved_manager(
+    dir: &tempfile::TempDir,
+    origin: &str,
+    approved: Option<chatty_tool_api::execution_types::ApprovedBrowserAction>,
+) -> std::sync::Arc<BrowserManager> {
+    let workspace = std::fs::canonicalize(dir.path()).expect("canonicalize");
+    std::sync::Arc::new(BrowserManager::lane_a(Some(workspace)).with_launch_options(
+        LaunchOptions {
+            act_on: vec![ActOnSite {
+                origin: origin.to_string(),
+                mode: SiteMode::AskRisky,
+            }],
+            unattended: true,
+            approved_action: approved,
+            ..LaunchOptions::default()
+        },
+    ))
+}
+
+fn puts(seen: &std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) -> usize {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|(l, _)| l.starts_with("PUT /api/users/4"))
+        .count()
+}
+
+/// A control whose name is not risky, but whose request is: the first try
+/// reports the page, the approved retry runs once, the approval is spent.
+#[tokio::test]
+#[ignore = "launches a real browser; may download ~190MB on first run"]
+async fn an_approved_action_on_a_harmless_name_runs_once() {
+    for use_type in [false, true] {
+        let (port, seen) = site_server().await;
+        let origin = format!("http://127.0.0.1:{port}");
+        let page = format!("{origin}/profile");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cx = &mut ToolContext::new();
+
+        // First try: refused, nothing sent, the error names the page.
+        let manager = approved_manager(&dir, &origin, None);
+        let (navigate, snapshot, .., click, type_tool, _) =
+            build_browser_tools(manager.clone(), artifacts(), None);
+        navigate
+            .call(cx, NavigateArgs { url: page.clone() })
+            .await
+            .expect("page loads");
+        let tree = snapshot.call(cx, NoArgs {}).await.expect("snapshot").tree;
+        let err = if use_type {
+            type_tool
+                .call(
+                    cx,
+                    TypeArgs {
+                        r#ref: ref_of(&tree, "textbox", "Nick"),
+                        text: "x".into(),
+                    },
+                )
+                .await
+                .expect_err("risky request unattended")
+                .to_string()
+        } else {
+            click
+                .call(
+                    cx,
+                    ClickArgs {
+                        r#ref: ref_of(&tree, "button", "Save"),
+                    },
+                )
+                .await
+                .expect_err("risky request unattended")
+                .to_string()
+        };
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(err.contains("needs_approval"), "{err}");
+        assert_eq!(puts(&seen), 0, "nothing was sent");
+        let start = err.find('{').expect("json in error");
+        let end = err.rfind('}').expect("json in error");
+        let body: serde_json::Value = serde_json::from_str(&err[start..=end]).expect("json");
+        assert_eq!(body["origin"], origin.as_str(), "{err}");
+        assert_eq!(body["url"], page.as_str(), "{err}");
+        manager.shutdown().await;
+
+        // Retry on a new manager holding the approval: runs, one PUT.
+        let approved = chatty_tool_api::execution_types::ApprovedBrowserAction {
+            origin: body["origin"].as_str().unwrap().to_string(),
+            url: body["url"].as_str().unwrap().to_string(),
+            action: body["action"].as_str().unwrap().to_string(),
+        };
+        let manager = approved_manager(&dir, &origin, Some(approved));
+        let (navigate, snapshot, .., click, type_tool, _) =
+            build_browser_tools(manager.clone(), artifacts(), None);
+        navigate
+            .call(cx, NavigateArgs { url: page.clone() })
+            .await
+            .expect("page loads");
+        let tree = snapshot.call(cx, NoArgs {}).await.expect("snapshot").tree;
+        let run = |tree: String| {
+            let (click, type_tool) = (&click, &type_tool);
+            async move {
+                if use_type {
+                    type_tool
+                        .call(
+                            &mut ToolContext::new(),
+                            TypeArgs {
+                                r#ref: ref_of(&tree, "textbox", "Nick"),
+                                text: "x".into(),
+                            },
+                        )
+                        .await
+                        .map(|_| ())
+                } else {
+                    click
+                        .call(
+                            &mut ToolContext::new(),
+                            ClickArgs {
+                                r#ref: ref_of(&tree, "button", "Save"),
+                            },
+                        )
+                        .await
+                        .map(|_| ())
+                }
+            }
+        };
+        run(tree).await.expect("the approved action runs");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(puts(&seen), 1, "{:?}", seen.lock().unwrap());
+
+        // Third try: the approval was spent.
+        let tree = snapshot.call(cx, NoArgs {}).await.expect("snapshot").tree;
+        let err = run(tree).await.expect_err("approval is spent").to_string();
+        assert!(err.contains("needs_approval"), "{err}");
         manager.shutdown().await;
     }
 }

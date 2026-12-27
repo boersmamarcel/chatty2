@@ -799,6 +799,7 @@ async fn prepare_action(
         crate::browser::SnapshotNode,
         bool,
         Option<RiskyApproval>,
+        String,
     ),
     ToolError,
 > {
@@ -838,7 +839,15 @@ async fn prepare_action(
         is_attended(manager, pending_approvals),
     );
     let look = match gate {
-        sites::ActionGate::Proceed { look } => look,
+        sites::ActionGate::Proceed { look } => {
+            // A request the interceptor refuses on a control that is not
+            // risky by name: the approved retry must be read here too.
+            let origin = sites::origin_of(&url).unwrap_or_default();
+            if manager.approved_action_matches(&origin, &bare_url(&url), &describe(&node)) {
+                approval = Some(session.gate().approve_risky_for(&origin));
+            }
+            look
+        }
         sites::ActionGate::Refuse => {
             return Err(ToolError::OperationFailed(if act_on.is_empty() {
                 format!(
@@ -905,7 +914,7 @@ async fn prepare_action(
             false
         }
     };
-    Ok((session, node, look, approval))
+    Ok((session, node, look, approval, url))
 }
 
 /// The page's title, or empty.
@@ -1052,7 +1061,7 @@ async fn after_action(
     node: &crate::browser::SnapshotNode,
     look: bool,
     approval: Option<RiskyApproval>,
-    control: &str,
+    page_url: &str,
 ) -> Result<(), ToolError> {
     let gate = session.gate();
     // The action went through: an approval it used is spent (AGE-2043).
@@ -1066,15 +1075,15 @@ async fn after_action(
     let outcome = gate.take_outcome();
     // Whatever happens next, page requests are refused again (AGE-2154).
     drop(approval);
-    if let Some((_, url)) = outcome.risky_blocked {
+    if outcome.risky_blocked.is_some() {
         let title = match session.page() {
             Ok(page) => page_title(&page).await,
             Err(_) => String::new(),
         };
         let screenshot = manager.proof_approval(session, node).await;
         return Err(needs_approval_error(
-            &url,
-            control,
+            page_url,
+            &describe(node),
             &title,
             screenshot.as_deref(),
         ));
@@ -1125,7 +1134,7 @@ impl Tool for BrowserClickTool {
         _context: &mut ToolContext,
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let (session, node, look, approval) = prepare_action(
+        let (session, node, look, approval, page_url) = prepare_action(
             &self.manager,
             self.pending_approvals.as_ref(),
             &args.r#ref,
@@ -1137,7 +1146,7 @@ impl Tool for BrowserClickTool {
         let clicked = describe(&node);
 
         let result = session.click(&node).await?;
-        after_action(&self.manager, &session, &node, look, approval, &clicked).await?;
+        after_action(&self.manager, &session, &node, look, approval, &page_url).await?;
         if let Some(check) = inspect_page(&session).await {
             return Err(site_check_error(&check, self.manager.is_unattended()));
         }
@@ -1247,7 +1256,7 @@ impl Tool for BrowserTypeTool {
                 "text is longer than {MAX_TEXT_LEN} characters; split it up"
             )));
         }
-        let (session, node, look, approval) = prepare_action(
+        let (session, node, look, approval, page_url) = prepare_action(
             &self.manager,
             self.pending_approvals.as_ref(),
             &args.r#ref,
@@ -1259,7 +1268,7 @@ impl Tool for BrowserTypeTool {
         let typed_into = describe(&node);
 
         let value = session.type_text(&node, &args.text).await?;
-        after_action(&self.manager, &session, &node, look, approval, &typed_into).await?;
+        after_action(&self.manager, &session, &node, look, approval, &page_url).await?;
         info!(r#ref = %args.r#ref, typed_into = %typed_into, chars = args.text.chars().count(), "browser: typed");
         Ok(TypeOutput {
             typed_into,
@@ -1367,7 +1376,7 @@ impl Tool for BrowserSelectTool {
                 "option is longer than {MAX_TEXT_LEN} characters"
             )));
         }
-        let (session, node, look, approval) = prepare_action(
+        let (session, node, look, approval, page_url) = prepare_action(
             &self.manager,
             self.pending_approvals.as_ref(),
             &args.r#ref,
@@ -1379,7 +1388,7 @@ impl Tool for BrowserSelectTool {
         let selected_in = describe(&node);
 
         let selected = session.select_option(&node, &args.option).await?;
-        after_action(&self.manager, &session, &node, look, approval, &selected_in).await?;
+        after_action(&self.manager, &session, &node, look, approval, &page_url).await?;
         info!(r#ref = %args.r#ref, selected_in = %selected_in, selected = %selected, "browser: selected");
         Ok(SelectOutput {
             selected_in,
