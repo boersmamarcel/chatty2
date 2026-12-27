@@ -12,3 +12,4 @@ crates/chatty-core/src/services/hive_sync/api.rs | talks to the configured Hive 
 crates/chatty-core/src/services/hive_sync/push.rs | talks to the configured Hive server, never a URL the model chose
 crates/chatty-core/src/memory/sync/api.rs | talks to the configured Hive server, never a URL the model chose
 crates/chatty-core/src/factories/agent_factory/connect_retry_http.rs | a test module posts to a local mock server it started; no agent-chosen URL
+crates/chatty-browser/src/browser/provisioning.rs | downloads the pinned Chrome for Testing URL from the build table in this file, never a URL the agent or user chose

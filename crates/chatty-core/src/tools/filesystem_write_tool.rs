@@ -728,6 +728,120 @@ impl Tool for MoveFileTool {
     }
 }
 
+// ─── apply_diff tool ───
+
+#[derive(Deserialize, Serialize)]
+pub struct ApplyDiffArgs {
+    pub path: String,
+    pub old_content: String,
+    pub new_content: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ApplyDiffOutput {
+    pub path: String,
+    pub insertions: usize,
+    pub deletions: usize,
+}
+
+#[derive(Clone)]
+pub struct ApplyDiffTool {
+    service: Arc<FileSystemService>,
+    approval_mode: ApprovalMode,
+    pending_approvals: PendingWriteApprovals,
+}
+
+impl ApplyDiffTool {
+    pub fn new(
+        service: Arc<FileSystemService>,
+        approval_mode: ApprovalMode,
+        pending_approvals: PendingWriteApprovals,
+    ) -> Self {
+        Self {
+            service,
+            approval_mode,
+            pending_approvals,
+        }
+    }
+}
+
+impl Tool for ApplyDiffTool {
+    const NAME: &'static str = "apply_diff";
+    type Error = ToolError;
+    type Args = ApplyDiffArgs;
+    type Output = ApplyDiffOutput;
+
+    fn description(&self) -> String {
+        "Apply a targeted edit to a file by replacing specific content. \
+                         Requires user confirmation. \
+                         Provide the exact old content to find and the new content to replace it with. \
+                         Only the first occurrence is replaced.\n\
+                         \n\
+                         Examples:\n\
+                         - Fix typo: {\"path\": \"README.md\", \"old_content\": \"teh\", \"new_content\": \"the\"}\n\
+                         - Update function: {\"path\": \"src/main.rs\", \"old_content\": \"fn old()\", \"new_content\": \"fn new()\"}"
+                .to_string()
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path to the file to edit, relative to workspace root"
+                },
+                "old_content": {
+                    "type": "string",
+                    "description": "Exact content to find in the file (will be replaced)"
+                },
+                "new_content": {
+                    "type": "string",
+                    "description": "New content to replace the old content with"
+                }
+            },
+            "required": ["path", "old_content", "new_content"]
+        })
+    }
+
+    /// Keep the real failure text in front of the user and the model:
+    /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
+    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
+        crate::tools::map_tool_error(Self::NAME, error)
+    }
+
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: Self::Args,
+    ) -> Result<Self::Output, Self::Error> {
+        let operation = WriteOperation::ApplyDiff {
+            path: args.path.clone(),
+            old_preview: preview(&args.old_content, PREVIEW_MAX_CHARS),
+            new_preview: preview(&args.new_content, PREVIEW_MAX_CHARS),
+        };
+
+        let approved =
+            request_write_approval(&self.pending_approvals, &self.approval_mode, operation).await?;
+        if !approved {
+            return Err(ToolError::OperationFailed(
+                "Diff operation denied by user".to_string(),
+            ));
+        }
+
+        let result = self
+            .service
+            .apply_diff(&args.path, &args.old_content, &args.new_content)
+            .await?;
+
+        Ok(ApplyDiffOutput {
+            path: result.path,
+            insertions: result.insertions,
+            deletions: result.deletions,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{normalize_final_answer, preview, request_write_approval};
@@ -1139,119 +1253,5 @@ mod tests {
 
         let (answer, _) = normalize_final_answer("A, B, C", None, Some("comma_separated"));
         assert_eq!(answer, "A,B,C");
-    }
-}
-
-// ─── apply_diff tool ───
-
-#[derive(Deserialize, Serialize)]
-pub struct ApplyDiffArgs {
-    pub path: String,
-    pub old_content: String,
-    pub new_content: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ApplyDiffOutput {
-    pub path: String,
-    pub insertions: usize,
-    pub deletions: usize,
-}
-
-#[derive(Clone)]
-pub struct ApplyDiffTool {
-    service: Arc<FileSystemService>,
-    approval_mode: ApprovalMode,
-    pending_approvals: PendingWriteApprovals,
-}
-
-impl ApplyDiffTool {
-    pub fn new(
-        service: Arc<FileSystemService>,
-        approval_mode: ApprovalMode,
-        pending_approvals: PendingWriteApprovals,
-    ) -> Self {
-        Self {
-            service,
-            approval_mode,
-            pending_approvals,
-        }
-    }
-}
-
-impl Tool for ApplyDiffTool {
-    const NAME: &'static str = "apply_diff";
-    type Error = ToolError;
-    type Args = ApplyDiffArgs;
-    type Output = ApplyDiffOutput;
-
-    fn description(&self) -> String {
-        "Apply a targeted edit to a file by replacing specific content. \
-                         Requires user confirmation. \
-                         Provide the exact old content to find and the new content to replace it with. \
-                         Only the first occurrence is replaced.\n\
-                         \n\
-                         Examples:\n\
-                         - Fix typo: {\"path\": \"README.md\", \"old_content\": \"teh\", \"new_content\": \"the\"}\n\
-                         - Update function: {\"path\": \"src/main.rs\", \"old_content\": \"fn old()\", \"new_content\": \"fn new()\"}"
-                .to_string()
-    }
-
-    fn parameters(&self) -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Path to the file to edit, relative to workspace root"
-                },
-                "old_content": {
-                    "type": "string",
-                    "description": "Exact content to find in the file (will be replaced)"
-                },
-                "new_content": {
-                    "type": "string",
-                    "description": "New content to replace the old content with"
-                }
-            },
-            "required": ["path", "old_content", "new_content"]
-        })
-    }
-
-    /// Keep the real failure text in front of the user and the model:
-    /// rig's default `map_error` redacts it to "the tool failed" (AGE-187).
-    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
-        crate::tools::map_tool_error(Self::NAME, error)
-    }
-
-    async fn call(
-        &self,
-        _context: &mut ToolContext,
-        args: Self::Args,
-    ) -> Result<Self::Output, Self::Error> {
-        let operation = WriteOperation::ApplyDiff {
-            path: args.path.clone(),
-            old_preview: preview(&args.old_content, PREVIEW_MAX_CHARS),
-            new_preview: preview(&args.new_content, PREVIEW_MAX_CHARS),
-        };
-
-        let approved =
-            request_write_approval(&self.pending_approvals, &self.approval_mode, operation).await?;
-        if !approved {
-            return Err(ToolError::OperationFailed(
-                "Diff operation denied by user".to_string(),
-            ));
-        }
-
-        let result = self
-            .service
-            .apply_diff(&args.path, &args.old_content, &args.new_content)
-            .await?;
-
-        Ok(ApplyDiffOutput {
-            path: result.path,
-            insertions: result.insertions,
-            deletions: result.deletions,
-        })
     }
 }
