@@ -40,6 +40,8 @@ pub(crate) fn bounded_text(bytes: &[u8], dropped: u64, stream: &str) -> String {
         Err(e) if e.error_len().is_none() => &bytes[..e.valid_up_to()],
         _ => bytes,
     };
+    // Bytes of a split trailing character are removed too: count them.
+    let dropped = dropped + (bytes.len() - valid.len()) as u64;
     let mut text = String::from_utf8_lossy(valid).into_owned();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
@@ -66,7 +68,7 @@ impl BoundedBuf {
     }
 
     pub(crate) fn push(&mut self, chunk: &[u8]) {
-        let take = chunk.len();
+        let take = self.cap.saturating_sub(self.buf.len()).min(chunk.len());
         self.buf.extend_from_slice(&chunk[..take]);
         self.dropped += (chunk.len() - take) as u64;
     }
@@ -250,13 +252,14 @@ mod tests {
 
     #[test]
     fn bounded_buf_cuts_on_char_boundary() {
-        // "é" is two bytes; cap 3 splits the second one.
+        // "é" is two bytes; cap 3 splits the second one, so the whole second
+        // character (2 bytes) is reported as dropped, never a lone byte.
         let mut b = BoundedBuf::new(3);
         b.push("éé".as_bytes());
         let t = b.into_text("stdout");
         assert!(!t.contains('\u{FFFD}'), "{t}");
         assert!(t.starts_with('é'));
-        assert!(t.contains("[1 bytes of stdout dropped]"), "{t}");
+        assert_eq!(t, "é\n[2 bytes of stdout dropped]");
     }
 
     #[test]
