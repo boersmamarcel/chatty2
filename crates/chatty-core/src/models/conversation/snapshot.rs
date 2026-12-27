@@ -69,13 +69,21 @@ impl ConversationSnapshot {
     }
 }
 
+/// Remove `items[index]` unless the array is shorter (old rows can carry
+/// empty arrays).
+fn remove_if_present<T>(items: &mut Vec<T>, index: usize) {
+    if index < items.len() {
+        items.remove(index);
+    }
+}
+
 /// The per-message entries a repository row describes: the history zipped
 /// with its traces, attachments, timestamps and feedback. The metadata arrays
 /// fall back to empty when they do not parse, as rows from before they
 /// existed carry none.
 pub(super) fn entries_of(data: &ConversationData) -> Result<Vec<MessageEntry>> {
     // Deserialize message history
-    let history = Conversation::deserialize_history(&data.message_history)
+    let (history, removed) = history_compat::parse_history_with_removed(&data.message_history)
         .context("Failed to deserialize message history")?;
 
     // Deserialize system traces
@@ -92,12 +100,22 @@ pub(super) fn entries_of(data: &ConversationData) -> Result<Vec<MessageEntry>> {
     );
 
     // Deserialize per-message metadata (with fallbacks for older data)
-    let attachment_paths =
+    let mut attachment_paths =
         Conversation::deserialize_attachment_paths(&data.attachment_paths).unwrap_or_default();
-    let message_timestamps =
+    let mut message_timestamps =
         Conversation::deserialize_message_timestamps(&data.message_timestamps).unwrap_or_default();
-    let message_feedback =
+    let mut message_feedback =
         Conversation::deserialize_message_feedback(&data.message_feedback).unwrap_or_default();
+
+    // The upgrade removed messages from the history; shorten the metadata the
+    // same way so each survivor keeps its own (indices are into the original).
+    let mut system_traces = system_traces;
+    for &index in removed.iter().rev() {
+        remove_if_present(&mut system_traces, index);
+        remove_if_present(&mut attachment_paths, index);
+        remove_if_present(&mut message_timestamps, index);
+        remove_if_present(&mut message_feedback, index);
+    }
 
     // Zip the deserialized arrays into MessageEntry structs
     let entries: Vec<MessageEntry> = history
