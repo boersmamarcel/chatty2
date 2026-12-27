@@ -16,7 +16,9 @@ use tokio::time::timeout;
 use tracing::debug;
 use uuid::Uuid;
 
-use super::backend::{ExecutionResult, Language, SandboxBackend, SandboxConfig};
+use super::backend::{
+    BoundedBuf, ExecutionResult, Language, MAX_COLLECT_BYTES, SandboxBackend, SandboxConfig,
+};
 use crate::models::message_types::ExecutionEngine;
 
 /// Build a list of common Docker socket paths to try as fallbacks.
@@ -360,8 +362,8 @@ impl DockerSandbox {
         let docker = &self.docker;
 
         let collect = async {
-            let mut stdout = String::new();
-            let mut stderr = String::new();
+            let mut stdout = BoundedBuf::new(MAX_COLLECT_BYTES);
+            let mut stderr = BoundedBuf::new(MAX_COLLECT_BYTES);
 
             if let bollard::exec::StartExecResults::Attached { mut output, .. } =
                 docker.start_exec(&exec_id, None).await?
@@ -369,10 +371,10 @@ impl DockerSandbox {
                 while let Some(chunk) = output.next().await {
                     match chunk? {
                         LogOutput::StdOut { message } => {
-                            stdout.push_str(&String::from_utf8_lossy(&message));
+                            stdout.push(&message);
                         }
                         LogOutput::StdErr { message } => {
-                            stderr.push_str(&String::from_utf8_lossy(&message));
+                            stderr.push(&message);
                         }
                         _ => {}
                     }
@@ -383,8 +385,8 @@ impl DockerSandbox {
             let exit_code = inspect.exit_code.unwrap_or(-1);
 
             Ok::<ExecutionResult, anyhow::Error>(ExecutionResult {
-                stdout,
-                stderr,
+                stdout: stdout.into_text("stdout"),
+                stderr: stderr.into_text("stderr"),
                 exit_code,
                 timed_out: false,
                 port_mappings: HashMap::new(), // filled in by caller
