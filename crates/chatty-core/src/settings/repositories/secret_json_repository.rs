@@ -20,7 +20,7 @@ use super::generic_json_repository::SaveTicket;
 use super::provider_repository::{BoxFuture, RepositoryError, RepositoryResult};
 use crate::settings::secret_store::{SecretStore, SecretStoreError};
 
-/// Single-object secret files whose last load failed, with the reason. A file
+/// Secret files (single-object and list files) whose last load failed, with the reason. A file
 /// that did not load must not be saved over: the caller would write defaults,
 /// and the save would delete the secrets the file still references (a Hive
 /// login, after an upgrade left a removed field in `hive_settings.json`).
@@ -183,7 +183,15 @@ fn externalize(
 }
 
 /// Resolve every reference back into its plain field.
-fn resolve(root: &mut Value, fields: &[SecretField], store: &dyn SecretStore) {
+///
+/// A store that cannot be read fails the load: loading it as "no key" would
+/// let the next save delete the secret. A key the store does not hold
+/// (`Ok(None)`) still loads as no key.
+fn resolve(
+    root: &mut Value,
+    fields: &[SecretField],
+    store: &dyn SecretStore,
+) -> RepositoryResult<()> {
     for object in objects_mut(root) {
         for field in fields {
             let reference = object.remove(&field.ref_field());
@@ -198,10 +206,16 @@ fn resolve(root: &mut Value, fields: &[SecretField], store: &dyn SecretStore) {
                     "secret {key} is missing from the {}; enter it again in Settings",
                     store.describe()
                 ),
-                Err(e) => tracing::warn!("cannot read secret {key}: {e}"),
+                Err(e) => {
+                    return Err(RepositoryError::IoError(format!(
+                        "cannot read secret {key} from the {}: {e}",
+                        store.describe()
+                    )));
+                }
             }
         }
     }
+    Ok(())
 }
 
 /// A JSON settings file with secret fields; the typed repositories below
@@ -230,11 +244,11 @@ impl SecretJsonFile {
         let fields = self.fields;
         let value = tokio::task::spawn_blocking(move || {
             let mut value = value;
-            resolve(&mut value, fields, store.as_ref());
-            value
+            resolve(&mut value, fields, store.as_ref())?;
+            Ok::<_, RepositoryError>(value)
         })
         .await
-        .map_err(|e| RepositoryError::IoError(e.to_string()))?;
+        .map_err(|e| RepositoryError::IoError(e.to_string()))??;
         Ok(Some(value))
     }
 
@@ -398,11 +412,32 @@ where
     pub fn load_all(&self) -> BoxFuture<'static, RepositoryResult<Vec<T>>> {
         let file = self.file.clone_handle();
         Box::pin(async move {
-            match file.load().await? {
-                Some(value) => serde_json::from_value(value).map_err(|e| {
-                    RepositoryError::SerializationError(format!("{}: {e}", file.path.display()))
-                }),
-                None => Ok(Vec::new()),
+            let loaded = match file.load().await {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    mark_unloaded(&file.path, Some(e.to_string()));
+                    return Err(e);
+                }
+            };
+            match loaded {
+                Some(value) => match serde_json::from_value(value) {
+                    Ok(items) => {
+                        mark_unloaded(&file.path, None);
+                        Ok(items)
+                    }
+                    Err(e) => {
+                        let e = RepositoryError::SerializationError(format!(
+                            "{}: {e}",
+                            file.path.display()
+                        ));
+                        mark_unloaded(&file.path, Some(e.to_string()));
+                        Err(e)
+                    }
+                },
+                None => {
+                    mark_unloaded(&file.path, None);
+                    Ok(Vec::new())
+                }
             }
         })
     }
@@ -966,5 +1001,122 @@ mod tests {
             repo.load_all().await.unwrap()[0].api_key.as_deref(),
             Some("k19")
         );
+    }
+
+    /// A store whose `get` fails for one key and works for the rest.
+    struct FailingGetStore {
+        inner: Arc<InMemorySecretStore>,
+        failing: &'static str,
+    }
+
+    impl SecretStore for FailingGetStore {
+        fn get(&self, key: &str) -> crate::settings::secret_store::SecretResult<Option<String>> {
+            if key == self.failing {
+                return Err(crate::settings::secret_store::SecretStoreError(
+                    "keychain locked".into(),
+                ));
+            }
+            self.inner.get(key)
+        }
+
+        fn set(&self, key: &str, value: &str) -> crate::settings::secret_store::SecretResult<()> {
+            self.inner.set(key, value)
+        }
+
+        fn delete(&self, key: &str) -> crate::settings::secret_store::SecretResult<()> {
+            self.inner.delete(key)
+        }
+
+        fn describe(&self) -> String {
+            "failing test store".into()
+        }
+    }
+
+    /// A secret-store read error fails the list load, and the next save is
+    /// refused, so the secret is not deleted.
+    #[tokio::test]
+    async fn list_secret_read_error_fails_load_and_blocks_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let inner = Arc::new(InMemorySecretStore::new());
+        inner.set("provider/openrouter", "sk-keep").unwrap();
+        let store = Arc::new(FailingGetStore {
+            inner: inner.clone(),
+            failing: "provider/openrouter",
+        });
+        let before = r#"[{"name":"openrouter","provider_type":"open_router","api_key_ref":"provider/openrouter"}]"#;
+        std::fs::write(&path, before).unwrap();
+        let repo = JsonFileRepository::with_path_and_store(path.clone(), store);
+
+        let err = repo.load_all().await.unwrap_err().to_string();
+        assert!(err.contains("provider/openrouter"), "{err}");
+
+        let other = ProviderConfig::new("ollama".into(), ProviderType::Ollama);
+        assert!(repo.save_all(vec![other]).await.is_err());
+        assert_eq!(read(&path), before, "the file is unchanged");
+        assert_eq!(
+            inner.get("provider/openrouter").unwrap().as_deref(),
+            Some("sk-keep")
+        );
+    }
+
+    /// One of two Hive tokens unreadable: the load fails, the save is
+    /// refused, both tokens stay.
+    #[tokio::test]
+    async fn hive_secret_read_error_fails_load_and_keeps_both_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hive_settings.json");
+        let inner = Arc::new(InMemorySecretStore::new());
+        inner.set("hive/token", "jwt-keep").unwrap();
+        inner.set("hive/refresh_token", "rt-keep").unwrap();
+        let store = Arc::new(FailingGetStore {
+            inner: inner.clone(),
+            failing: "hive/refresh_token",
+        });
+        let before = r#"{"hive_url":"https://hive.example","token_ref":"hive/token","refresh_token_ref":"hive/refresh_token"}"#;
+        std::fs::write(&path, before).unwrap();
+        let repo = HiveSettingsJsonRepository::with_path_and_store(path.clone(), store);
+
+        assert!(repo.load().await.is_err());
+        assert!(repo.save(HiveSettingsModel::default()).await.is_err());
+        assert_eq!(read(&path), before);
+        assert_eq!(
+            inner.get("hive/token").unwrap().as_deref(),
+            Some("jwt-keep")
+        );
+        assert_eq!(
+            inner.get("hive/refresh_token").unwrap().as_deref(),
+            Some("rt-keep")
+        );
+    }
+
+    /// A list file that fails to deserialize is write-protected like a
+    /// single-object file; once it loads again, saving works.
+    #[tokio::test]
+    async fn unloadable_list_file_is_not_overwritten_and_secrets_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, store, repo) = providers(&dir);
+        store.set("provider/Azure OpenAI", "sk-azure").unwrap();
+        let before = r#"[{"name":"Azure OpenAI","provider_type":"anthropic","api_key_ref":"provider/Azure OpenAI"}]"#;
+        std::fs::write(&path, before).unwrap();
+
+        assert!(repo.load_all().await.is_err());
+        let router = ProviderConfig::new("openrouter".into(), ProviderType::OpenRouter)
+            .with_api_key("sk-or".into());
+        assert!(repo.save_all(vec![router.clone()]).await.is_err());
+        assert_eq!(read(&path), before, "the file is unchanged");
+        assert_eq!(
+            store.get("provider/Azure OpenAI").unwrap().as_deref(),
+            Some("sk-azure")
+        );
+
+        std::fs::write(
+            &path,
+            r#"[{"name":"Azure OpenAI","provider_type":"azure_openai","api_key_ref":"provider/Azure OpenAI"}]"#,
+        )
+        .unwrap();
+        let loaded = repo.load_all().await;
+        assert!(loaded.is_ok(), "{loaded:?}");
+        repo.save_all(vec![router]).await.unwrap();
     }
 }

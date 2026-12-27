@@ -773,6 +773,27 @@ fn a_synced_trace_keeps_its_triggered_mark() {
     }
 }
 
+/// The Hive server sends `source` and `event_type` only: the mark is kept;
+/// one with a trust value that is not known is still dropped (AGE-3595).
+#[test]
+fn a_triggered_mark_without_trust_is_kept_and_a_bogus_one_dropped() {
+    use crate::models::message_types::TriggeredMark;
+    let mut bare = server_trace(0, "t-0", 20);
+    bare["triggered"] = serde_json::json!({"source": "github", "event_type": "push"});
+    let mut bogus = server_trace(1, "t-1", 30);
+    bogus["triggered"] =
+        serde_json::json!({"source": "github", "event_type": "push", "trust": "bogus"});
+    let detail = server_detail(Some(serde_json::json!([bare, bogus])));
+    let data = detail.to_conversation_data("local-1");
+    let traces = crate::models::Conversation::deserialize_traces(&data.system_traces).unwrap();
+    let stored = traces[0].clone().expect("stored");
+    let mark = TriggeredMark::from_trace(&stored).expect("the mark is kept");
+    assert_eq!(mark.source, "github");
+    assert_eq!(mark.event_type, "push");
+    let stored = traces[1].clone().expect("stored");
+    assert!(stored.get("triggered").is_none(), "bogus trust is dropped");
+}
+
 // --- A request Hive never answers ends in an error (AGE-3464) ---
 
 #[tokio::test]

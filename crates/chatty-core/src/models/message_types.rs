@@ -1107,7 +1107,9 @@ pub struct TriggeredMark {
     pub event_type: String,
     /// The event's trust level, as the session layer serializes it
     /// (`platform`, `verified_external`, `untrusted_output`). A plain string
-    /// so `models/` need not depend on `session/`.
+    /// so `models/` need not depend on `session/`. The Hive server sends
+    /// none, so it defaults to empty.
+    #[serde(default)]
     pub trust: String,
 }
 
