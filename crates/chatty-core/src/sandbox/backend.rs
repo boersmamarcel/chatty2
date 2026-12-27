@@ -119,48 +119,6 @@ impl Default for SandboxConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-
-    use super::*;
-
-    #[test]
-    fn clamp_output_truncates_large_stdout() {
-        let original_len = 128;
-        let mut result = ExecutionResult {
-            stdout: "x".repeat(original_len),
-            stderr: String::new(),
-            exit_code: 0,
-            timed_out: false,
-            port_mappings: HashMap::new(),
-            execution_engine: ExecutionEngine::Monty,
-        };
-
-        result.clamp_output(48);
-
-        assert!(result.stdout.len() < original_len);
-        assert!(result.stdout.contains("[stdout truncated"));
-    }
-
-    #[test]
-    fn clamp_output_preserves_both_streams() {
-        let mut result = ExecutionResult {
-            stdout: "a".repeat(160),
-            stderr: "b".repeat(80),
-            exit_code: 0,
-            timed_out: false,
-            port_mappings: HashMap::new(),
-            execution_engine: ExecutionEngine::Docker,
-        };
-
-        result.clamp_output(96);
-
-        assert!(result.stdout.contains("[stdout truncated"));
-        assert!(result.stderr.contains("[stderr truncated"));
-    }
-}
-
 /// Supported programming languages for sandbox execution.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Language {
@@ -239,4 +197,46 @@ pub trait SandboxBackend: Send + Sync {
     async fn is_available(docker_host: Option<&str>) -> Result<bool>
     where
         Self: Sized;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    #[test]
+    fn clamp_output_truncates_large_stdout() {
+        let original_len = 128;
+        let mut result = ExecutionResult {
+            stdout: "x".repeat(original_len),
+            stderr: String::new(),
+            exit_code: 0,
+            timed_out: false,
+            port_mappings: HashMap::new(),
+            execution_engine: ExecutionEngine::Monty,
+        };
+
+        result.clamp_output(48);
+
+        assert!(result.stdout.len() < original_len);
+        assert!(result.stdout.contains("[stdout truncated"));
+    }
+
+    #[test]
+    fn clamp_output_preserves_both_streams() {
+        let mut result = ExecutionResult {
+            stdout: "a".repeat(160),
+            stderr: "b".repeat(80),
+            exit_code: 0,
+            timed_out: false,
+            port_mappings: HashMap::new(),
+            execution_engine: ExecutionEngine::Docker,
+        };
+
+        result.clamp_output(96);
+
+        assert!(result.stdout.contains("[stdout truncated"));
+        assert!(result.stderr.contains("[stderr truncated"));
+    }
 }
