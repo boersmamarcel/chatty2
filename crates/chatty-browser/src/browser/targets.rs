@@ -32,7 +32,10 @@
 
 use std::sync::{Arc, Weak};
 
-use chromiumoxide::cdp::browser_protocol::page::{EventFrameNavigated, EventLoadEventFired};
+use chromiumoxide::cdp::browser_protocol::page::{
+    DialogType, EventFrameNavigated, EventJavascriptDialogOpening, EventLoadEventFired,
+    HandleJavaScriptDialogParams,
+};
 use chromiumoxide::cdp::browser_protocol::target::{
     EventTargetCreated, EventTargetDestroyed, TargetInfo,
 };
@@ -40,6 +43,7 @@ use chromiumoxide::listeners::EventStream;
 use chromiumoxide::page::Page;
 use futures::StreamExt;
 use tokio::task::JoinHandle;
+use tracing::warn;
 
 use super::error::BrowserError;
 use super::profile::NavigationPolicy;
@@ -74,6 +78,14 @@ pub(super) async fn may_drive_url(
     runtime: &tokio::runtime::Handle,
 ) -> bool {
     is_exempt_url(url) || policy.check_async(url, runtime).await.is_ok()
+}
+
+/// How to answer a page's JavaScript dialog so the page is not held forever:
+/// `true` accepts, `false` dismisses. An alert has only one answer; a confirm,
+/// a prompt and a leave-page prompt are dismissed so the agent never agrees to
+/// something on its own and never supplies text a page asked for.
+pub(super) fn dialog_answer(kind: &DialogType) -> bool {
+    matches!(kind, DialogType::Alert)
 }
 
 /// Watch the browser's targets for the session's lifetime.
@@ -114,9 +126,13 @@ pub(super) async fn spawn_navigation_guard(
         .event_listener::<EventLoadEventFired>()
         .await
         .map_err(|e| BrowserError::Protocol(format!("cannot watch page load: {e}")))?;
+    let dialogs = page
+        .event_listener::<EventJavascriptDialogOpening>()
+        .await
+        .map_err(|e| BrowserError::Protocol(format!("cannot watch page dialogs: {e}")))?;
     let runtime = session.runtime().clone();
     let session = Arc::downgrade(session);
-    Ok(runtime.spawn(guard(session, page.clone(), navigated, loaded)))
+    Ok(runtime.spawn(guard(session, page.clone(), navigated, loaded, dialogs)))
 }
 
 async fn guard(
@@ -124,6 +140,7 @@ async fn guard(
     page: Page,
     mut navigated: EventStream<EventFrameNavigated>,
     mut loaded: EventStream<EventLoadEventFired>,
+    mut dialogs: EventStream<EventJavascriptDialogOpening>,
 ) {
     loop {
         tokio::select! {
@@ -148,6 +165,22 @@ async fn guard(
                     return;
                 };
                 session.page_loaded(&page).await;
+            }
+            event = dialogs.next() => {
+                let Some(event) = event else {
+                    return;
+                };
+                // Chrome holds the page until a client answers (AGE-3589).
+                let accept = dialog_answer(&event.r#type);
+                warn!(
+                    dialog = ?event.r#type,
+                    message = %event.message,
+                    accept,
+                    "browser: page opened a JavaScript dialog; answering it"
+                );
+                if let Err(e) = page.execute(HandleJavaScriptDialogParams::new(accept)).await {
+                    warn!(error = %e, "browser: could not answer a JavaScript dialog");
+                }
             }
         }
     }
@@ -194,6 +227,14 @@ mod tests {
             .can_access_opener(false)
             .build()
             .expect("target info")
+    }
+
+    #[test]
+    fn dialogs_are_answered_by_type() {
+        assert!(dialog_answer(&DialogType::Alert));
+        assert!(!dialog_answer(&DialogType::Confirm));
+        assert!(!dialog_answer(&DialogType::Prompt));
+        assert!(!dialog_answer(&DialogType::Beforeunload));
     }
 
     #[test]
