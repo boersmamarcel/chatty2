@@ -5,6 +5,89 @@ use std::collections::HashMap;
 
 use crate::models::message_types::ExecutionEngine;
 
+/// Most bytes kept per output stream while a run is collected (1 MiB).
+pub(crate) const MAX_COLLECT_BYTES: usize = 1024 * 1024;
+
+/// Read `reader` to EOF, keeping the first `cap` bytes and draining the rest
+/// without storing it. Returns the kept bytes and the number dropped.
+pub(crate) async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    cap: usize,
+) -> std::io::Result<(Vec<u8>, u64)> {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::new();
+    let mut dropped = 0u64;
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        let take = cap.saturating_sub(kept.len()).min(n);
+        kept.extend_from_slice(&chunk[..take]);
+        dropped += (n - take) as u64;
+    }
+    Ok((kept, dropped))
+}
+
+/// Text of a collected stream; when bytes were dropped, a trailing note tells
+/// the model about the cut. A character split by the cap is removed whole.
+pub(crate) fn bounded_text(bytes: &[u8], dropped: u64, stream: &str) -> String {
+    if dropped == 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let valid = match std::str::from_utf8(bytes) {
+        Err(e) if e.error_len().is_none() => &bytes[..e.valid_up_to()],
+        _ => bytes,
+    };
+    // Bytes of a split trailing character are removed too: count them.
+    let dropped = dropped + (bytes.len() - valid.len()) as u64;
+    let mut text = String::from_utf8_lossy(valid).into_owned();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!("[{dropped} bytes of {stream} dropped]"));
+    text
+}
+
+/// Collects output chunks without ever holding more than `cap` bytes.
+#[derive(Debug)]
+pub(crate) struct BoundedBuf {
+    buf: Vec<u8>,
+    dropped: u64,
+    cap: usize,
+}
+
+impl BoundedBuf {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            dropped: 0,
+            cap,
+        }
+    }
+
+    pub(crate) fn push(&mut self, chunk: &[u8]) {
+        let take = self.cap.saturating_sub(self.buf.len()).min(chunk.len());
+        self.buf.extend_from_slice(&chunk[..take]);
+        self.dropped += (chunk.len() - take) as u64;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    pub(crate) fn into_text(self, stream: &str) -> String {
+        bounded_text(&self.buf, self.dropped, stream)
+    }
+}
+
 /// Result of executing code in a sandbox container.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionResult {
@@ -204,6 +287,60 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[tokio::test]
+    async fn read_bounded_caps_huge_stream() {
+        use tokio::io::AsyncReadExt;
+        let total = 64u64 * 1024 * 1024;
+        let mut r = tokio::io::repeat(b'x').take(total);
+        let (kept, dropped) = read_bounded(&mut r, 1024).await.unwrap();
+        assert_eq!(kept.len(), 1024);
+        assert_eq!(dropped, total - 1024);
+    }
+
+    #[tokio::test]
+    async fn read_bounded_keeps_short_stream() {
+        let data = [7u8; 100];
+        let mut r = &data[..];
+        let (kept, dropped) = read_bounded(&mut r, 1024).await.unwrap();
+        assert_eq!(kept.len(), 100);
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn bounded_text_notes_the_cut() {
+        let t = bounded_text(b"abcd", 42, "stdout");
+        assert!(t.starts_with("abcd"));
+        assert!(t.contains("[42 bytes of stdout dropped]"), "{t}");
+        assert_eq!(bounded_text(b"abcd", 0, "stdout"), "abcd");
+    }
+
+    #[test]
+    fn bounded_buf_never_exceeds_cap_and_counts_dropped() {
+        let mut b = BoundedBuf::new(10);
+        for _ in 0..5 {
+            b.push(b"abcdef");
+            assert!(b.len() <= 10);
+        }
+        assert_eq!(b.len(), 10);
+        assert_eq!(b.dropped(), 20);
+        assert!(
+            b.into_text("stderr")
+                .contains("[20 bytes of stderr dropped]")
+        );
+    }
+
+    #[test]
+    fn bounded_buf_cuts_on_char_boundary() {
+        // "é" is two bytes; cap 3 splits the second one, so the whole second
+        // character (2 bytes) is reported as dropped, never a lone byte.
+        let mut b = BoundedBuf::new(3);
+        b.push("éé".as_bytes());
+        let t = b.into_text("stdout");
+        assert!(!t.contains('\u{FFFD}'), "{t}");
+        assert!(t.starts_with('é'));
+        assert_eq!(t, "é\n[2 bytes of stdout dropped]");
+    }
 
     #[test]
     fn clamp_output_truncates_large_stdout() {

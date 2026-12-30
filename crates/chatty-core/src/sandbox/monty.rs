@@ -51,11 +51,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
-use super::backend::{ExecutionResult, Language, SandboxBackend, SandboxConfig};
+use super::backend::{
+    ExecutionResult, Language, MAX_COLLECT_BYTES, SandboxBackend, SandboxConfig, bounded_text,
+    read_bounded,
+};
 use crate::models::message_types::ExecutionEngine;
 use crate::services::shell_service::ShellSession;
 
@@ -307,21 +309,18 @@ impl SandboxBackend for MontySandbox {
         let mut stderr_handle = child.stderr.take().expect("stderr piped");
 
         let collect = async {
-            let mut stdout_buf = Vec::new();
-            let mut stderr_buf = Vec::new();
-
-            // Read both streams concurrently.
-            tokio::try_join!(
-                stdout_handle.read_to_end(&mut stdout_buf),
-                stderr_handle.read_to_end(&mut stderr_buf),
+            // Read both streams concurrently, keeping at most the cap each.
+            let ((stdout_buf, stdout_dropped), (stderr_buf, stderr_dropped)) = tokio::try_join!(
+                read_bounded(&mut stdout_handle, MAX_COLLECT_BYTES),
+                read_bounded(&mut stderr_handle, MAX_COLLECT_BYTES),
             )?;
 
             let status = child.wait().await?;
             let exit_code = status.code().unwrap_or(-1) as i64;
 
             Ok::<ExecutionResult, anyhow::Error>(ExecutionResult {
-                stdout: String::from_utf8_lossy(&stdout_buf).into_owned(),
-                stderr: String::from_utf8_lossy(&stderr_buf).into_owned(),
+                stdout: bounded_text(&stdout_buf, stdout_dropped, "stdout"),
+                stderr: bounded_text(&stderr_buf, stderr_dropped, "stderr"),
                 exit_code,
                 timed_out: false,
                 port_mappings: HashMap::new(),
@@ -378,6 +377,26 @@ impl SandboxBackend for MontySandbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn print_loop_output_is_bounded() {
+        if !sandbox_works() {
+            return;
+        }
+        let config = SandboxConfig {
+            timeout_secs: 3,
+            ..SandboxConfig::default()
+        };
+        let r = MontySandbox::new(config)
+            .execute("while True:\n    print('x'*100000)", &Language::Python)
+            .await
+            .unwrap();
+        assert!(
+            r.stdout.len() <= MAX_COLLECT_BYTES + 128,
+            "{}",
+            r.stdout.len()
+        );
+    }
 
     // ── can_handle ────────────────────────────────────────────────────────────
 
