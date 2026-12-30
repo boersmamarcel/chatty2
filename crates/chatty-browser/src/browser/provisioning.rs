@@ -298,9 +298,10 @@ async fn download_pinned(progress: Option<&ProgressSink<'_>>) -> Result<PathBuf,
     })?;
 
     let archive = staging.join("chrome.zip");
+    let client = download_client()?;
     let downloaded = tokio::time::timeout(
         std::time::Duration::from_secs(DOWNLOAD_TIMEOUT_SECS),
-        stream_to_file(build.url, &archive, progress),
+        stream_to_file(&client, build.url, &archive, progress),
     )
     .await
     .map_err(|_| {
@@ -361,13 +362,34 @@ async fn download_pinned(progress: Option<&ProgressSink<'_>>) -> Result<PathBuf,
     Ok(exe)
 }
 
+/// A client for the Chrome download: a connect limit and a limit on silence
+/// between chunks, but no total timeout, so a slow link that keeps delivering
+/// is not cut off (AGE-3589). The caller's outer timeout is the only total cap.
+fn download_client() -> Result<reqwest::Client, BrowserError> {
+    download_client_with(
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(60),
+    )
+}
+
+fn download_client_with(
+    connect: std::time::Duration,
+    read: std::time::Duration,
+) -> Result<reqwest::Client, BrowserError> {
+    reqwest::Client::builder()
+        .connect_timeout(connect)
+        .read_timeout(read)
+        .build()
+        .map_err(|e| BrowserError::Provisioning(format!("cannot build download client: {e}")))
+}
+
 /// Stream a URL to disk, reporting fractional progress as it goes.
 async fn stream_to_file(
+    client: &reqwest::Client,
     url: &str,
     path: &Path,
     progress: Option<&ProgressSink<'_>>,
 ) -> Result<(), BrowserError> {
-    let client = chatty_guard::http_client::default_client(120);
     let response = client
         .get(url)
         .send()
@@ -636,5 +658,74 @@ mod tests {
             assert!(build.url.contains(PINNED_VERSION));
             assert!(!build.exe_rel.is_empty());
         }
+    }
+
+    /// Serve 30 bytes in 10 chunks of 3, `gap_ms` apart; with `stall` set,
+    /// send headers and then nothing.
+    async fn drip_server(gap_ms: u64, stall: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/chrome.zip", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    use tokio::io::AsyncReadExt;
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let head = "HTTP/1.1 200 OK\r\nContent-Length: 30\r\nConnection: close\r\n\r\n";
+                    if sock.write_all(head.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if stall {
+                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                        return;
+                    }
+                    for _ in 0..10 {
+                        tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
+                        if sock.write_all(b"abc").await.is_err() || sock.flush().await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    fn secs(n: u64) -> std::time::Duration {
+        std::time::Duration::from_secs(n)
+    }
+
+    #[tokio::test]
+    async fn a_slow_download_that_keeps_delivering_succeeds() {
+        let url = drip_server(300, false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.bin");
+        let client = download_client_with(secs(5), secs(2)).unwrap();
+        stream_to_file(&client, &url, &path, None).await.unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 30);
+    }
+
+    #[tokio::test]
+    async fn a_total_timeout_cuts_the_same_download_off() {
+        let url = drip_server(300, false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.bin");
+        let client = reqwest::Client::builder().timeout(secs(1)).build().unwrap();
+        let err = stream_to_file(&client, &url, &path, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("download failed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_download_that_goes_silent_fails() {
+        let url = drip_server(300, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.bin");
+        let client = download_client_with(secs(5), std::time::Duration::from_millis(500)).unwrap();
+        let err = stream_to_file(&client, &url, &path, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("download failed"), "{err}");
     }
 }
